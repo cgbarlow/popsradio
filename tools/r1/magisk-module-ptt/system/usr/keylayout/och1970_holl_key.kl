@@ -1,0 +1,10 @@
+# Pop's Radio: key layout for the R1's och1970_holl_key input device, the Hall-sensor wheel.
+# Replaces Generic.kl for this device only (Android matches it by name, as for mtk-kpd).
+#
+# The wheel sends KEY_UP 103 and KEY_DOWN 108 as it turns, which Android reads as DPAD up
+# and down, as Generic.kl had them. WAKE lets a turn wake a sleeping screen (#110): the
+# touchscreen sends nothing while the screen sleeps, so the wheel is how Pop wakes it
+# without talking. Android swallows the event that wakes it, and the app ignores the
+# rest of that turn, so the first turn only wakes the screen.
+key 103   DPAD_UP            WAKE
+key 108   DPAD_DOWN          WAKE

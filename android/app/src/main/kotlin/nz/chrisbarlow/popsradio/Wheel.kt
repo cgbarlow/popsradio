@@ -12,6 +12,9 @@ package nz.chrisbarlow.popsradio
  * - Turning the other way starts the count again.
  * - After [idleResetMs] without events, a leftover part-step is forgotten, so nudges
  *   don't add up into a move.
+ * - The turn that woke a sleeping screen (#110) moves nothing: after [woke], events are
+ *   ignored until the wheel rests for [idleResetMs]. Android swallows the event that
+ *   wakes the screen, but the rest of that turn would otherwise change Channel.
  */
 class Wheel(
     private val eventsPerMove: Int = 6,
@@ -22,11 +25,21 @@ class Wheel(
     private var dir = 0
     private var lastAt = Long.MIN_VALUE
     private var moved = false  // already moved in this turn of the wheel
+    private var waking = false // this turn of the wheel woke the screen, so it only wakes
+
+    /** The screen woke at [now] (same clock as [step]): the turn going on now, if any, only wakes it. */
+    fun woke(now: Long) {
+        waking = true
+        count = 0
+        lastAt = now
+    }
 
     /** One wheel event, +1 or -1, at [now]. Returns +1 or -1 when it's a move, else null. */
     fun step(direction: Int, now: Long): Int? {
+        if (now - lastAt > idleResetMs) waking = false
         if (now - lastAt > idleResetMs || direction != dir) { count = 0; moved = false; dir = direction }
         lastAt = now
+        if (waking) return null
         count++
         val needed = if (moved) eventsPerMove else firstMoveAfter
         if (count < needed) return null

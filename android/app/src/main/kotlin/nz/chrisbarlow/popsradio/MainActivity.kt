@@ -123,6 +123,9 @@ class MainActivity : Activity(), ChannelClient.Events {
         wake()
         fullScreen()
         ticker.post(tick)
+        // Back from sleep (#110): if a turn of the wheel woke it, the rest of that turn only
+        // wakes it. Its keys reach us only once we're in front again, so this comes first.
+        if (slept) { slept = false; wheel.woke(SystemClock.uptimeMillis()); Log.i(TAG, "Woke from sleep") }
     }
 
     // The bars come back after a swipe from the edge, and Android may bring them back when the
@@ -150,7 +153,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         ticker.removeCallbacks(tick)
         // The screen went to sleep: stay on the Channel (#97). Pop left the radio for the
         // home screen or Zello: get off it, so two radios never talk at once.
-        if (getSystemService(PowerManager::class.java).isInteractive) offChannel()
+        if (getSystemService(PowerManager::class.java).isInteractive) offChannel() else slept = true
         super.onStop()
     }
 
@@ -375,6 +378,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     private val wheel = Wheel()
+    private var slept = false // stopped because the screen went to sleep, not because Pop left
 
     // Transcripts (#99, docs/protocol.md "Transcripts"): ChannelClient sends each of our own
     // Turns to /transcribe, unless the Channel is Private (#124), and the service sends every
