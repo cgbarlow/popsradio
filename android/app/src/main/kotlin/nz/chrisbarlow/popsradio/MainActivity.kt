@@ -125,6 +125,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         ticker.post(tick)
         // Back from sleep (#110): if a turn of the wheel woke it, the rest of that turn only
         // wakes it. Its keys reach us only once we're in front again, so this comes first.
+        // Whatever woke it, a turn begun in the next 600 ms is ignored too: a small price.
         if (slept) { slept = false; wheel.woke(SystemClock.uptimeMillis()); Log.i(TAG, "Woke from sleep") }
     }
 
