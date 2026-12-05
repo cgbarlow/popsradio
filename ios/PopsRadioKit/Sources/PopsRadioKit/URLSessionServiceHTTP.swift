@@ -12,6 +12,19 @@ public final class URLSessionServiceHTTP: ServiceHTTP {
         self.session = session
     }
 
+    /// One that brings back a redirect as it came, never following it: for the sign-in (#325),
+    /// where the provider's redirect to its sign-in page means "not signed in at the provider".
+    public static func notFollowingRedirects() -> URLSessionServiceHTTP {
+        URLSessionServiceHTTP(session: URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil))
+    }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
     public struct BadURL: Error, Equatable {
         public let url: String
     }

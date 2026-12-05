@@ -178,8 +178,8 @@ public final class SignInController {
         case let .signedIn(s):
             await spend()
             log("Signed in as \(s.person), in \(s.account.name), as \(s.radio)")
-            set(.signedIn(s))
             onSignedIn?(s)
+            set(.signedIn(s))
         case let .choose(accounts):
             log("Sign in: choose one of \(accounts.count) Accounts")
             set(.choose(accounts))
