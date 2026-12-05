@@ -1,0 +1,38 @@
+--------- beginning of main
+I/PopsRadio: Channel service: wss://pops-api.chrisbarlow.nz
+I/PopsRadio: Channel service: ws://10.0.2.2:8841, sending a test tone
+I/PopsRadio: Screen: CONNECTING
+I/PopsRadio: Fetching the Channel list: the Channel service changed
+I/PopsRadio: Fetching the Channel list: starting
+I/PopsKey : Made in the Keystore, at security level software
+I/PopsKey : New Radio key LUPcB15RSz2Ud9YbwK_pWP7lz74fCeD7ywIcuHCC4rs, kept keystore
+I/PopsRadio: Pairing code J2KMYA
+I/PopsRadio: Sign in: to the provider for http://10.0.2.2:8843/radio/sign-in
+I/PopsRadio: Sign in: registered the app
+I/PopsRadio: Sign in: the provider gave a token
+I/PopsRadio: Signed in as pat-c2999bf2@example.com, in 7484c0e1d191bb49b3d489ac7093fce2c1cd044681510d23980c7d01d11b8aec, as Pat phone c2999bf2
+I/PopsRadio: Fetching the Channel list: signed in
+I/PopsRadio: No Channels yet: Signed in as pat-c2999bf2@example.com. Ask an Admin to give you Channels
+I/PopsRadio: Fetching the Channel list: checking again
+I/PopsRadio: Channel list for Pat phone c2999bf2: #android-435-c2999bf2
+I/PopsRadio: Joining #android-435-c2999bf2 (3ef10ae24059acf8717b7952c5bf8f98) of #android-435-c2999bf2
+I/PopsChannel: Connecting to #android-435-c2999bf2 by reference 3ef10ae24059acf8717b7952c5bf8f98
+I/PopsChannel: Subprotocol: offered overline.v1, the service answered overline.v1
+I/PopsChannel: Joined #android-435-c2999bf2 as id 2, Overline v1
+I/PopsRadio: On #android-435-c2999bf2 as Pat phone c2999bf2, with 2 on
+I/PopsRadio: Screen: READY
+I/PopsRadio: Transcripts on join: 0
+I/PopsRadio: Screen: …
+I/PopsRadio: Screen: TALKING
+I/PopsRadio: Screen: READY
+I/PopsChannel: Transcribed our Turn 0 (3.5 s): Dinner's at six
+I/PopsRadio: Transcript of 2's Turn 0: Pat phone c2999bf2: Dinner's at six
+I/PopsRadio: Signing out
+I/PopsRadio: Leaving #android-435-c2999bf2
+I/PopsKey : The service removed key LUPcB15RSz2Ud9YbwK_pWP7lz74fCeD7ywIcuHCC4rs: forgetting it and making a new one
+I/PopsKey : Made in the Keystore, at security level software
+I/PopsKey : New Radio key OICaF5BZfKnDbrsKu15VwN2yJ2pNJf9yq12zvFognHQ, kept keystore
+I/PopsRadio: Not signed in any more: signed out
+I/PopsRadio: Signed out: a new Radio key
+I/PopsRadio: Screen: CONNECTING
+I/PopsRadio: Pairing code JN7Z5A

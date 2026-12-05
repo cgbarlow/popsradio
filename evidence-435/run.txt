@@ -1,0 +1,15 @@
+pat-c2999bf2@example.com added to the first Account, with no Channels yet
+Access is up on 8843, as http://10.0.2.2:8843 from the emulator, certs on 8842
+The pairing screen, key LUPcB15R…
+Screenshot sign-in-1-pairing.png
+Screenshot sign-in-2-no-channels.png
+Access saw: {"discovered":1,"registered":1,"authorized":1,"refusedAuthorize":[],"tokens":1,"revoked":1,"signIns":[{"status":200,"origin":null}],"refusedSignIns":1}
+Discovery from the 401, a public client, PKCE S256, Bearer with no Origin, and the token revoked
+Screenshot sign-in-3-channel.png
+Nana heard a Turn from id 2, spurt 0: 177 Frames, seq 0 to 176, codec 1
+Screenshot sign-in-4-settings.png
+Screenshot sign-in-5-sign-out-asks.png
+Signed out: new key OICaF5BZ… (was LUPcB15R…)
+Screenshot sign-in-6-signed-out.png
+--- the app
+All checks passed
