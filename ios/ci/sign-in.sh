@@ -29,12 +29,12 @@ ACCESS_PORT=${ACCESS_PORT:-8843}
 CERTS_PORT=${CERTS_PORT:-8798}
 here=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd) # absolute: simctl launch --stderr refuses to launch with a relative path
 log="$OUT/app.log"
 : > "$log"
 RUN=$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')
 EMAIL="pat-$RUN@example.com"
-# No spaces in a launch environment value: SpringBoard refused the launch while this had them.
-NAME="Pat-iPhone-$RUN"
+NAME="Pat iPhone $RUN"
 CH="ios-325-$RUN"
 APP_ID=nz.chrisbarlow.popsradio
 
@@ -65,9 +65,9 @@ cat "$OUT/access.log"
 
 # 1. A new iPhone: no hack day settings (CI's earlier steps pass them for each launch, never
 #    saved), and a new Radio key, which the debug build makes with POPSRADIO_TEST_NEW_KEY, since
-#    the Keychain outlives the app. (Reinstalling first left SpringBoard refusing to launch it.)
+#    the Keychain outlives the app.
 xcrun simctl terminate "$SIM_UDID" "$APP_ID" 2> /dev/null || true
-sleep 2
+sleep 1
 launch() {
 SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=enable \
 SIMCTL_CHILD_POPSRADIO_TEST_NEW_KEY=1 \
