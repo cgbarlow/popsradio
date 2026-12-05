@@ -9,6 +9,10 @@ import PopsRadioKit
 /// ChannelsController fetches it, joins by reference and follows it, and says when it's time
 /// for the pairing screen. TEMPORARY(hack day): an iPhone whose settings hold a name, a Channel
 /// and the token joins that Channel by name instead, until joining by name goes (#289).
+///
+/// Beside the pairing screen, a person may sign in instead (#325, RFC 0006): the iPhone then
+/// follows that Person's Channels, shows "Ask an Admin to give you Channels" while they have
+/// none, and signs out from its settings, back to the pairing screen with a new key.
 @MainActor
 final class RadioModel: ObservableObject {
     /// Which screen is in front.
@@ -19,6 +23,8 @@ final class RadioModel: ObservableObject {
         case pairing
         /// A paired iPhone's Channels, or fetching them.
         case channels
+        /// Signed in, and the Person has no Channels yet (#325): never a Pairing code.
+        case empty
     }
 
     @Published private(set) var route: Route = .channels
@@ -49,8 +55,15 @@ final class RadioModel: ObservableObject {
     @Published private(set) var privateChip = ""
     /// "Bob turned Private on" for 5 s after a flip, or nil.
     @Published private(set) var privateLine: String?
+    /// Who the iPhone follows while it's signed in (#325), or nil.
+    @Published private(set) var signedInAs: SignedInAs?
+    /// Why signing out didn't go through, for the settings, or nil.
+    @Published private(set) var signOutProblem: String?
+    /// Debug builds in CI: open the settings (1), ask to sign out (2), sign out (3) (#325).
+    @Published private(set) var testSignOutStep = 0
 
     let pairing: PairingModel
+    let signIn: SignInModel
     /// Debug builds in CI: open the whole Channel list once there are two, for its screenshot.
     var openListOnce: Bool = {
         #if DEBUG
@@ -59,6 +72,7 @@ final class RadioModel: ObservableObject {
         return false
         #endif
     }()
+    private let keys: RadioKeys
     private let signer: ServiceSigner
     private let service: URL
     private var channelsController: ChannelsController?
@@ -73,18 +87,85 @@ final class RadioModel: ObservableObject {
     private let testTurn: TestTurn?
     /// Debug builds in CI: one screen state shown in place of the real one, for its screenshot.
     private let testState = TestTurn.stateFromEnvironment()
+    /// Debug builds in CI: sign in, then out, by themselves (#325).
+    private let testSignIn: TestSignIn?
+    /// Who "No Channels yet" was last logged for, so it's logged once each time.
+    private var emptyLogged: String?
 
     init() {
         let loaded = SettingsStore.load()
         let service = ChannelAddress.service(override: loaded.service)
-        let signer = ServiceSigner(keys: RadioKeys(store: KeychainRadioKeyStore()), http: URLSessionServiceHTTP())
+        let keys = RadioKeys(store: KeychainRadioKeyStore())
+        #if DEBUG
+        // CI's new iPhone (#325): the Keychain outlives the app, so a debug build launched with
+        // POPSRADIO_TEST_NEW_KEY=1 starts with a new Radio key, as a new iPhone would.
+        if ProcessInfo.processInfo.environment["POPSRADIO_TEST_NEW_KEY"] == "1" { _ = try? keys.renew() }
+        #endif
+        let signer = ServiceSigner(keys: keys, http: URLSessionServiceHTTP())
         settings = loaded
         testTurn = TestTurn.fromEnvironment()
+        testSignIn = TestSignIn.fromEnvironment()
         self.service = service
+        self.keys = keys
         self.signer = signer
         pairing = PairingModel(signer: signer, service: service)
+        signIn = SignInModel(keys: keys)
+        signedInAs = SignedInStore.load()
         route = loaded.isComplete ? .byName : .channels
         pairing.onPaired = { [weak self] _ in self?.channelsController?.paired() }
+        signIn.onStarted = { [weak self] in self?.pairing.pause(true) }
+        // Signed in, the pairing screen stays quiet: it goes, and the key is bound. Otherwise it asks again.
+        signIn.onFinished = { [weak self] in if self?.signedInAs == nil { self?.pairing.pause(false) } }
+        signIn.onSignedIn = { [weak self] s in self?.signedIn(s) }
+        if let name = testSignIn?.name { signIn.name = name }
+    }
+
+    /// Signed in for a Person (#325): follow their Channels.
+    private func signedIn(_ s: SignedInAs) {
+        SignedInStore.save(s)
+        signedInAs = s
+        let c = pairedChannels()
+        c.signedIn = true
+        c.paired()
+        refresh()
+    }
+
+    /// Sign out, asked once in the settings (#325, docs/protocol.md "Signing Out"): off the
+    /// Channel, the Transcripts cleared, `POST /radio/sign-out`, a new key, and the pairing screen.
+    func signOut() {
+        guard signedInAs != nil, let c = channelsController else { return }
+        AppLog.line("Signing out")
+        signOutProblem = nil
+        let was = (try? keys.publicKey()) ?? ""
+        talkController?.release()
+        if let current { AppLog.line("Leaving #\(current.name)") }
+        c.stop()
+        playback.stop()
+        Task {
+            let client = SignInClient(signer: signer, signInURL: SignIn.liveURL)
+            switch await client.signOut(service: service) {
+            case .signedOut:
+                transcriptsController.changedChannel()
+                forgetSignIn()
+                c.unpair()
+                signIn.reset()
+                let now = (try? keys.publicKey()) ?? ""
+                AppLog.line("Signed out: a new Radio key \(now.prefix(8))… (was \(was.prefix(8))…)")
+            case let .problem(why):
+                AppLog.line("Sign out: \(why)")
+                signOutProblem = "Can't sign out: \(why)"
+            }
+            if inForeground { c.start() }
+            begin() // back on the pairing screen, or on the Channel again if signing out failed
+        }
+    }
+
+    /// No longer signed in: removed, unknown to the service, or signed out. It never signs in
+    /// again by itself.
+    private func forgetSignIn() {
+        guard signedInAs != nil else { return }
+        SignedInStore.save(nil)
+        signedInAs = nil
     }
 
     /// The Channel's name to show.
@@ -95,6 +176,10 @@ final class RadioModel: ObservableObject {
         do { try MicrophoneCapture.activateSession() } catch { NSLog("PopsRadio: no audio session: %@", "\(error)") }
         begin()
         testTurn?.beginOffline(press: { [weak self] in self?.press() }, release: { [weak self] in self?.release() })
+        testSignIn?.beginSignIn { [weak self] in
+            guard let self, self.route == .pairing else { return }
+            self.signIn.signIn()
+        }
     }
 
     func leftForeground() {
@@ -186,7 +271,13 @@ final class RadioModel: ObservableObject {
                                    remembered: SettingsStore.lastChannel())
         c.onSession = { [weak self] s in self?.wire(s) }
         c.onChosen = { ref in SettingsStore.saveLastChannel(ref) }
-        c.onUnpaired = { [weak self] in self?.pairing.unpaired() }
+        c.signedIn = signedInAs != nil
+        c.onUnpaired = { [weak self] in
+            if self?.signedInAs != nil { AppLog.line("Not signed in any more") }
+            self?.forgetSignIn()
+            self?.pairing.pause(false)
+            self?.pairing.unpaired()
+        }
         c.onChange = { [weak self] in self?.refresh() }
         channelsController = c
         return c
@@ -239,6 +330,9 @@ final class RadioModel: ObservableObject {
                 self?.channelModeHeard(message)
                 if case .joined = message {
                     self?.joined()
+                    if self?.signedInAs != nil {
+                        self?.testSignIn?.beginSignOut { step in self?.testSignOutStep = step }
+                    }
                     self?.testTurn?.begin(press: { self?.press() }, release: { self?.release() },
                                           togglePrivate: { self?.togglePrivate() })
                 }
@@ -319,7 +413,17 @@ final class RadioModel: ObservableObject {
             channels = c.list?.list ?? []
             current = c.current
             listProblem = c.problem
-            route = c.state == .pairing ? .pairing : .channels
+            switch c.state {
+            case .pairing: route = .pairing
+            case .empty: route = .empty
+            default: route = .channels
+            }
+            if route == .empty, let s = signedInAs {
+                if emptyLogged != s.person { AppLog.line("No Channels yet: \(SignIn.emptyLine(s))") }
+                emptyLogged = s.person
+            } else {
+                emptyLogged = nil
+            }
             #if DEBUG
             if before.0 != channels || before.1 != current {
                 AppLog.line("CHANNELS list \(channels.map { "#\($0.name)" }.joined(separator: ", ")); on \(current.map { "#\($0.name)" } ?? "none")")
