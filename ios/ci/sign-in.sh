@@ -81,7 +81,13 @@ SIMCTL_CHILD_POPSRADIO_TEST_TURN_AFTER=4 \
 SIMCTL_CHILD_POPSRADIO_TEST_SIGN_OUT=12 \
   xcrun simctl launch --stderr="$log" "$SIM_UDID" "$APP_ID" > /dev/null
 }
-launch || { xcrun simctl spawn "$SIM_UDID" log show --last 2m --style compact --predicate 'process == "SpringBoard" AND eventMessage CONTAINS[c] "popsradio"' | tail -40 || true; sleep 5; launch; } || fail "the app didn't launch"
+# A refused launch is usually the app ending at once: say why, from its crash report and its own log.
+crashed() {
+  r=$(ls -t ~/Library/Logs/DiagnosticReports/PopsRadio* 2> /dev/null | head -1)
+  [ -n "$r" ] && { echo "--- $r"; head -c 6000 "$r"; echo; } || echo "No crash report"
+  xcrun simctl spawn "$SIM_UDID" log show --last 2m --style compact --predicate 'process == "PopsRadio"' | tail -40 || true
+}
+launch || { crashed; sleep 5; launch; } || { crashed; fail "the app didn't launch"; }
 seen 30 "^PAIRING waiting [2-9A-HJKMNP-TV-Z]{6}$" || fail "no Pairing code"
 code1=$(sed -nE 's/^PAIRING waiting ([2-9A-HJKMNP-TV-Z]{6})$/\1/p' "$log" | tail -1)
 echo "The pairing screen, code $code1"
