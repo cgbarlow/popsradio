@@ -1,0 +1,18 @@
+17:20:28.974 0. Pat added to the first Account with no Channels: 201 | and started "Pat's club iqi73" 201 | Channel si-iqi73
+17:20:29.354 1. pairing screen: code 6KH QXF | Or sign in, if an Admin has added you | key CWK_j8j3…
+17:20:29.601 2. at the sign-in page: /cdn-cgi/access/login?redirect_url=%2Fradio%2Fsign-in
+17:20:29.831 3. back at /talk.html?base=http://127.0.0.1:8795&debug | choose: 7484c0e1d191bb49b3d489ac7093fce2c1cd044681510d23980c7d01d11b8aec | Pat's club iqi73
+17:20:32.006 4. signed in, no Channels: "Signed in as pat-iqi73@example.com. Ask an Admin to give you Channels" | This page looks again every 15 seconds. | same key: true | Access sessions left: 0
+17:20:47.039 5. Owner gives Pat si-iqi73 200 → offered: si-iqi73=e7a1041fd920e34d8cec1fe6e9b49e11 | This browser is the Radio Pat's laptop iqi73. Choose a Channel, then hold the button (or the space bar) to talk. | Signed in as pat-iqi73@example.com, in 7484c0e1d191bb49b3d489ac7093fce2c1cd044681510d23980c7d01d11b8aec
+17:20:49.389 6. joined: #si-iqi73 as Pat's laptop iqi73 · 1 on | join URL: ws://127.0.0.1:8795/ref/e7a1041fd920e34d8cec1fe6e9b49e11/ws?token=…&key=CWK_j8j36DQ5omC7TbK0qOw0iWplPWeQWCmERKxaHfk&ts=1796491248381&nonce=qsaOWbABCuqFsupjMKKOvg&sig=…
+17:20:49.416    second Member by name sees: Pat's laptop iqi73, Laptop
+17:20:51.154    the browser's Turn: heard 82 Frames from Pat's laptop iqi73 | transcript: "Dinner's at six"
+17:20:52.696    while the other talked: LISTENING Laptop | player stats: {"t":"stats","turns":1,"frames":50,"stalls":0,"gaps":0,"lastStall":null,"playing":false}
+17:21:20.296    left the Channel for the settings: Signed in as pat-iqi73@example.com, in 7484c0e1d191bb49b3d489ac7093fce2c1cd044681510d23980c7d01d11b8aec
+17:21:20.455 7. signed out → pairing screen, code V3A 3FY | new key: true -bNhOm3a… | the other Member saw it leave: true | signed-in kept: ""
+--- page console ---
+talk: signed in as the Radio Pat's laptop iqi73
+talk: sending codec 0 (raw PCM); playing codec 0 and codec 1
+DIALOG Leave #si-iqi73?
+DIALOG This Radio will leave all your Channels
+talk: signed out: a new key
