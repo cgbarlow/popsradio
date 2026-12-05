@@ -63,12 +63,13 @@ for _ in $(seq 1 30); do grep -q "Access is up" "$OUT/access.log" && break; kill
 grep -q "Access is up" "$OUT/access.log" || fail "Access didn't start"
 cat "$OUT/access.log"
 
-# 1. A new iPhone: no settings, and no Radio key (the Keychain outlives the app on iOS).
+# 1. A new iPhone: no settings, and a new Radio key (the Keychain outlives the app on iOS, so
+#    the debug build makes one with POPSRADIO_TEST_NEW_KEY).
 xcrun simctl terminate "$SIM_UDID" "$APP_ID" 2> /dev/null || true
 xcrun simctl uninstall "$SIM_UDID" "$APP_ID"
-xcrun simctl keychain "$SIM_UDID" reset
 xcrun simctl install "$SIM_UDID" "$APP"
 SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=enable \
+SIMCTL_CHILD_POPSRADIO_TEST_NEW_KEY=1 \
 SIMCTL_CHILD_POPSRADIO_SERVICE="$BASE" \
 SIMCTL_CHILD_POPSRADIO_SIGN_IN="http://127.0.0.1:$ACCESS_PORT/radio/sign-in" \
 SIMCTL_CHILD_POPSRADIO_TEST_WEB_AUTH=direct \

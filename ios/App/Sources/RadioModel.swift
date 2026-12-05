@@ -96,6 +96,11 @@ final class RadioModel: ObservableObject {
         let loaded = SettingsStore.load()
         let service = ChannelAddress.service(override: loaded.service)
         let keys = RadioKeys(store: KeychainRadioKeyStore())
+        #if DEBUG
+        // CI's new iPhone (#325): the Keychain outlives the app, so a debug build launched with
+        // POPSRADIO_TEST_NEW_KEY=1 starts with a new Radio key, as a new iPhone would.
+        if ProcessInfo.processInfo.environment["POPSRADIO_TEST_NEW_KEY"] == "1" { _ = try? keys.renew() }
+        #endif
         let signer = ServiceSigner(keys: keys, http: URLSessionServiceHTTP())
         settings = loaded
         testTurn = TestTurn.fromEnvironment()
