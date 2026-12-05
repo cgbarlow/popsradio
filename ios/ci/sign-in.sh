@@ -94,12 +94,13 @@ echo "The pairing screen, code $code1"
 sleep 2 # the QR code drawn
 shot sign-in-1-pairing
 
-# 2. Sign in.
-seen 30 "^PopsRadio: test: tapping Sign in$" || fail "the debug build didn't tap Sign in"
+# 2. Sign in. (Each wait reads from the mark, set before the line it waits for can come.)
 mark
+seen 30 "^PopsRadio: test: tapping Sign in$" || fail "the debug build didn't tap Sign in"
 seen 30 "^PopsRadio: Sign in: the provider gave a token$" || fail "no token from the played browser sheet"
 seen 15 "^PopsRadio: Signed in as $EMAIL, in .+, as $NAME$" || fail "didn't sign in"
 seen 15 "^PopsRadio: No Channels yet: Signed in as $EMAIL\. Ask an Admin to give you Channels$" || fail "no 'Ask an Admin to give you Channels'"
+mark # from here, signed in: no Pairing code
 grep -E "^PopsRadio: (Sign in|Signed in|No Channels)" "$log"
 sleep 1
 shot sign-in-2-no-channels
@@ -138,12 +139,12 @@ frames=$(echo "$line" | sed -nE 's/.*: ([0-9]+) Frames.*/\1/p')
 
 # 5. Sign out: the settings, Sign out asks once, then confirmed.
 seen 20 "^PopsRadio: test: sign out, step 1$" || fail "the settings didn't open"
+mark # before step 3 can come: the sign-out's lines, and the new Pairing code, are after this
 sleep 1.5
 shot sign-in-5-settings
 seen 10 "^PopsRadio: test: sign out, step 2$" || fail "Sign out wasn't tapped"
 sleep 1.5
 shot sign-in-6-sign-out-asks
-mark
 seen 10 "^PopsRadio: Signing out$" || fail "it didn't sign out"
 seen 10 "^PopsRadio: Leaving #$CH$" || fail "it didn't leave #$CH"
 seen 15 "^PopsRadio: Signed out: a new Radio key " || fail "no new key after signing out"
