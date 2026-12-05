@@ -58,7 +58,8 @@ nana=$!
 BASE=$BASE PORT=$ACCESS_PORT CERTS_PORT=$CERTS_PORT PUBLIC="http://127.0.0.1:$ACCESS_PORT" EMAIL="$EMAIL" CHANNELS="$ref" \
   nohup node "$here/android/ci/play-access.mjs" > "$OUT/access.log" 2>&1 &
 access=$!
-trap 'kill "$nana" "$access" 2>/dev/null || true' EXIT
+# Keeps the script's own exit status: a failure must fail the step.
+trap 'rc=$?; kill "$nana" "$access" 2> /dev/null || true; exit $rc' EXIT
 for _ in $(seq 1 30); do grep -q "Access is up" "$OUT/access.log" && break; kill -0 "$access" 2>/dev/null || break; sleep 0.5; done
 grep -q "Access is up" "$OUT/access.log" || fail "Access didn't start"
 cat "$OUT/access.log"
@@ -151,7 +152,7 @@ seen 15 "^PopsRadio: Signed out: a new Radio key " || fail "no new key after sig
 keys=$(sed -nE 's/^PopsRadio: Signed out: a new Radio key ([A-Za-z0-9_-]{8})… \(was ([A-Za-z0-9_-]{8})…\)$/\1 \2/p' "$log" | tail -1)
 read -r key2 key1 <<< "$keys"
 [ -n "${key2:-}" ] && [ "$key2" != "$key1" ] || fail "the key didn't change: $keys"
-echo "Signed out: new key $key2… (was $key1…)"
+echo "Signed out: new key ${key2}… (was ${key1}…)"
 seen 20 "^PAIRING waiting [2-9A-HJKMNP-TV-Z]{6}$" || fail "no pairing screen after signing out"
 code2=$(tail -n +"$from" "$log" | sed -nE 's/^PAIRING waiting ([2-9A-HJKMNP-TV-Z]{6})$/\1/p' | tail -1)
 echo "The pairing screen again, code $code2 (was $code1)"
