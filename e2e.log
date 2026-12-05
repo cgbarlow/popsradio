@@ -1,0 +1,19 @@
+16:54:24.009 Channel e2e-oy6rm fcc24af2efd6baa658b3e284bf1d2df4
+16:54:24.394 1. pairing screen shows code 53X VXJ | QR svg bytes 7906 | This code lasts until 6:04 AM. | key punjwSV7…
+16:54:24.501 2. Admin claims the code: 201 E2E browser oy6rm 52fb93e652c1a45c8f9e5044ce04f506
+16:54:29.354 3. list offered: e2e-oy6rm=fcc24af2efd6baa658b3e284bf1d2df4 | This browser is the Radio E2E browser oy6rm. Choose a Channel, then hold the button (or the space bar) to talk.
+16:54:30.925 4. joined: #e2e-oy6rm as E2E browser oy6rm · 1 on
+16:54:30.925    join URL: ws://127.0.0.1:8797/ref/fcc24af2efd6baa658b3e284bf1d2df4/ws?token=…&key=punjwSV7_Vw_d5frvWe3kaUaoubQEyWyUYU9GFN6GwE&ts=1796489670478&nonce=…&sig=…
+16:54:30.960    second Member by name sees: E2E browser oy6rm, Laptop
+16:54:32.694 5. browser's Turn: second Member heard 82 Frames from E2E browser oy6rm | transcript: "Dinner's at six"
+16:54:32.695    the page shows its own Transcript: "Dinner's at six"
+16:54:45.778 6. browser while the other talked: LISTENING Laptop 41 frames | player stats: {"t":"stats","turns":1,"frames":50,"stalls":0,"gaps":0,"lastStall":null,"playing":false}
+16:54:45.993 7. renamed in the Portal; the page now says: #e2e-oy6rm-x as E2E browser oy6rm · 2 on
+16:54:47.093    renamed twice within a second; the page now says: #e2e-oy6rm-z as E2E browser oy6rm · 2 on
+16:54:48.329    reloaded and joined again: Transcripts shown "Dinner's at six" | older ones asked for by ref=, and none left
+16:54:51.536 8. removed: 204 → pairing screen, code GKW VZK | new key: true ETZp-can…
+16:54:57.734 9. unpaired, ?channel=: A browser Radio. Join a Channel, then hold the button (or the space bar) to talk.
+--- page console ---
+talk: sending codec 0 (raw PCM); playing codec 0 and codec 1
+talk: sending codec 0 (raw PCM); playing codec 0 and codec 1
+talk: removed by an Admin: a new key, so the pairing screen
