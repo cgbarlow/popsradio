@@ -8,6 +8,7 @@
   // certificate on deploy. One level under chrisbarlow.nz, so the free
   // *.chrisbarlow.nz certificate covers it.
   "routes": [
+    { "pattern": "example.chrisbarlow.nz", "custom_domain": true },
     { "pattern": "pops-api.chrisbarlow.nz", "custom_domain": true },
     // The Portal's admin API, on the site's own host so the Access sign-in comes
     // with it (#204). The site's DNS record is proxied for this; the rest of the
