@@ -33,7 +33,8 @@ log="$OUT/app.log"
 : > "$log"
 RUN=$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')
 EMAIL="pat-$RUN@example.com"
-NAME="Pat iPhone $RUN"
+# No spaces in a launch environment value: SpringBoard refused the launch while this had them.
+NAME="Pat-iPhone-$RUN"
 CH="ios-325-$RUN"
 APP_ID=nz.chrisbarlow.popsradio
 
@@ -80,7 +81,7 @@ SIMCTL_CHILD_POPSRADIO_TEST_TURN_AFTER=4 \
 SIMCTL_CHILD_POPSRADIO_TEST_SIGN_OUT=12 \
   xcrun simctl launch --stderr="$log" "$SIM_UDID" "$APP_ID" > /dev/null
 }
-launch || { sleep 5; launch; } || fail "the app didn't launch"
+launch || { xcrun simctl spawn "$SIM_UDID" log show --last 2m --style compact --predicate 'process == "SpringBoard" AND eventMessage CONTAINS[c] "popsradio"' | tail -40 || true; sleep 5; launch; } || fail "the app didn't launch"
 seen 30 "^PAIRING waiting [2-9A-HJKMNP-TV-Z]{6}$" || fail "no Pairing code"
 code1=$(sed -nE 's/^PAIRING waiting ([2-9A-HJKMNP-TV-Z]{6})$/\1/p' "$log" | tail -1)
 echo "The pairing screen, code $code1"
