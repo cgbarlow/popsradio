@@ -614,9 +614,7 @@ jobs:
       # out, back to the pairing screen with a new key. ci/sign-in.sh says how.
       - name: Sign in, a Channel, a Turn, and sign out
         run: |
-          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
-          APP=build/DerivedData/Build/Products/Debug-iphonesimulator/PopsRadio.app OUT=build/sign-in \
-            bash ci/sign-in.sh
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN OUT=build/sign-in bash ci/sign-in.sh
 
       - name: wrangler dev log
         if: always()

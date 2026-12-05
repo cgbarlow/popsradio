@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # The iPhone signing in on the simulator (#325), against a local Channel service with
 # Cloudflare Access, and its Managed OAuth, played by android/ci/play-access.mjs. Run from ios/
-# with the simulator booted, the debug app built, and `wrangler dev` started with
+# with the simulator booted, the debug app installed, and `wrangler dev` started with
 # ADMIN_PLACEHOLDER on and ACCESS_CERTS_URL=http://127.0.0.1:$CERTS_PORT/certs:
 #
-#   BASE=http://127.0.0.1:8787 TOKEN=... SIM_UDID=... APP=build/.../PopsRadio.app OUT=build/sign-in \
-#     bash ci/sign-in.sh
+#   BASE=http://127.0.0.1:8787 TOKEN=... SIM_UDID=... OUT=build/sign-in bash ci/sign-in.sh
 #
 #   ACCESS_PORT  where Access is played, 8843 unless set (the simulator shares this machine's network)
 #   CERTS_PORT   where its certs are served, 8798 unless set: wrangler dev's ACCESS_CERTS_URL
@@ -25,7 +24,7 @@
 #    Radio key, and the pairing screen with a new code. Nana sees it leave.
 set -euo pipefail
 
-: "${BASE:?}" "${TOKEN:?}" "${SIM_UDID:?}" "${APP:?}" "${OUT:?}"
+: "${BASE:?}" "${TOKEN:?}" "${SIM_UDID:?}" "${OUT:?}"
 ACCESS_PORT=${ACCESS_PORT:-8843}
 CERTS_PORT=${CERTS_PORT:-8798}
 here=$(cd "$(dirname "$0")/../.." && pwd)
@@ -63,11 +62,12 @@ for _ in $(seq 1 30); do grep -q "Access is up" "$OUT/access.log" && break; kill
 grep -q "Access is up" "$OUT/access.log" || fail "Access didn't start"
 cat "$OUT/access.log"
 
-# 1. A new iPhone: no settings, and a new Radio key (the Keychain outlives the app on iOS, so
-#    the debug build makes one with POPSRADIO_TEST_NEW_KEY).
+# 1. A new iPhone: no hack day settings (CI's earlier steps pass them for each launch, never
+#    saved), and a new Radio key, which the debug build makes with POPSRADIO_TEST_NEW_KEY, since
+#    the Keychain outlives the app. (Reinstalling first left SpringBoard refusing to launch it.)
 xcrun simctl terminate "$SIM_UDID" "$APP_ID" 2> /dev/null || true
-xcrun simctl uninstall "$SIM_UDID" "$APP_ID"
-xcrun simctl install "$SIM_UDID" "$APP"
+sleep 2
+launch() {
 SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=enable \
 SIMCTL_CHILD_POPSRADIO_TEST_NEW_KEY=1 \
 SIMCTL_CHILD_POPSRADIO_SERVICE="$BASE" \
@@ -79,6 +79,8 @@ SIMCTL_CHILD_POPSRADIO_TEST_TURN=3 \
 SIMCTL_CHILD_POPSRADIO_TEST_TURN_AFTER=4 \
 SIMCTL_CHILD_POPSRADIO_TEST_SIGN_OUT=12 \
   xcrun simctl launch --stderr="$log" "$SIM_UDID" "$APP_ID" > /dev/null
+}
+launch || { sleep 5; launch; } || fail "the app didn't launch"
 seen 30 "^PAIRING waiting [2-9A-HJKMNP-TV-Z]{6}$" || fail "no Pairing code"
 code1=$(sed -nE 's/^PAIRING waiting ([2-9A-HJKMNP-TV-Z]{6})$/\1/p' "$log" | tail -1)
 echo "The pairing screen, code $code1"
