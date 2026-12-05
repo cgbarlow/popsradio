@@ -208,6 +208,11 @@ final class SignInTests: XCTestCase {
             .signOut(service: URL(string: "wss://pops-api.chrisbarlow.nz")!)
         XCTAssertEqual(got, .problem("409 not signed in"))
         XCTAssertEqual(try keys.publicKey(), before)
+        // A 200 that isn't `signed-out` gives nothing up either.
+        let odd = await SignInClient(signer: ServiceSigner(keys: keys, http: FakeHTTP([json(#"{"state":"paired"}"#)])), signInURL: signInURL)
+            .signOut(service: URL(string: "wss://pops-api.chrisbarlow.nz")!)
+        XCTAssertEqual(odd, .problem("HTTP 200"))
+        XCTAssertEqual(try keys.publicKey(), before)
     }
 
     // MARK: - The whole sign-in

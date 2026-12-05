@@ -46,7 +46,7 @@ seen() { for _ in $(seq 1 $(( $1 * 2 ))); do tail -n +"$from" "$log" | grep -qE 
 shot() { xcrun simctl io "$SIM_UDID" screenshot "$OUT/$1.png" > /dev/null 2>&1; echo "Screenshot $1.png"; }
 accessState() { curl -s "http://127.0.0.1:$ACCESS_PORT/_test/state"; }
 
-# A Channel of this run's own, and Nana on it.
+# A Channel of this run's own, and Nana on it. TEMPORARY(hack day): the shared test token on the admin API, CI's throwaway one.
 status=$(curl -s -o "$OUT/admin.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
   --data "{\"name\":\"$CH\"}" "$BASE/admin/channels?token=$TOKEN")
 [ "$status" = 201 ] || { cat "$OUT/admin.json"; fail "couldn't make #$CH: HTTP $status"; }

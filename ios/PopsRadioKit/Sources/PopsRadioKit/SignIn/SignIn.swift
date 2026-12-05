@@ -126,7 +126,7 @@ public enum SignIn {
 /// the service host.
 public struct SignInClient: Sendable {
     /// The refusals in `/radio/sign-in`'s table that the Radio acts on by name.
-    static let refused = ["Not in an Account", "Already paired", "Name taken", "Bad name", "Account closed", "No such Account"]
+    static let refused = Array(SignIn.refusals.keys)
 
     /// `/radio/sign-in`'s own refusals by status, as its table has them, lower case; nil: any JSON error.
     private static let ownErrors: [Int: [String]?] = [
@@ -200,11 +200,13 @@ public struct SignInClient: Sendable {
         switch a.status {
         case 410:
             return .signedOut // the signer has made the new key
-        case 200, 403:
+        case 200 where (try? JSONSerialization.jsonObject(with: a.body) as? [String: Any])?["state"] as? String == "signed-out",
+             403:
             do { try signer.removed() } catch { return .problem("Can't make a new Radio key") }
             return .signedOut
         default:
-            return .problem(a.errorWords.map { "\(a.status) \($0)" } ?? "HTTP \(a.status)")
+            let words = a.status == 200 ? nil : a.errorWords // a 200 that isn't signed-out has no error to say
+            return .problem(words.map { "\(a.status) \($0)" } ?? "HTTP \(a.status)")
         }
     }
 

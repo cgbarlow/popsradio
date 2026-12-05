@@ -24,7 +24,9 @@ final class SignInModel: ObservableObject {
     /// `keys` is the Radio key the pairing screen and the Channel list use.
     init(keys: RadioKeys) {
         let signInURL = SignInModel.signInURL()
-        // The sign-in follows no redirect: the provider's redirect means "not signed in there".
+        // The sign-in follows no redirect: the provider's redirect means "not signed in there". So it has its
+        // own ServiceSigner over the same RadioKeys: the key is shared, and its clock is learned afresh
+        // (a 401 Clock is tried once more with the service's Date).
         let http = URLSessionServiceHTTP.notFollowingRedirects()
         controller = SignInController(http: http, signer: ServiceSigner(keys: keys, http: http), signInURL: signInURL,
                                       web: SignInModel.web(), clients: OAuthClients())
