@@ -84,7 +84,7 @@ static bool s_pairing;
 static char s_pair_code[8], s_pair_qr[256];
 static lv_obj_t *s_pair, *s_pair_code_label, *s_pair_qr_code;
 
-static lv_obj_t *s_word, *s_detail, *s_private, *s_spinner, *s_vu, *s_bar[VU_BARS];
+static lv_obj_t *s_word, *s_detail, *s_private, *s_paused, *s_spinner, *s_vu, *s_bar[VU_BARS];
 static void (*s_on_touch)(bool down), (*s_on_wifi_setup)(void);
 
 /* ---- sleep and dim. The glass goes dark after SLEEP_AFTER_MS with no touch, no held button and no
@@ -303,6 +303,7 @@ static void render(lv_timer_t *timer) {
     lv_obj_set_hidden(s_vu, !SCREENS[screen].meter);
     lv_obj_set_hidden(s_spinner, !SCREENS[screen].spinner);
     lv_obj_set_hidden(s_private, !on || !view.private_on);
+    lv_obj_set_hidden(s_paused, !on || !view.transcripts_paused);
     animate(NULL);
 
     char word[16];
@@ -310,7 +311,8 @@ static void render(lv_timer_t *timer) {
     for (char *c = word; *c; c++) {
         if (*c == '\n') *c = ' ';
     }
-    ESP_LOGI(TAG, "screen: %s %s%s", word, detail, on && view.private_on ? " (Private)" : "");
+    ESP_LOGI(TAG, "screen: %s %s%s%s", word, detail, on && view.private_on ? " (Private)" : "",
+             on && view.transcripts_paused ? " (Transcripts paused)" : "");
 }
 
 void ui_show(const session_view *view) {
@@ -676,6 +678,10 @@ void ui_start(void (*on_touch)(bool down), void (*on_wifi_setup)(void)) {
     lv_obj_set_style_text_font(s_private, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_opa(s_private, LV_OPA_80, 0);
     lv_label_set_text_static(s_private, "Private"); /* plain words: nothing here is a button */
+    s_paused = lv_label_create(screen);
+    lv_obj_set_style_text_font(s_paused, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_opa(s_paused, LV_OPA_80, 0);
+    lv_label_set_text_static(s_paused, "Transcripts paused");
     lv_obj_t *lines[] = {s_word, s_detail};
     for (int i = 0; i < 2; i++) {
         lv_obj_set_style_text_align(lines[i], LV_TEXT_ALIGN_CENTER, 0);

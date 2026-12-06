@@ -27,6 +27,9 @@ void radio_closed(uint32_t wait_ms);
  * "Clocks"). Ignores NULL, empty or unreadable. Safe from any task. */
 void radio_saw_date(const char *date);
 
+/* The service's time now, in milliseconds since 1970, from the last Date header seen. */
+int64_t radio_service_now(void);
+
 /* Signs url in place with this Radio's key and the service's clock (RFC 0003): appends key, ts,
  * nonce and sig. body_hash is the SHA-256 of the body, or NULL for none. Returns the new length,
  * or -1 if it doesn't fit. Safe from any task. */

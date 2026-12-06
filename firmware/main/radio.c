@@ -115,8 +115,16 @@ static esp_err_t on_http(esp_http_client_event_t *e) {
     return ESP_OK;
 }
 
+int64_t radio_service_now(void) {
+    if (!s_lock) return now_ms(); /* joined by name: no radio_start, no clock */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int64_t t = pr_clock_now(&s_clock, now_ms());
+    xSemaphoreGive(s_lock);
+    return t;
+}
+
 void radio_saw_date(const char *date) {
-    if (!date || !date[0]) return;
+    if (!date || !date[0] || !s_lock) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     pr_clock_set(&s_clock, date, now_ms());
     xSemaphoreGive(s_lock);
