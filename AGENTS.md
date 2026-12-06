@@ -31,7 +31,7 @@ Each lane keeps to its own folder, so two agents never edit the same files.
 | `lane:web` | `talk.html` at the repo root, and its files in `talk/` | The site is served by GitHub Pages at `popsradio.chrisbarlow.nz` |
 | `lane:service` | `service/` | Run and test it as in [`service/README.md`](service/README.md) |
 | `lane:core` | `core/` | The plain C that the ESP32 Radio shares with any other C build. Needs no hardware: test it with `make -C core test` |
-| `lane:firmware` | `firmware/` | The puck, an ESP32-S3 Radio. Needs a puck over USB: flash it and read its log only through `firmware/puck.sh`, as [`firmware/README.md`](firmware/README.md) says. Screens render without hardware with `make -C firmware/render`; link the sheet in the PR when a screen changes |
+| `lane:firmware` | `firmware/` | The puck, an ESP32-S3 Radio. Needs a puck over USB: flash it and read its log only through `firmware/puck.sh`, as [`firmware/README.md`](firmware/README.md) says. A flash takes the puck for your branch: `./puck.sh who` says whose it is, and comment on your issue when you take it and when you `release` it. Screens render without hardware with `make -C firmware/render`; link the sheet in the PR when a screen changes |
 | `lane:ios` | `ios/`, and `.github/workflows/ios.yml` | The native iOS Radio. Its logic is the Swift package `ios/PopsRadioKit`, tested with `swift test`, which runs on Linux too; the app builds and tests on CI's macOS runner. Run and test it as in [`ios/README.md`](ios/README.md) |
 | `human` | none | Work only a person can do. Agents leave these alone |
 

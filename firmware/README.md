@@ -46,9 +46,12 @@ python3 set-wifi.py           # optional: a Wi-Fi for development, used only whe
 idf.py menuconfig             # "Pop's Radio": the token, and the Channel service if not the deployed one
 ./puck.sh idf.py flash        # or plain `idf.py flash monitor`; Ctrl-] leaves the monitor
 ./puck.sh log 20              # the puck's log for 20 s, without resetting it
+./puck.sh who                 # which branch's build is on the puck, and since when
+./puck.sh release             # forget that, when your ticket is done with the puck
 ```
 
 - **Use `./puck.sh` when more than one shell or agent might reach the puck.** It runs one command on the puck's serial port at a time, and the others wait. Without it, a log read can land in the middle of someone else's flash and leave the puck unbootable ("Factory app partition is not bootable"). Flashing again fixes that.
+- **A flash takes the puck.** `puck.sh` remembers the branch that flashed last, and refuses a flash from another branch until you set `PUCK_TAKE=1`, so two agents on one Mac never flash over each other without knowing. Comment on your issue when you take the puck and when you `release` it, as you do when you claim the ticket.
 
 - **Wi-Fi is set from a phone** (above). `set-wifi.py` is the development fallback: the puck uses its network only when it has none saved, which saves flashing and then setting it up by phone each time. Leave it out to try the phone setup.
 - **An `sdkconfig` made before SET UP WI-FI** needs `CONFIG_LV_USE_QRCODE=y` set by hand, or a fresh one (delete `sdkconfig` and build again).
