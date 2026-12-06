@@ -34,12 +34,45 @@ Playback starts 80 ms after the first Frame of a Turn arrives, to absorb uneven 
 
 ## Waking for a Turn
 
-Only a Radio that can be woken ([Overline](protocol.md#waking-a-radio)), such as the iPhone app, does these. From [RFC 0005](rfcs/0005-waking-a-radio.md), #296.
+Only a Radio that can be woken ([Overline](protocol.md#waking-and-notifying-a-radio)), such as the iPhone app, does these. From [RFC 0005](rfcs/0005-waking-a-radio.md), #296.
 
 - **On the push, it shows the Channel name** from its own Channel list ("kitchen") as who is talking, then the Talker's name as soon as `replay` gives it.
 - **It plays the kept Frames at normal speed,** from the start of the Turn, then the live ones straight after, a little behind the other Members.
 - **With nothing to hear** (`replay` with `frames: 0`), it leaves again at once, quietly.
 - **A press while it is still playing a replay** cuts off what is left of the replay, since the person has chosen to talk, and asks for the Floor as usual.
+
+## Notifications
+
+Every Radio does these: a Radio with a notify token ([Overline](protocol.md#waking-and-notifying-a-radio)), such as the Android phone, talk.html and the iPhone, on a push; and a Radio that stays on one Channel, such as the R1 and the puck, on `elsewhere`. From [RFC 0009](rfcs/0009-notifications.md), #474.
+
+**On a push, the Radio looks the Turn up** (`/transcripts` with `turn`), then shows the row the lookup gives. **On `elsewhere`, it needs no lookup:** `name` and `text` are in the message, and its rows are the `ended` ones for `transcript` and `talking` for `turn`.
+
+| The lookup or `elsewhere` gives | Title | Body |
+|---|---|---|
+| `talking` | The Channel name | "Pat is talking" |
+| `ended`, with `text` | The Channel name | "Pat: Dinner's ready" |
+| `ended`, no `text` | The Channel name | "Pat spoke" |
+| `null`, or the lookup failed, on a `turn` push | The Channel name | "Someone is talking" |
+| `null`, or the lookup failed, on a `transcript` push | The Channel name | "Someone spoke" |
+
+- **The title is the Channel name** from the Radio's own Channel list. A `ref` not on its list shows nothing; the Radio fetches its list.
+- **"Pat" is `name`** from the lookup.
+- **A Private Turn never shows words,** whatever the lookup gives. A Radio that knows the Channel is Private shows "Pat spoke".
+- **Words are cut** at 200 characters, with "…", or where the platform cuts them first.
+- **One notification per Channel.** Its tag, notification id or collapse id is the `ref`, so a new one replaces the last.
+- **A quiet update** replaces it without a sound, vibration or lit screen: Android with `setOnlyAlertOnce`, the browser with `renotify` false, the iPhone with `passive`. A push that isn't quiet alerts, as the platform's default does: no sounds of our own.
+- **A tap opens the Radio on that Channel,** joining it, with `replay=1` where it can.
+- **The lock screen** follows the platform's own setting for showing a notification's content.
+- **The setting** is one control: "Notify me of: each Turn / what was said / nothing", sent as `turns`, `words`, `off`.
+
+**On a Radio that stays on one Channel** (the R1, the puck), the notification is a line on its own screen, not a platform notification:
+
+- **The line** is the title and body together: "family · Pat is talking", then "family · Pat: Dinner's ready". The `transcript` line replaces the `turn` line for the same Turn. Its own Channel's screen states and Transcripts stay as they are; the line sits below them where the newest Transcript would otherwise be the last thing.
+- **One line, the newest,** whatever the Channel. It goes when the person changes Channel, or after 10 minutes.
+- **A sound only when it alerts:** the notice tone, a short soft two-note chime, once, when `elsewhere` isn't quiet and the Radio's own Channel is READY. Never while it is hearing a Turn, talking, or waiting for `granted`; a quiet one, or one in the middle of a Turn, only updates the line.
+- **The screen:** a dimmed screen brightens for an alerting one, and not for a quiet one. A sleeping R1 is not woken.
+- **Going to that Channel** is the Radio's usual Channel control. On the R1, a tap on the line goes there, joining with `replay=1`.
+- **No setting** on the R1 or the puck for now: every Channel on its list, both events.
 
 ## Transcripts
 

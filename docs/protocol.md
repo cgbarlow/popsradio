@@ -24,8 +24,11 @@ normative:
   RFC6234:
   RFC6455:
   RFC6716:
+  RFC8030:
   RFC8032:
   RFC8259:
+  RFC8291:
+  RFC8292:
   RFC9110:
 
 informative:
@@ -61,6 +64,52 @@ informative:
     title: "Overline RFC 0008: Telling a Radio its Account is closed"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0008-account-closed.md
     date: 2026-12-06
+  OVERLINE-RFC0009:
+    title: "Overline RFC 0009: Notifications through the push path"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0009-notifications.md
+    date: 2026-12-07
+  FCM-HTTP-V1:
+    title: "Send a message using the HTTP v1 API"
+    target: https://firebase.google.com/docs/cloud-messaging/send/v1-api
+    author:
+      - org: Google
+    date: false
+  FCM-MESSAGE:
+    title: "Method: projects.messages"
+    target: https://firebase.google.com/docs/reference/fcm/rest/v1/projects.messages
+    author:
+      - org: Google
+    date: false
+  FCM-ERRORS:
+    title: "ErrorCode"
+    target: https://firebase.google.com/docs/reference/fcm/rest/v1/ErrorCode
+    author:
+      - org: Google
+    date: false
+  FCM-PRIORITY:
+    title: "Android message priority"
+    target: https://firebase.google.com/docs/cloud-messaging/android/message-priority
+    author:
+      - org: Google
+    date: false
+  PUSH-API:
+    title: "Push API"
+    target: https://www.w3.org/TR/push-api/
+    author:
+      - org: W3C
+    date: false
+  USERSNOTIFICATIONS:
+    title: "User Notifications"
+    target: https://developer.apple.com/documentation/usernotifications
+    author:
+      - org: Apple Inc.
+    date: false
+  APNS-RESPONSES:
+    title: "Handling notification responses from APNs"
+    target: https://developer.apple.com/documentation/usernotifications/handling-notification-responses-from-apns
+    author:
+      - org: Apple Inc.
+    date: false
   APNS:
     title: "Sending notification requests to APNs"
     target: https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns
@@ -83,7 +132,8 @@ passes that Talker's audio Frames to every other Member unchanged. This document
 specifies the connection, the JSON control messages, the binary audio Frame, the
 turn-taking rules, the Transcript and Private features, and how a Radio signs its
 requests with its own key, is paired or signed in, learns its Channels, is
-woken to hear a Turn from its start, and is told when its Account is closed.
+woken to hear a Turn from its start, is told about Turns on the Channels it is
+not on, and is told when its Account is closed.
 
 --- middle
 
@@ -205,7 +255,8 @@ Transcript:
 
 Push token:
 : A token a platform's push service gives a Radio, which the service uses to
-  wake that Radio when a Turn starts ({{waking-a-radio}}).
+  wake that Radio when a Turn starts, or to notify it
+  ({{waking-and-notifying-a-radio}}).
 
 Sender id:
 : A small integer the service gives each connection, used in control messages
@@ -458,7 +509,7 @@ service:
 | `POST /radio/sign-in` | {{signing-in}} |
 | `POST /radio/sign-out` | {{signing-out}} |
 | `GET /radio/channels` | {{the-channel-list}} |
-| `POST /radio/push` | {{registering-a-push-token}} |
+| `POST /radio/push` and `GET /radio/push` | {{registering-a-push-token}} |
 | The WebSocket join by reference, `/ref/<ref>/ws` | {{connecting}} |
 | `POST /transcribe` and `GET /transcripts` with `ref` | {{transcripts}} |
 {: title="Signed requests"}
@@ -896,17 +947,20 @@ Person's Channels ({{following-a-person}}).
 What a Radio does with a new list, such as staying on a renamed Channel, is
 client behaviour and not part of this specification. It is in {{CLIENT-BEHAVIOUR}}.
 
-# Waking a Radio
+# Waking and Notifying a Radio
 
 A Radio that is not in use may hold no connection: a phone suspends an app soon
 after it leaves the screen, and its WebSocket goes with it. Such a Radio hears
-nothing. This section lets the service wake it when a Turn starts, and lets it
-hear that Turn from its first word once it is on the Channel. It has three parts:
-a paired Radio registers a Push token for one of its Channels
-({{registering-a-push-token}}); the service pushes to it when a Turn starts there
-({{when-the-service-pushes}}); and the woken Radio joins asking for the Turn from
-its start ({{hearing-a-turn-from-its-start}}). The reasons for the choices below
-are in {{OVERLINE-RFC0005}}.
+nothing. This section lets the service wake it when a Turn starts, lets it hear
+that Turn from its first word once it is on the Channel, and lets it know about
+Turns on the Channels it is not on. It has four parts: a paired Radio registers
+a push token ({{registering-a-push-token}}); the service pushes to it when a Turn
+starts, or when a Turn's Transcript is ready ({{when-the-service-pushes}}); the
+woken Radio joins asking for the Turn from its start
+({{hearing-a-turn-from-its-start}}); and a Radio that keeps a connection open is
+told about its other Channels over that connection, with `elsewhere`
+({{elsewhere}}). The reasons for the choices below are in {{OVERLINE-RFC0005}}
+and {{OVERLINE-RFC0009}}.
 
 A Radio that does none of this, such as one that stays on the Channel while in
 use, never registers and never asks, and sees no change.
@@ -921,21 +975,78 @@ as for `/radio/channels`.
 POST /radio/push?key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
 Content-Type: application/json
 
-{"kind":"apns-ptt","token":"5f1c0e...9a","env":"production",
- "ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21"}
+{"kind":"fcm","token":"dQw4w9WgXcQ:APA91bH...x7",
+ "refs":["3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21",
+         "a01b6c2d8e9f40718293a4b5c6d7e8f9"],
+ "notify":"turns"}
 ~~~
+
+| Kind | Family | What it is |
+|---|---|---|
+| `apns-ptt` | wake | An APNs token from Apple's Push to Talk framework {{APPLE-PTT}} |
+| `apns-alert` | notify | An APNs device token for ordinary notifications {{USERSNOTIFICATIONS}} |
+| `fcm` | notify | A Firebase Cloud Messaging registration token {{FCM-HTTP-V1}} |
+| `webpush` | notify | A Web Push subscription {{RFC8030}} |
+{: title="Push kinds"}
 
 | Field | Type | Meaning |
 |---|---|---|
-| `kind` | string | What the token is for. `apns-ptt`: an APNs token from Apple's Push to Talk framework {{APPLE-PTT}}. Other kinds come by RFC |
-| `token` | string or `null` | The token, as the platform gave it: for `apns-ptt`, its bytes in lowercase hex, 2 to 400 characters. `null` clears the Radio's token |
-| `env` | string | `apns-ptt` only: `production` or `sandbox`, the APNs environment the app was signed for. A TestFlight or App Store build is `production`; a development build is `sandbox` |
-| `ref` | string | The Channel to be woken for, exactly as the Radio's Channel list gave it ({{the-channel-list}}). Absent when `token` is `null` |
+| `kind` | string | One of the kinds above. A kind the service does not take is 400 `Bad push` |
+| `token` | string, object or `null` | The token, as the platform gave it, in the shape below. `null` clears the Radio's token of `kind`'s family |
+| `env` | string | `apns-ptt` and `apns-alert` only: `production` or `sandbox`, the APNs environment the app was signed for. A TestFlight or App Store build is `production`; a development build is `sandbox` |
+| `ref` | string | `apns-ptt` only: the one Channel to be woken for, exactly as the Radio's Channel list gave it ({{the-channel-list}}). Absent when `token` is `null` |
+| `refs` | array of strings | Notify kinds only: the Channels to be notified of, each exactly as the Radio's Channel list gave it. 1 to 100 entries, no repeats. A Radio sends its whole list unless its person has chosen otherwise |
+| `notify` | string | Notify kinds only: `turns`, `words` or `off`, below. Absent means `turns` |
 {: title="/radio/push request"}
 
-**One token per Radio, for one Channel.** A Radio has at most one token. A new
-registration replaces the old one, whatever its `kind`, `env` or `ref`. A Radio
-that wants to be woken for another Channel registers again with that `ref`.
+A field that belongs to another kind, such as `ref` with `fcm` or `refs` with
+`apns-ptt`, is 400 `Bad push`. With `"token":null` only `kind` is needed, and
+any other field is ignored.
+
+| Kind | Token |
+|---|---|
+| `apns-ptt`, `apns-alert` | The device token's bytes in lowercase hex, 2 to 400 characters |
+| `fcm` | The registration token as the Firebase SDK gave it: 1 to 4,096 characters, none of them whitespace or control characters |
+| `webpush` | An object, the subscription as `PushSubscription.toJSON()` gives it {{PUSH-API}}: `endpoint`, an `https:` URL of at most 2,048 characters whose host is one the service sends to (below); `keys.p256dh`, base64url of the browser's 65-octet uncompressed P-256 public key; and `keys.auth`, base64url of its 16-octet authentication secret ({{RFC8291}}, section 3). `expirationTime` and any other member are ignored |
+{: title="Push tokens"}
+
+~~~ json
+{"kind":"webpush",
+ "token":{"endpoint":"https://fcm.googleapis.com/fcm/send/eW1...Q",
+          "keys":{"p256dh":"BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
+                  "auth":"tBHItJI5svbpez7KI4CCXg"}},
+ "refs":["3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21"],
+ "notify":"words"}
+~~~
+
+~~~ json
+{"kind":"apns-alert","token":"8a2e...41","env":"production",
+ "refs":["3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21",
+         "a01b6c2d8e9f40718293a4b5c6d7e8f9"]}
+~~~
+
+~~~ json
+{"kind":"fcm","token":null}
+~~~
+
+**One token per family.** A Radio holds at most one `wake` token and at most one
+`notify` token. A new registration replaces the Radio's token of the same
+family, whatever its `kind`, `env`, `ref`, `refs` or `notify`. It leaves the
+other family's token alone. So an iPhone may hold an `apns-ptt` token for the
+Channel it is woken for and an `apns-alert` token for all of its Channels, and a
+Radio that is woken for one Channel and notified of the rest keeps both.
+
+**The `notify` setting.** Each notify token carries one:
+
+| Setting | What the Radio gets |
+|---|---|
+| `turns` | The default. A `turn` push when a Turn starts on one of its `refs` |
+| `words` | A `transcript` push when the Turn's words are ready, or it is clear there will be none ({{when-the-service-pushes}}). No `turn` push |
+| `off` | Nothing. The token is kept, so the person can turn notifications back on without the platform's permission prompt again |
+{: title="notify"}
+
+The service keeps it with the token. A Radio changes it by registering again
+with the same token. It has no effect on a `wake` token.
 
 The service answers:
 
@@ -944,56 +1055,149 @@ The service answers:
 ~~~
 
 or, for `"token":null`, `{"state":"cleared"}`. Clearing a Radio that has no
-token is not an error.
+token of that family is not an error.
 
 | Status | Body | When |
 |---|---|---|
 | 200 | `registered` or `cleared` | Above |
-| 400 | `Bad push` | The body is not JSON, a field is missing or breaks its rule, or `kind` is one the service does not know |
+| 400 | `Bad push` | The body is not JSON, a field is missing or breaks its rule, a field belongs to another kind, or `kind` is one the service does not know |
 | 400, 401 | | A signature problem ({{signing-a-request}}) |
 | 403 | `Not paired` | ({{unknown-and-removed-keys}}) |
-| 404 | `No such Channel` | `ref` is not on the Radio's Channel list. The Radio fetches its list again ({{the-channel-list}}) |
+| 404 | `No such Channel` | `ref`, or any entry of `refs`, is not on the Radio's Channel list. Nothing is registered. The Radio fetches its list again ({{the-channel-list}}) |
 | 410 | `Removed` | ({{unknown-and-removed-keys}}) |
 | 423 | `Account closed` | The Radio's Account is closed ({{closed-accounts}}). Carries `Retry-After` in seconds |
-| 429 | `Too many` | More than 10 a minute from this key. Carries `Retry-After` in seconds |
+| 429 | `Too many` | More than 10 a minute from this key, across both families. Carries `Retry-After` in seconds |
 {: title="/radio/push answers"}
 
+**Which kinds the service takes.** A Radio asks with a signed `GET` to the same
+path, with no body:
+
+~~~
+GET /radio/push?key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
+~~~
+
+~~~ json
+{"kinds":["apns-ptt","apns-alert","fcm","webpush"],
+ "vapid":"BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U"}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `kinds` | array of strings | The kinds this service sends to. A deployment without FCM credentials, say, leaves `fcm` out |
+| `vapid` | string | Only when `kinds` has `webpush`: the service's VAPID public key, base64url of the uncompressed P-256 point ({{RFC8292}}, section 3.2). The browser subscribes with it as `applicationServerKey` |
+{: title="GET /radio/push answer"}
+
+It answers 200, or the signature, key and 423 answers of `POST`. A service that
+predates this section answers 404 or 405, and the Radio takes that to mean
+`apns-ptt` only. Were it to register anyway, the service answers 400 `Bad push`
+for the unknown `kind`.
+
 **When a Radio registers.** A Radio SHOULD register each time the platform
-gives it a new token, each time it changes the Channel it is to be woken for,
-and each time it comes to the foreground with a token, so that the service's
-copy stays fresh. It clears its token when it stops being woken, such as on
-leaving the Push to Talk channel. On a **410** it makes a new key, as always
-({{the-key-pair}}), and needs to clear nothing: the service has already
-forgotten the token.
+gives it a new token, each time it comes to the foreground with a token, each
+time its Channel list changes, with its new `refs`, and each time its person
+changes `notify`. A `webpush` Radio also registers on the service worker's
+`pushsubscriptionchange` event. It clears its token when its person turns
+notifications off at the platform, or signs out, and a push-to-talk Radio clears
+its `apns-ptt` token when it stops being woken, such as on leaving the Push to
+Talk channel. On a **410** it makes a new key, as always ({{the-key-pair}}), and
+needs to clear nothing: the service has already forgotten the token.
 
 **When the service forgets a token,** without being asked:
 
 - the Radio is removed, signs out, or is removed with its Person
   ({{unknown-and-removed-keys}});
-- `ref` leaves the Radio's Channel list: unlinked, archived or deleted;
 - the Account is erased;
-- for `apns-ptt`, APNs answers `410`, or `400` with `BadDeviceToken` or
-  `DeviceTokenNotForTopic`.
+- for `apns-ptt`, `ref` leaves the Radio's Channel list: unlinked, archived or
+  deleted;
+- for a notify kind, a Channel leaves the Radio's list: it leaves `refs`, and a
+  token whose `refs` are then empty is forgotten;
+- for `apns-ptt` and `apns-alert`, APNs answers `410`, or `400` with
+  `BadDeviceToken` or `DeviceTokenNotForTopic` {{APNS-RESPONSES}};
+- for `fcm`, FCM answers `404` `UNREGISTERED` or `403` `SENDER_ID_MISMATCH`
+  {{FCM-ERRORS}}. Not `400` `INVALID_ARGUMENT`, which more often means the
+  service's own message is wrong; that is logged;
+- for `webpush`, the push service answers `404`, which {{RFC8030}} uses for an
+  expired subscription (section 7.3), or `410`, which push services also send for
+  one the browser has dropped.
+
+Any other failure is logged, and the push is lost.
 
 Only paired Radios register. A Radio that joins by name has no key and no
-Channel list, and cannot be woken.
+Channel list, and cannot be woken or notified.
 
 ## When the Service Pushes
 
-When it sends `granted` for a Turn, the service sends one push to every Radio
-with a token registered for that Channel's reference that has no open
-connection to the Channel. It never pushes:
+These rules stand for every push. When it sends `granted` for a Turn, or when a
+Turn's Transcript is ready, the service sends a push to every Radio with a token
+registered for that Channel's reference that has no open connection to the
+Channel. It never pushes:
 
 - to the Talker's Radio;
 - to a Radio on the Channel now, joined by reference;
 - more than once to a Radio for one Turn;
-- more than 20 times to one Radio in any minute. Pushes past that are dropped,
-  not queued;
+- more than 20 times to one Radio in any minute, counted with `elsewhere`
+  messages ({{elsewhere}}). Anything past that is dropped, not queued;
 - while the Account is closed ({{closed-accounts}}).
 
-The push goes out after `granted` and `talking` have been sent, and MUST NOT
-delay them. It is sent once: the service does not retry a failed push, because
-a late wake is no use.
+A push goes out after `granted` and `talking` have been sent, and MUST NOT delay
+them. It is sent once: the service does not retry a failed push.
+
+**A `turn` push** goes when the service sends `granted`, to:
+
+- every `wake` token registered for the Channel, as before; and
+- every notify token whose `refs` hold the Channel and whose `notify` is
+  `turns`, except a Radio that has a `wake` token for this same Channel. That
+  Radio is being woken, and a banner as well would be twice.
+
+**A `transcript` push** goes to every notify token whose `refs` hold the Channel
+and whose `notify` is `words`, once per Turn, at the first of:
+
+- the Turn's Transcript is sent to the Channel ({{transcript}});
+- the Turn's `end`, when the Channel is Private ({{private}}) or the Account's
+  Transcripts are paused ({{transcripts-paused}}), since no Transcript will come;
+- 30 seconds after `end` with no Transcript by then: the Talker's Radio did not
+  send it, or transcription failed ({{sending-a-turn-for-transcription}}). A
+  Transcript that arrives later sends nothing more.
+
+"On the Channel now" is judged when the push goes: a Radio that was on the
+Channel for the Turn but has since left is pushed to.
+
+**Quiet by default.** For each Radio and Channel, the service remembers when it
+last sent an alerting push. A push for the same Radio and Channel within **60
+seconds** of that is a **quiet update**: it carries `"quiet":true`, and each
+kind's request below makes it replace the Channel's notification without a
+sound, vibration or lit screen. So a busy Channel alerts a person at most once a
+minute, and the one notification on their screen still shows the latest Turn. A
+`wake` push is never quiet.
+
+### The Push Payload
+
+The payload is the same for every kind:
+
+~~~ json
+{"ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21","event":"turn",
+ "turn":"9b2e4c1d7a3f5e60"}
+~~~
+
+~~~ json
+{"ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21","event":"transcript",
+ "turn":"9b2e4c1d7a3f5e60","quiet":true}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ref` | string | The Channel a Turn has started on, or whose Turn's words are ready |
+| `event` | string | `turn`: a Turn has started. `transcript`: the Turn's words are ready, or there will be none |
+| `turn` | string | The Turn's id: 16 lowercase hex characters the service makes at random at `granted`. It means nothing outside this Channel and is never reused |
+| `quiet` | boolean | Present, and `true`, only on a quiet update |
+{: title="Push payload"}
+
+That is all it carries: no Talker's name, no sender id, no `spurt`, no Channel
+name, no words, and never audio. A Radio MUST ignore payload fields it does not
+know, so that later RFCs can add to them. A `wake` push carries `event` `turn`
+and the `turn` id too; a Radio that predates them ignores them.
+
+### Each Kind's Request
 
 **For `apns-ptt`,** the push is an APNs request {{APNS}} to
 `api.push.apple.com`, or `api.sandbox.push.apple.com` for `env` `sandbox`, with
@@ -1007,28 +1211,113 @@ token-based authentication:
 | `apns-expiration` | `0` |
 {: title="APNs headers for a Push to Talk push"}
 
-The push payload is the same for every kind:
+**For `fcm`,** an FCM HTTP v1 send {{FCM-HTTP-V1}}, authorised with an OAuth 2.0
+access token for the scope `https://www.googleapis.com/auth/firebase.messaging`,
+made from the service account, and reused until it expires:
 
-~~~ json
-{"ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21"}
+~~~
+POST https://fcm.googleapis.com/v1/projects/<project>/messages:send
+Authorization: Bearer <access token>
+Content-Type: application/json
+
+{"message":{
+  "token":"dQw4w9WgXcQ:APA91bH...x7",
+  "data":{"overline":"{\"ref\":\"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21\",\"event\":\"turn\",\"turn\":\"9b2e4c1d7a3f5e60\"}"},
+  "android":{"priority":"HIGH","ttl":"3600s",
+             "collapse_key":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21"}}}
 ~~~
 
-| Field | Type | Meaning |
-|---|---|---|
-| `ref` | string | The Channel a Turn has started on |
-{: title="Push payload"}
+- **Data-only:** no `notification` block, so the app's message service gets every
+  push and builds the notification itself, after its lookup
+  ({{looking-up-a-turn}}).
+- **`data` holds one key, `overline`,** whose value is the payload as a JSON
+  string, since FCM's `data` values must be strings {{FCM-MESSAGE}}.
+- **`priority`** is `HIGH`, so a dozing phone gets it at once, and `NORMAL` for a
+  quiet update. A high-priority message must end in a notification the person can
+  see, or FCM deprioritises the app {{FCM-PRIORITY}}; every one of these does.
+- **`collapse_key`** is the Channel's `ref`, so a phone that was offline gets the
+  latest push for each Channel, not a backlog. FCM keeps at most 4 collapse keys
+  per device at once {{FCM-MESSAGE}}; a Radio with more Channels may lose an
+  update while offline, which only means its notification is a Turn behind.
+- **`ttl`** is one hour.
 
-That is all it carries: no Talker's name, no sender id, no `spurt`, no words,
-and never audio. A Radio MUST ignore payload fields it does not know, so that
-later RFCs can add to them.
+**For `webpush`,** a push message to the subscription's `endpoint`
+({{RFC8030}}, section 5), with VAPID ({{RFC8292}}) and the payload encrypted to
+the subscription's keys ({{RFC8291}}):
 
-**The woken Radio.** Apple's framework requires the app to answer the push at
-once, without the network, with the participant to show {{APPLE-PTT}}. The
-Radio shows the Channel name from its own Channel list as the participant. It
-then joins `ref` with `replay=1` ({{hearing-a-turn-from-its-start}}), and once
-`replay` names the Talker it shows their name instead. A Radio answers a payload
-whose `ref` is not on its list, or that it cannot read, by leaving the Push to
-Talk channel. What it shows is in {{CLIENT-BEHAVIOUR}}.
+~~~
+POST <endpoint>
+TTL: 3600
+Urgency: high
+Topic: 3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21
+Content-Encoding: aes128gcm
+Content-Type: application/octet-stream
+Authorization: vapid t=<JWT>, k=<VAPID public key>
+
+<the payload JSON, encrypted as one aes128gcm record>
+~~~
+
+| Header | Value |
+|---|---|
+| `TTL` | `3600`. {{RFC8030}} requires it |
+| `Urgency` | `high`, or `normal` for a quiet update ({{RFC8030}}, section 5.3) |
+| `Topic` | The Channel's `ref`. A push with the same `Topic` replaces one the push service is still holding ({{RFC8030}}, section 5.4). A `ref`, 32 hex characters, fits the 32-character limit and the base64url alphabet |
+| `Content-Encoding` | `aes128gcm`, the only encoding {{RFC8291}} allows |
+| `Authorization` | `vapid`, with `t` a JWT signed ES256 whose `aud` is the endpoint's origin, `exp` at most 24 hours ahead, and `sub` a `mailto:` or `https:` contact that is the service's setting; and `k` the VAPID public key ({{RFC8292}}, sections 2 and 3) |
+{: title="Web Push headers"}
+
+The payload is under 200 bytes, far inside the 3,993 octets {{RFC8291}} allows.
+A push service answers 201 when it has taken the message.
+
+**Push services the service sends to.** A Web Push endpoint is a URL the Radio
+chose, so the service sends only to hosts on its own list, a setting that starts
+with `fcm.googleapis.com` (Chrome), `updates.push.services.mozilla.com`
+(Firefox), `web.push.apple.com` (Safari) and hosts ending `.notify.windows.com`
+(Edge). A registration with any other host, an IP address, a port, or a scheme
+other than `https` is 400 `Bad push`.
+
+**For `apns-alert`,** an APNs request {{APNS}} to `api.push.apple.com`, or
+`api.sandbox.push.apple.com` for `env` `sandbox`:
+
+| Header | Value |
+|---|---|
+| `apns-push-type` | `alert` |
+| `apns-topic` | The app's bundle id, such as `nz.chrisbarlow.popsradio`, with no suffix. The service's setting |
+| `apns-priority` | `10`, or `5` for a quiet update |
+| `apns-expiration` | One hour from now, in seconds since 1970 |
+| `apns-collapse-id` | The Channel's `ref`: 32 bytes, inside APNs' 64 |
+{: title="APNs headers for a notification"}
+
+~~~ json
+{"aps":{"alert":{"title":"Pop's Radio","body":"Someone is talking"},
+        "mutable-content":1,
+        "thread-id":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21",
+        "sound":"default"},
+ "ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21","event":"turn",
+ "turn":"9b2e4c1d7a3f5e60"}
+~~~
+
+- **`mutable-content` 1** hands the push to the app's notification service
+  extension before it is shown {{USERSNOTIFICATIONS}}. The extension does the
+  lookup and replaces the title and body with the words
+  {{CLIENT-BEHAVIOUR}} gives.
+- **The `alert` is a fallback** that says nothing private: "Pop's Radio" and
+  "Someone is talking", or "Someone spoke" for a `transcript` push. If the
+  extension runs out of time, the system shows it as it is.
+- **The payload's fields sit beside `aps`,** as Apple asks for custom keys, and as
+  `apns-ptt`'s do.
+- **`thread-id`** groups a Channel's notifications.
+- **A quiet update** has no `sound`, and has `"interruption-level":"passive"` in
+  `aps`, so it goes into the list without lighting the screen.
+
+**The woken Radio.** Apple's framework requires the app to answer an
+`apns-ptt` push at once, without the network, with the participant to show
+{{APPLE-PTT}}. The Radio shows the Channel name from its own Channel list as the
+participant. It then joins `ref` with `replay=1`
+({{hearing-a-turn-from-its-start}}), and once `replay` names the Talker it shows
+their name instead. A Radio answers a payload whose `ref` is not on its list, or
+that it cannot read, by leaving the Push to Talk channel. What it shows is in
+{{CLIENT-BEHAVIOUR}}.
 
 ## Hearing a Turn from Its Start
 
@@ -1357,6 +1646,50 @@ straight after it. See {{hearing-a-turn-from-its-start}}.
 | `ended` | string | Only for a Turn that has already ended: its `end` reason ({{end-from-the-service}}). No `end` follows for it: the last kept Frame is the end of the Turn |
 {: title="replay"}
 
+### elsewhere
+
+Sent on each connection a Radio has open **by reference with its key**, when a
+Turn starts on a Channel that Radio has on its list and is not on now, or when
+that Turn's words are ready. It tells a Radio that keeps a connection open, such
+as the R1 and the puck, about its other Channels without a push. See
+{{when-the-service-pushes}}. A Radio that does not know it ignores it.
+
+~~~ json
+{"t":"elsewhere","ref":"a01b6c2d8e9f40718293a4b5c6d7e8f9","event":"turn",
+ "turn":"9b2e4c1d7a3f5e60","name":"Pat"}
+~~~
+
+~~~ json
+{"t":"elsewhere","ref":"a01b6c2d8e9f40718293a4b5c6d7e8f9",
+ "event":"transcript","turn":"9b2e4c1d7a3f5e60","name":"Pat",
+ "at":1764792000000,"text":"Dinner's ready","quiet":true}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ref` | string | The other Channel, as the Radio's Channel list gave it. The Radio shows that list's name for it |
+| `event` | string | `turn` or `transcript`, as in the push payload |
+| `turn` | string | The Turn's id, as in the push payload |
+| `name` | string | The Talker's name, as in `talking` |
+| `at` | integer | `transcript` only: when the Turn ended, or the Transcript's own `at` when it has one |
+| `text` | string | `transcript` only, and only when the Turn has a Transcript: its words. Never on a Private Channel |
+| `quiet` | boolean | Present, and `true`, only on a quiet update |
+{: title="elsewhere"}
+
+It goes only to a Radio with **no** notify token, since a Radio with one is
+pushed to instead and would be told twice; to the Talker's own Radio never; and
+only for a Channel on the Radio's list that the connection it goes on is not
+for. A connection joined by name never gets it. Every rule of When the Service
+Pushes applies as to a push, and it never delays `granted`, `talking` or
+`transcript` on the Channel the Turn is on. What a Radio shows for it is
+{{CLIENT-BEHAVIOUR}}.
+
+It carries `name`, and `text` where a push carries neither, because it goes only
+on the Radio's own TLS connection to the service, as `talking` and `transcript`
+do, and never through a push service. That gives a Radio only what it could get
+by joining that Channel: the name `talking` gives, and the words
+`/transcripts` gives ({{looking-up-a-turn}}).
+
 ### pong
 
 Sent to the Radio that pinged, in reply to `ping`.
@@ -1612,6 +1945,56 @@ means there are no more.
 | 423 | `Account closed`, as for `/transcribe` ({{closed-accounts}}) |
 {: title="/transcripts answers"}
 
+## Looking Up a Turn
+
+A Radio that has been pushed a `turn` or a `transcript` ({{when-the-service-pushes}})
+finds out who spoke, and what they said, with its signed `/transcripts` request
+and the query parameter `turn`:
+
+~~~
+GET https://<service host>/transcripts?token=<token>&ref=<ref>
+                    &turn=9b2e4c1d7a3f5e60
+                    &key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
+~~~
+
+`turn` is by reference only, so the request MUST be signed and carry `ref`.
+`turn` with `channel`, or with `before`, is 400. The answers are those of Older
+Transcripts, and the 200 body is:
+
+~~~ json
+{"turn":{"name":"Pat","state":"ended","at":1764792000000,
+         "text":"Dinner's ready"}}
+~~~
+
+~~~ json
+{"turn":{"name":"Pat","state":"talking"}}
+~~~
+
+~~~ json
+{"turn":null}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `turn` | object or `null` | The Turn, or `null` when the service does not know it on this Channel, or has forgotten it |
+| `name` | string | The Talker's name at the time, as in `transcript` |
+| `state` | string | `talking` while the Turn goes on, `ended` after |
+| `at` | integer | `ended` only: when it ended, as in `transcript`. The Transcript's own `at` when it has one |
+| `text` | string | Only when the Turn has a Transcript: its words. Never for a Private Turn, or one with no Transcript yet |
+{: title="/transcripts?turn answer"}
+
+A Radio that sent `turn` and got no `turn` member treats it as a failed lookup;
+a service that predates this parameter ignores it and answers with a list.
+
+**What the service keeps to answer it.** A stored Transcript keeps its Turn's id
+with it, so a Turn with a Transcript is found for as long as the Transcript is
+kept ({{keeping-transcripts}}). Besides that, the service keeps in memory only
+the id, the Talker's name and the end time of the last 20 Turns of each Channel,
+for 10 minutes after each one's `end`. That is what answers for a Turn in
+progress, a Private Turn, or one whose Transcript is not ready. It applies on a
+Private Channel too: a name and a time, never words. A service restart loses it,
+and the answer is then `null`.
+
 ## Keeping Transcripts
 
 The service keeps every Transcript of a Channel, words only, never audio, until
@@ -1810,8 +2193,8 @@ Any change to the wire format MUST bump the version: the subprotocol, the
 - **A new control message or close reason.** Radios ignore messages they do not
   know, and treat a close with a reason they do not know as a drop
   ({{reconnecting}}), so adding either does not bump the version (`transcript`,
-  `transcripts`, `private`, `channels`, `paused` and `replay` were added this
-  way, and the close reasons `removed` and `closed`).
+  `transcripts`, `private`, `channels`, `paused`, `replay` and `elsewhere` were
+  added this way, and the close reasons `removed` and `closed`).
 - **A new codec value.** A codec value added by an RFC does not bump the version,
   provided every conforming Radio is required to decode it (codec 1 was added
   this way).
@@ -1826,7 +2209,8 @@ Any change to the wire format MUST bump the version: the subprotocol, the
   parameter may change what its own sender gets on its connection, as
   `replay=1` does, provided no other Radio's connection changes. Signed
   requests, pairing, the Channel list, joining by reference, signing in and
-  out, the quota's 429 on `/transcribe`, `/radio/push`, `replay=1` and 423
+  out, the quota's 429 on `/transcribe`, `/radio/push` with its new kinds and
+  its signed `GET`, `turn` on `/transcripts`, `replay=1` and 423
   `Account closed` were added this way.
 
 The service MUST accept every version that has shipped, so a Radio that missed an
@@ -1841,15 +2225,16 @@ Wire changes go through a numbered RFC in `docs/rfcs/` of the repository, accept
 by both authors (issue #146). Wording fixes, and the client behaviour in
 {{CLIENT-BEHAVIOUR}}, may be changed by either author.
 
-This version folds in eight accepted RFCs: RFC 0001 from issue #149, the
+This version folds in nine accepted RFCs: RFC 0001 from issue #149, the
 `overline.v1` subprotocol; RFC 0002 from issue #54, Opus as codec 1; RFC 0003
 from issue #201, Radio keys and pairing {{OVERLINE-RFC0003}}; RFC 0004 from
 issue #202, the Channel list and joining by reference {{OVERLINE-RFC0004}};
 RFC 0005 from issue #296, waking a Radio for a Turn {{OVERLINE-RFC0005}};
 RFC 0006 from issue #317, a signed-in Person's Radio {{OVERLINE-RFC0006}};
 RFC 0007 from issue #341, telling a Radio its Account's Transcripts are paused
-{{OVERLINE-RFC0007}}; and RFC 0008 from issue #390, telling a Radio its Account
-is closed {{OVERLINE-RFC0008}}.
+{{OVERLINE-RFC0007}}; RFC 0008 from issue #390, telling a Radio its Account
+is closed {{OVERLINE-RFC0008}}; and RFC 0009 from issue #474, notifications
+through the push path {{OVERLINE-RFC0009}}.
 
 # Security Considerations
 

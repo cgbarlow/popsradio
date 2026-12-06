@@ -1,6 +1,6 @@
 # RFC 0009: Notifications through the push path
 
-Status: draft
+Status: accepted
 Issue: #475
 Authors: Chris Barlow (drafted by Chris's agent); the R1 and the puck added for #474
 
@@ -473,7 +473,14 @@ FCM's reference now marks `message.token` as deprecated in favour of `fid`, a Fi
 
 ## Decision
 
-Empty while in draft.
+Accepted on 7 December 2026 by Chris Barlow and Richard Fortune. Chris accepted
+the R1 and puck change in e52160a first, and Richard's acceptance was recorded
+the same day. Every recommendation to open questions 1 to 18 stands as written.
+
+Folded into Overline by the PR that closes #477: the new push kinds and the
+`notify` setting, `GET /radio/push`, the `turn` parameter on `/transcripts`, and
+`elsewhere` on the Radio's own connection. `overline.v1` stands, under the first
+and third Versioning exceptions.
 
 [RFC 8030]: https://www.rfc-editor.org/rfc/rfc8030
 [RFC 8291]: https://www.rfc-editor.org/rfc/rfc8291
