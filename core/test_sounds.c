@@ -23,6 +23,7 @@ static void test_lengths(void) {
     assert(make(PR_SOUND_BUSY) == 12000);
     assert(make(PR_SOUND_NO_LINK) == 5120);
     assert(make(PR_SOUND_ROGER) == 3680);
+    assert(make(PR_SOUND_NOTICE) == 3520);
     assert(PR_SOUND_MAX_SAMPLES == 12000);
 }
 
@@ -82,6 +83,9 @@ static void test_pitch(void) {
     for (int i = 0; i < 2; i++) assert_pitch(MS(200) * (size_t)i, 200, 120);
     make(PR_SOUND_ROGER);
     assert_pitch(0, 1200, 80);
+    make(PR_SOUND_NOTICE);
+    assert_pitch(0, PR_NOTICE_HZ_LOW, PR_NOTICE_MS);
+    assert_pitch(MS(PR_NOTICE_MS + PR_NOTICE_GAP_MS), PR_NOTICE_HZ_HIGH, PR_NOTICE_MS);
 }
 
 static void assert_silent(size_t from, size_t to) {
@@ -100,6 +104,27 @@ static void test_gaps_are_silent(void) {
     make(PR_SOUND_NO_LINK);
     assert_silent(MS(120), MS(200));
     assert(buf[MS(60)] != 0 && buf[MS(260)] != 0);
+
+    /* The notice's two notes are a note, a gap and a note. */
+    memset(buf, 0x55, sizeof buf);
+    make(PR_SOUND_NOTICE);
+    assert_silent(MS(PR_NOTICE_MS), MS(PR_NOTICE_MS + PR_NOTICE_GAP_MS));
+    assert(buf[MS(45)] != 0 && buf[MS(150)] != 0);
+}
+
+static void test_the_notice_is_soft(void) {
+    /* Its two notes are a chime, quieter than the protocol sounds' chirp. */
+    make(PR_SOUND_NOTICE);
+    int notice = 0;
+    for (size_t i = 0; i < pr_sound_samples(PR_SOUND_NOTICE); i++) {
+        if (abs(buf[i]) > notice) notice = abs(buf[i]);
+    }
+    make(PR_SOUND_CHIRP);
+    int chirp = 0;
+    for (size_t i = 0; i < pr_sound_samples(PR_SOUND_CHIRP); i++) {
+        if (abs(buf[i]) > chirp) chirp = abs(buf[i]);
+    }
+    assert(notice * 2 <= chirp + 2);
 }
 
 static void test_roger_tail_fades(void) {
@@ -129,6 +154,7 @@ int main(void) {
     test_pitch();
     test_gaps_are_silent();
     test_roger_tail_fades();
+    test_the_notice_is_soft();
     test_same_every_time();
     puts("ok");
     return 0;

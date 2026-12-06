@@ -231,8 +231,15 @@ static void test_the_screen_cuts_the_line(void) {
     assert(!show(0, 1000, 3)[0]);
     assert(strcmp(show(0, 1000, 4), ELLIPSIS) == 0);
 
-    /* A cap that fits everything leaves the line whole. */
-    assert(strcmp(show(0, 1000, 80), "family " DOT " Pat: " "\xC3\xA9\xC3\xA9" ELLIPSIS) == 0);
+    /* A middle-sized cap cuts whole characters: 75 bytes of line fit before the "…". */
+    char want[128];
+    size_t w = 15;
+    memcpy(want, "family " DOT " Pat: ", w);
+    for (int i = 0; i < 30; i++, w += 2) memcpy(want + w, "\xC3\xA9", 2);
+    memcpy(want + w, ELLIPSIS, 3);
+    w += 3;
+    want[w] = '\0';
+    assert(strcmp(show(0, 1000, 80), want) == 0);
 }
 
 /* ---- replacement, the newest, and going */
@@ -243,6 +250,7 @@ static void test_a_transcript_replaces_the_turns_line(void) {
     assert(strcmp(show(0, 1000, 80), "family " DOT " Pat is talking") == 0);
     apply(TRANSCRIPT, "family", false, 0, PR_READY, 2000);
     assert(strcmp(show(0, 2000, 80), "family " DOT " Pat: Dinner's ready") == 0);
+    assert(strcmp(line.turn, TURN_ID) == 0);
 }
 
 static void test_the_newest_line_wins_whatever_the_channel(void) {

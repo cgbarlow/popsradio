@@ -1,4 +1,4 @@
-/* Writes the five Radio sounds as WAV files, so a person can listen to them: make -C core wavs */
+/* Writes the six Radio sounds as WAV files, so a person can listen to them: make -C core wavs */
 #include <stdio.h>
 
 #include "sounds.h"
@@ -10,7 +10,7 @@ static void le(FILE *f, uint32_t v, int bytes) {
 }
 
 int main(int argc, char **argv) {
-    static const char *const names[PR_SOUND_COUNT] = {"chirp", "kerchunk", "busy", "no-link", "roger"};
+    static const char *const names[PR_SOUND_COUNT] = {"chirp", "kerchunk", "busy", "no-link", "roger", "notice"};
     const char *dir = argc > 1 ? argv[1] : ".";
 
     for (int s = 0; s < PR_SOUND_COUNT; s++) {
