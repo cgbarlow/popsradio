@@ -4,11 +4,34 @@
 #
 #   ./puck.sh idf.py flash        any command, run while holding the puck
 #   ./puck.sh log [seconds]       print the puck's serial log for a while (default 15 s)
+#   ./puck.sh who                 which branch's build is on the puck, and since when
+#   ./puck.sh release             forget that, when a ticket is done with the puck
 #
 # Others wait their turn. PUCK_PORT picks the port; otherwise the first /dev/cu.usbmodem*.
+#
+# A flash also records the branch that made it. A flash from another branch is refused until
+# PUCK_TAKE=1 is set, so two agents on one Mac cannot flash over each other without knowing.
+# Comment on your issue when you take the puck and when you release it.
 set -e
 cd "$(dirname "$0")"
 LOCK=/tmp/popsradio-puck.lock
+OWNER=/tmp/popsradio-puck.owner
+
+case "$1" in
+    who) cat "$OWNER" 2>/dev/null || echo "nobody has flashed the puck"; exit 0 ;;
+    release) rm -f "$OWNER"; echo "the puck is free"; exit 0 ;;
+esac
+
+case "$*" in *flash*)
+    branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
+    if [ -f "$OWNER" ] && [ -z "$PUCK_TAKE" ] && [ "$(cut -d' ' -f1 "$OWNER")" != "$branch" ]; then
+        echo "the puck has $(cat "$OWNER"); PUCK_TAKE=1 ./puck.sh ... flashes over it" >&2
+        exit 2
+    fi
+    issue=$(printf %s "$branch" | sed -n 's/^issue-\([0-9]*\)-.*/#\1/p')
+    echo "$branch ${issue:-no issue} since $(date '+%Y-%m-%d %H:%M')" > "$OWNER"
+    ;;
+esac
 
 command -v idf.py >/dev/null || . "${IDF_PATH:-$HOME/esp/esp-idf}/export.sh" >/dev/null 2>&1
 PUCK_PORT=${PUCK_PORT:-$(ls /dev/cu.usbmodem* /dev/ttyACM* 2>/dev/null | head -1)}
