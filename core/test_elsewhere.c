@@ -158,6 +158,13 @@ static void test_a_transcript_without_words(void) {
                  "\"turn\":\"" TURN_ID "\",\"name\":\"Pat\",\"at\":1}",
                  "family", false, 0, PR_READY, 1000) & PR_ELSEWHERE_ACT_LINE);
     assert(strcmp(show(0, 1000, 80), "family " DOT " Pat spoke") == 0);
+
+    /* Empty words are no words. */
+    start();
+    apply("{\"t\":\"elsewhere\",\"ref\":\"" REF "\",\"event\":\"transcript\","
+          "\"turn\":\"" TURN_ID "\",\"name\":\"Pat\",\"at\":1,\"text\":\"\"}",
+          "family", false, 0, PR_READY, 1000);
+    assert(strcmp(show(0, 1000, 80), "family " DOT " Pat spoke") == 0);
 }
 
 static void test_a_private_turn_never_shows_words(void) {
