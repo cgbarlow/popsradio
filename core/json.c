@@ -21,22 +21,45 @@ static int hex4(const char *p, const char *end) {
     return v;
 }
 
+/* A cut while reading a string: keep its first chars characters, and say whether more followed. */
+typedef struct {
+    size_t chars;
+    bool cut;
+} cutting;
+
 /* Reads the string starting at p (its opening quote), unescaping into out if out is not NULL.
- * Returns the end of the string (past its closing quote), or NULL if malformed or too long. */
-static const char *string(const char *p, const char *end, char *out, size_t cap, size_t *len) {
+ * Returns the end of the string (past its closing quote), or NULL if malformed, or too long when
+ * cut is NULL. With cut, what doesn't fit (cut->chars characters, or cap) is read but not kept, a
+ * character is never kept in part, and cut->cut says whether anything was left out. */
+static const char *string(const char *p, const char *end, char *out, size_t cap, cutting *cut) {
     if (p >= end || *p != '"') return NULL;
-    size_t n = 0;
+    size_t n = 0, chars = 0, start = 0; /* start: where the character being copied began */
+    bool stopped = false;
+    if (cut) cut->cut = false;
     for (p++; p < end; p++) {
         unsigned char c = (unsigned char)*p;
         if (c == '"') {
             if (out) out[n] = '\0';
-            if (len) *len = n;
             return p + 1;
         }
         if (c < 0x20) return NULL;
         uint32_t cp;
         if (c != '\\') {
-            if (out && n + 1 >= cap) return NULL;
+            if (stopped) continue;
+            if ((c & 0xC0) != 0x80) { /* a new character, not a continuation byte */
+                start = n;
+                if (cut && chars == cut->chars) {
+                    stopped = cut->cut = true;
+                    continue;
+                }
+                chars++;
+            }
+            if (out && n + 1 >= cap) {
+                if (!cut) return NULL;
+                n = start; /* never keep part of a character */
+                stopped = cut->cut = true;
+                continue;
+            }
             if (out) out[n] = (char)c;
             n++;
             continue;
@@ -77,9 +100,16 @@ static const char *string(const char *p, const char *end, char *out, size_t cap,
         else if (cp < 0x800) utf8[0] = (uint8_t)(0xC0 | cp >> 6), utf8[1] = (uint8_t)(0x80 | (cp & 0x3F)), k = 2;
         else if (cp < 0x10000) utf8[0] = (uint8_t)(0xE0 | cp >> 12), utf8[1] = (uint8_t)(0x80 | (cp >> 6 & 0x3F)), utf8[2] = (uint8_t)(0x80 | (cp & 0x3F)), k = 3;
         else utf8[0] = (uint8_t)(0xF0 | cp >> 18), utf8[1] = (uint8_t)(0x80 | (cp >> 12 & 0x3F)), utf8[2] = (uint8_t)(0x80 | (cp >> 6 & 0x3F)), utf8[3] = (uint8_t)(0x80 | (cp & 0x3F)), k = 4;
+        if (stopped) continue;
+        start = n;
+        if (cut && (chars == cut->chars || (out && n + k >= cap))) {
+            stopped = cut->cut = true;
+            continue;
+        }
         if (out && n + k >= cap) return NULL;
         if (out) memcpy(out + n, utf8, k);
         n += k;
+        chars++;
     }
     return NULL;
 }
@@ -215,6 +245,13 @@ bool pr_json_index(pr_json arr, size_t i, pr_json *out) {
 
 bool pr_json_string(pr_json v, char *out, size_t cap) {
     return cap > 0 && string(v.p, v.p + v.n, out, cap, NULL) == v.p + v.n;
+}
+
+bool pr_json_string_cut(pr_json v, char *out, size_t cap, size_t chars, bool *cut) {
+    cutting k = {chars, false};
+    if (cap == 0 || string(v.p, v.p + v.n, out, cap, &k) != v.p + v.n) return false;
+    if (cut) *cut = k.cut;
+    return true;
 }
 
 bool pr_json_int(pr_json v, int64_t *out) {

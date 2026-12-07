@@ -22,6 +22,11 @@ static const char TRANSCRIPT[] =
 
 static pr_elsewhere_line line;
 
+/* The Radio's own Channel, by its ref: the tests number them 0 and 1. */
+static const char *own(unsigned channel) {
+    return channel ? "b7c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9" : "c0ffee00c0ffee00c0ffee00c0ffee00";
+}
+
 static pr_elsewhere parse(const char *json) {
     pr_elsewhere m;
     assert(pr_parse_elsewhere(json, strlen(json), &m) == 0);
@@ -32,14 +37,14 @@ static pr_elsewhere parse(const char *json) {
  * the Radio should do. */
 static unsigned apply(const char *json, const char *channel_name, bool private_channel, unsigned channel, pr_state state, uint32_t now) {
     pr_elsewhere m = parse(json);
-    return pr_elsewhere_apply(&line, &m, channel_name, private_channel, channel, state, now);
+    return pr_elsewhere_apply(&line, &m, channel_name, private_channel, own(channel), state, now);
 }
 
 /* The line now, as the screen cap gives it. */
 static const char *show(unsigned channel, uint32_t now, size_t cap) {
     static char out[PR_ELSEWHERE_LINE_MAX];
-    bool up = pr_elsewhere_line_show(&line, channel, now, out, cap);
-    if (!up) assert(out[0] == '\0');
+    bool up = pr_elsewhere_line_show(&line, own(channel), now, out, cap);
+    assert(up == (cap > 0 && out[0] != '\0')); /* true exactly when there is something to draw */
     return out;
 }
 
@@ -222,7 +227,8 @@ static void test_words_cut_at_200_characters(void) {
 
 static void test_the_screen_cuts_the_line(void) {
     /* "family · Pat: " is 15 bytes, then the words. A 20-byte screen has 16 before the "…", which
-     * lands inside the second byte of "é", so the cut steps back to the character before it. */
+     * lands inside the second byte of "é", so the cut steps back to the character before it, and
+     * past the space, so the "…" never follows a space. */
     char words[201], json[PR_ELSEWHERE_TEXT_MAX + 256];
     for (size_t i = 0; i < 100; i++) memcpy(words + 2 * i, "\xC3\xA9", 2);
     words[200] = '\0';
@@ -230,13 +236,21 @@ static void test_the_screen_cuts_the_line(void) {
 
     start();
     apply(json, "family", false, 0, PR_READY, 1000);
-    assert(strcmp(show(0, 1000, 20), "family " DOT " Pat: " ELLIPSIS) == 0);
+    assert(strcmp(show(0, 1000, 20), "family " DOT " Pat:" ELLIPSIS) == 0);
 
-    /* A cap too small for the "…" cuts to nothing rather than overrunning. */
-    assert(!show(0, 1000, 1)[0]);
-    assert(!show(0, 1000, 2)[0]);
-    assert(!show(0, 1000, 3)[0]);
+    /* A cap too small for the "…" cuts to nothing rather than overrunning, and says so: there is
+     * nothing to draw. The line is still up for a bigger screen. */
+    char out[8];
+    for (size_t cap = 0; cap <= 3; cap++) {
+        out[0] = 'x';
+        assert(!pr_elsewhere_line_show(&line, own(0), 1000, out, cap));
+        if (cap) assert(out[0] == '\0');
+    }
     assert(strcmp(show(0, 1000, 4), ELLIPSIS) == 0);
+
+    /* A cut never leaves the separator hanging: "family · " cut anywhere is "family…". */
+    for (size_t cap = 10; cap <= 14; cap++) assert(strcmp(show(0, 1000, cap), "family" ELLIPSIS) == 0);
+    assert(strcmp(show(0, 1000, 15), "family " DOT " P" ELLIPSIS) == 0);
 
     /* A middle-sized cap cuts whole characters: 75 bytes of line fit before the "…". */
     char want[128];
@@ -330,6 +344,168 @@ static void test_no_tone_for_a_channel_not_on_the_list(void) {
     assert(apply(TURN, NULL, false, 0, PR_READY, 1000) == 0);
 }
 
+/* ---- long words (#528) */
+
+#define BIG 8192
+
+/* A transcript's JSON with words of n copies of unit, then tail. */
+static const char *long_json(const char *unit, size_t n, const char *tail) {
+    static char json[BIG];
+    static char words[BIG - 256];
+    size_t u = strlen(unit), w = 0;
+    for (size_t i = 0; i < n; i++, w += u) memcpy(words + w, unit, u);
+    words[w] = '\0';
+    snprintf(json, sizeof json,
+             "{\"t\":\"elsewhere\",\"ref\":\"" REF "\",\"event\":\"transcript\","
+             "\"turn\":\"" TURN_ID "\",\"name\":\"Pat\",\"at\":1,\"text\":\"%s%s\"}",
+             words, tail);
+    return json;
+}
+
+/* The line "family · Pat: " then n copies of unit, then end. */
+static const char *long_line(const char *unit, size_t n, const char *end) {
+    static char want[BIG];
+    size_t u = strlen(unit), w = 15;
+    memcpy(want, "family " DOT " Pat: ", w);
+    for (size_t i = 0; i < n; i++, w += u) memcpy(want + w, unit, u);
+    strcpy(want + w, end);
+    return want;
+}
+
+static void test_long_words_are_cut_not_dropped(void) {
+    /* 1500 bytes of words, more than the old 1024: a cut line, and the tone. */
+    start();
+    unsigned acts = apply(long_json("a", 1500, ""), "family", false, 0, PR_READY, 1000);
+    assert(acts == (PR_ELSEWHERE_ACT_LINE | PR_ELSEWHERE_ACT_TONE));
+    assert(strcmp(show(0, 1000, PR_ELSEWHERE_LINE_MAX), long_line("a", 200, ELLIPSIS)) == 0);
+
+    /* 300 four-byte characters, 1200 bytes, as they come and as \u escapes. */
+    static const char *const grin[] = {"\xF0\x9F\x98\x80", "\\ud83d\\ude00"};
+    for (size_t i = 0; i < 2; i++) {
+        start();
+        acts = apply(long_json(grin[i], 300, ""), "family", false, 0, PR_READY, 1000);
+        assert(acts == (PR_ELSEWHERE_ACT_LINE | PR_ELSEWHERE_ACT_TONE));
+        assert(strcmp(show(0, 1000, PR_ELSEWHERE_LINE_MAX), long_line("\xF0\x9F\x98\x80", 200, ELLIPSIS)) == 0);
+    }
+
+    /* A four-byte character as the 200th is kept whole, and the 201st goes. */
+    start();
+    apply(long_json("a", 199, "\xF0\x9F\x98\x80" "b"), "family", false, 0, PR_READY, 1000);
+    assert(strcmp(show(0, 1000, PR_ELSEWHERE_LINE_MAX), long_line("a", 199, "\xF0\x9F\x98\x80" ELLIPSIS)) == 0);
+
+    /* Exactly 200 characters, the last of four bytes: nothing is cut. */
+    start();
+    apply(long_json("a", 199, "\xF0\x9F\x98\x80"), "family", false, 0, PR_READY, 1000);
+    assert(strcmp(show(0, 1000, PR_ELSEWHERE_LINE_MAX), long_line("a", 199, "\xF0\x9F\x98\x80")) == 0);
+
+    /* Long words still have to be good JSON past the cut. */
+    pr_elsewhere m;
+    const char *bad = long_json("a", 1500, "\\x");
+    assert(pr_parse_elsewhere(bad, strlen(bad), &m) == -1);
+}
+
+/* ---- which Turn the line tells of (#528) */
+
+#define TURN2_ID "1c2d3e4f5a6b7c8d"
+#define TURN0_ID "0a0b0c0d0e0f0a0b"
+
+static const char SAM_TURN[] =
+    "{\"t\":\"elsewhere\",\"ref\":\"" REF "\",\"event\":\"turn\",\"turn\":\"" TURN2_ID "\","
+    "\"name\":\"Sam\"}";
+
+static const char *transcript_of(const char *turn, const char *name, long long at, const char *text) {
+    static char json[512];
+    snprintf(json, sizeof json,
+             "{\"t\":\"elsewhere\",\"ref\":\"" REF "\",\"event\":\"transcript\",\"turn\":\"%s\","
+             "\"name\":\"%s\",\"at\":%lld,\"text\":\"%s\"}",
+             turn, name, at, text);
+    return json;
+}
+
+static void test_a_late_transcript_does_not_replace_a_newer_turn(void) {
+    start();
+    apply(TURN, "family", false, 0, PR_READY, 1000);
+    apply(SAM_TURN, "work", false, 0, PR_READY, 2000);
+    /* Pat's words come 30 s after Pat's end, while Sam is talking on work. */
+    assert(apply(TRANSCRIPT, "family", false, 0, PR_READY, 32000) == 0);
+    assert(strcmp(show(0, 32000, 80), "work " DOT " Sam is talking") == 0);
+
+    /* Sam's own words do replace it. */
+    assert(apply(transcript_of(TURN2_ID, "Sam", 1764792030000, "On my way"), "work", false, 0, PR_READY, 33000) &
+           PR_ELSEWHERE_ACT_LINE);
+    assert(strcmp(show(0, 33000, 80), "work " DOT " Sam: On my way") == 0);
+}
+
+static void test_a_transcript_shows_on_an_empty_line(void) {
+    start();
+    assert(apply(TRANSCRIPT, "family", false, 0, PR_READY, 1000) & PR_ELSEWHERE_ACT_LINE);
+    assert(strcmp(show(0, 1000, 80), "family " DOT " Pat: Dinner's ready") == 0);
+
+    /* And on a line that has gone, by Channel change or by time. */
+    apply(SAM_TURN, "work", false, 0, PR_READY, 2000);
+    pr_elsewhere_line_clear(&line);
+    assert(apply(TRANSCRIPT, "family", false, 0, PR_READY, 3000) & PR_ELSEWHERE_ACT_LINE);
+    assert(strcmp(show(0, 3000, 80), "family " DOT " Pat: Dinner's ready") == 0);
+
+    apply(SAM_TURN, "work", false, 0, PR_READY, 4000);
+    assert(!show(0, 4000 + PR_ELSEWHERE_LINE_MS, 80)[0]);
+    assert(apply(TRANSCRIPT, "family", false, 0, PR_READY, 5000 + PR_ELSEWHERE_LINE_MS) & PR_ELSEWHERE_ACT_LINE);
+
+    /* Ten minutes on with no show() between, the line counts as gone too. */
+    start();
+    apply(SAM_TURN, "work", false, 0, PR_READY, 4000);
+    assert(apply(TRANSCRIPT, "family", false, 0, PR_READY, 4000 + PR_ELSEWHERE_LINE_MS) & PR_ELSEWHERE_ACT_LINE);
+}
+
+static void test_the_newer_transcript_wins(void) {
+    /* Two Turns' words with no turn between, as after a reconnect: the Turn that ended later wins. */
+    start();
+    apply(transcript_of(TURN_ID, "Pat", 2000, "first"), "family", false, 0, PR_READY, 1000);
+    assert(apply(transcript_of(TURN2_ID, "Sam", 3000, "second"), "work", false, 0, PR_READY, 2000) & PR_ELSEWHERE_ACT_LINE);
+    assert(strcmp(show(0, 2000, 80), "work " DOT " Sam: second") == 0);
+    assert(apply(transcript_of(TURN0_ID, "Lee", 1000, "zeroth"), "kitchen", false, 0, PR_READY, 3000) == 0);
+    assert(strcmp(show(0, 3000, 80), "work " DOT " Sam: second") == 0);
+
+    /* A turn always goes up: it is happening now. */
+    assert(apply(TURN, "family", false, 0, PR_READY, 4000) & PR_ELSEWHERE_ACT_LINE);
+    assert(strcmp(show(0, 4000, 80), "family " DOT " Pat is talking") == 0);
+}
+
+/* ---- the line goes on a Channel change (#528) */
+
+static void test_a_channel_change_with_no_show_between_clears_the_line(void) {
+    /* 0 -> 1 -> 0 with no redraw: the caller clears the line on each change. */
+    start();
+    apply(TURN, "family", false, 0, PR_READY, 1000);
+    pr_elsewhere_line_clear(&line); /* to 1 */
+    pr_elsewhere_line_clear(&line); /* back to 0 */
+    assert(!show(0, 1000, 80)[0]);
+    assert(!line.up);
+
+    /* The line keeps the own Channel's ref, not where it sits in the list: a re-fetched, reordered
+     * list leaves it up on the same Channel, and another Channel's ref takes it down. */
+    start();
+    pr_elsewhere m = parse(TURN);
+    pr_elsewhere_apply(&line, &m, "family", false, "11111111111111111111111111111111", PR_READY, 1000);
+    char out[80];
+    assert(pr_elsewhere_line_show(&line, "11111111111111111111111111111111", 1000, out, sizeof out));
+    assert(!pr_elsewhere_line_show(&line, "22222222222222222222222222222222", 1000, out, sizeof out));
+    assert(!pr_elsewhere_line_show(&line, "11111111111111111111111111111111", 1000, out, sizeof out));
+}
+
+/* ---- one line on the screen (#528) */
+
+static void test_control_characters_become_spaces(void) {
+    const char *json = "{\"t\":\"elsewhere\",\"ref\":\"" REF "\",\"event\":\"transcript\",\"turn\":\"" TURN_ID "\","
+                       "\"name\":\"Pa\\nt\",\"at\":1,\"text\":\"Dinner\\r\\nis\\tready\\u0085now\\u007f!\\u001b[2J\"}";
+    pr_elsewhere m = parse(json);
+    assert(strcmp(m.name, "Pa t") == 0);
+    assert(strcmp(m.text, "Dinner  is ready now ! [2J") == 0);
+    start();
+    apply(json, "fam\nily", false, 0, PR_READY, 1000);
+    assert(strcmp(show(0, 1000, 80), "fam ily " DOT " Pa t: Dinner  is ready now ! [2J") == 0);
+}
+
 int main(void) {
     test_parse_turn();
     test_parse_transcript();
@@ -350,6 +526,12 @@ int main(void) {
     test_the_clock_wraps();
     test_the_tone_plays_only_when_ready_and_not_quiet();
     test_no_tone_for_a_channel_not_on_the_list();
+    test_long_words_are_cut_not_dropped();
+    test_a_late_transcript_does_not_replace_a_newer_turn();
+    test_a_transcript_shows_on_an_empty_line();
+    test_the_newer_transcript_wins();
+    test_a_channel_change_with_no_show_between_clears_the_line();
+    test_control_characters_become_spaces();
     puts("elsewhere: all tests passed");
     return 0;
 }

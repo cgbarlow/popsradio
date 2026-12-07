@@ -11,6 +11,26 @@ _Static_assert(PR_CHANNEL_NAME_MAX + 4 + PR_ELSEWHERE_NAME_MAX + 2 + PR_ELSEWHER
                "the line buffer must hold the longest Channel name, Talker name and words");
 
 #define ELLIPSIS "\xE2\x80\xA6" /* U+2026 HORIZONTAL ELLIPSIS */
+#define SEPARATOR " \xC2\xB7 "     /* U+00B7 MIDDLE DOT, with a space each side */
+
+/* Each control character in s becomes a space, in place, for a one-line screen: C0 (below 0x20),
+ * DEL, and C1 (U+0080 to U+009F, which UTF-8 writes as C2 80 to C2 9F). */
+static void one_line(char *s) {
+    char *w = s;
+    for (const char *r = s; *r;) {
+        unsigned char c = (unsigned char)*r;
+        if (c < 0x20 || c == 0x7F) {
+            *w++ = ' ';
+            r++;
+        } else if (c == 0xC2 && (unsigned char)r[1] >= 0x80 && (unsigned char)r[1] <= 0x9F) {
+            *w++ = ' ';
+            r += 2;
+        } else {
+            *w++ = *r++;
+        }
+    }
+    *w = '\0';
+}
 
 /* ---- reading the message */
 
@@ -49,13 +69,20 @@ int pr_parse_elsewhere(const char *json, size_t len, pr_elsewhere *out) {
     if (!member_string(root, "ref", out->ref, sizeof out->ref) || !is_hex(out->ref, PR_ELSEWHERE_REF_LEN)) return -1;
     if (!member_string(root, "turn", out->turn, sizeof out->turn) || !is_hex(out->turn, PR_ELSEWHERE_TURN_LEN)) return -1;
     if (!member_string(root, "name", out->name, sizeof out->name) || !out->name[0]) return -1;
+    one_line(out->name);
     if (!member_string(root, "event", event, sizeof event)) return -1;
     if (strcmp(event, "turn") == 0) {
         out->event = PR_ELSEWHERE_TURN;
     } else if (strcmp(event, "transcript") == 0) {
         out->event = PR_ELSEWHERE_TRANSCRIPT;
         if (!pr_json_member(root, "at", &v) || !pr_json_int(v, &out->at) || out->at <= 0) return -1;
-        if (pr_json_member(root, "text", &v) && !pr_json_string(v, out->text, sizeof out->text)) return -1;
+        if (pr_json_member(root, "text", &v)) {
+            /* Cut while reading, with room left for the "…": long words are cut, not refused. */
+            bool cut;
+            if (!pr_json_string_cut(v, out->text, sizeof out->text - 3, PR_ELSEWHERE_WORDS_CHARS, &cut)) return -1;
+            one_line(out->text);
+            if (cut) strcat(out->text, ELLIPSIS);
+        }
     } else {
         return -1;
     }
@@ -102,7 +129,8 @@ static size_t put(char *out, size_t n, size_t cap, const char *s) {
 }
 
 /* Copies line into out, cut to cap bytes, with "…" where the screen cuts it. A character is never
- * cut in two; when even the "…" doesn't fit, the cut is empty. */
+ * cut in two, nor is the cut left on a space or the separator's dot; when even the "…" doesn't
+ * fit, the cut is empty. */
 static void fit(const char *line, char *out, size_t cap) {
     size_t n = strlen(line);
     if (n + 1 <= cap) {
@@ -111,6 +139,11 @@ static void fit(const char *line, char *out, size_t cap) {
     }
     size_t room = cap > 4 ? cap - 4 : 0; /* "…" and the NUL */
     while (room > 0 && ((unsigned char)line[room] & 0xC0) == 0x80) room--; /* not mid-character */
+    for (;;) { /* not "family ·…" or "family …" */
+        if (room > 0 && line[room - 1] == ' ') room--;
+        else if (room > 1 && memcmp(line + room - 2, "\xC2\xB7", 2) == 0) room -= 2;
+        else break;
+    }
     memcpy(out, line, room);
     if (cap >= 4) {
         memcpy(out + room, ELLIPSIS, 3);
@@ -123,14 +156,38 @@ void pr_elsewhere_line_init(pr_elsewhere_line *l) {
     memset(l, 0, sizeof *l);
 }
 
+void pr_elsewhere_line_clear(pr_elsewhere_line *l) {
+    l->up = false;
+    l->line[0] = '\0';
+}
+
+/* Whether the line is still up for the Radio's own Channel at now_ms, taking it down if not. */
+static bool still_up(pr_elsewhere_line *l, const char *channel, uint32_t now_ms) {
+    if (l->up && strcmp(channel ? channel : "", l->channel) == 0 && (uint32_t)(now_ms - l->at) < PR_ELSEWHERE_LINE_MS)
+        return true;
+    pr_elsewhere_line_clear(l);
+    return false;
+}
+
+/* Whether msg's line goes up over the line there now (#528). A turn is happening now, so it always
+ * does. A transcript replaces the line for its own Turn, or another Turn's words that ended no
+ * later, but never another Turn's turn line, which is newer than any words that come late. */
+static bool goes_up(pr_elsewhere_line *l, const pr_elsewhere *msg, const char *channel, uint32_t now_ms) {
+    if (msg->event == PR_ELSEWHERE_TURN || !still_up(l, channel, now_ms)) return true;
+    if (strcmp(l->turn, msg->turn) == 0) return true;
+    return l->transcript && msg->at >= l->ended;
+}
+
 unsigned pr_elsewhere_apply(pr_elsewhere_line *l, const pr_elsewhere *msg, const char *channel_name,
-                            bool private_channel, unsigned channel, pr_state state, uint32_t now_ms) {
+                            bool private_channel, const char *channel, pr_state state, uint32_t now_ms) {
     if (!channel_name || !channel_name[0]) return 0; /* not on the Radio's list: nothing to show */
+    if (!channel) channel = "";
+    if (!goes_up(l, msg, channel, now_ms)) return 0;
     char built[PR_ELSEWHERE_LINE_MAX];
     size_t n = 0;
     built[0] = '\0';
     n = put(built, n, sizeof built, channel_name);
-    n = put(built, n, sizeof built, " \xC2\xB7 "); /* U+00B7 MIDDLE DOT */
+    n = put(built, n, sizeof built, SEPARATOR);
     n = put(built, n, sizeof built, msg->name);
     if (msg->event == PR_ELSEWHERE_TURN) {
         put(built, n, sizeof built, " is talking");
@@ -143,10 +200,17 @@ unsigned pr_elsewhere_apply(pr_elsewhere_line *l, const pr_elsewhere *msg, const
         put(built, n, sizeof built, words);
     }
 
+    one_line(built); /* the Channel name too, and a pr_elsewhere the caller filled itself */
+
     l->up = true;
-    l->channel = channel;
+    size_t ref = strlen(channel);
+    if (ref >= sizeof l->channel) ref = sizeof l->channel - 1; /* longer than a ref: never matches again */
+    memcpy(l->channel, channel, ref);
+    l->channel[ref] = '\0';
     l->at = now_ms;
     memcpy(l->turn, msg->turn, sizeof l->turn);
+    l->transcript = msg->event == PR_ELSEWHERE_TRANSCRIPT;
+    l->ended = l->transcript ? msg->at : 0;
     memcpy(l->line, built, strlen(built) + 1);
 
     unsigned acts = PR_ELSEWHERE_ACT_LINE;
@@ -154,13 +218,13 @@ unsigned pr_elsewhere_apply(pr_elsewhere_line *l, const pr_elsewhere *msg, const
     return acts;
 }
 
-bool pr_elsewhere_line_show(pr_elsewhere_line *l, unsigned channel, uint32_t now_ms, char *out, size_t cap) {
-    if (!l->up || channel != l->channel || (uint32_t)(now_ms - l->at) >= PR_ELSEWHERE_LINE_MS) {
-        l->up = false;
-        l->line[0] = '\0';
-        if (cap > 0) out[0] = '\0';
+bool pr_elsewhere_line_show(pr_elsewhere_line *l, const char *channel, uint32_t now_ms, char *out, size_t cap) {
+    if (cap == 0) {
+        still_up(l, channel, now_ms);
         return false;
     }
-    if (cap > 0) fit(l->line, out, cap);
-    return true;
+    out[0] = '\0';
+    if (!still_up(l, channel, now_ms)) return false;
+    fit(l->line, out, cap);
+    return out[0] != '\0';
 }
