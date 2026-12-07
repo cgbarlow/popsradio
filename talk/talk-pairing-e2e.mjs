@@ -8,7 +8,7 @@
 // `wrangler dev` with ADMIN_PLACEHOLDER on, the site served on port 8091, and chromium:
 //   (cd service && npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on)
 //   python3 -m http.server 8091 --bind 127.0.0.1
-//   node talk/talk-pairing-e2e.mjs        (BASE=http://127.0.0.1:<port> for another port)
+//   node talk/talk-pairing-e2e.mjs        (BASE, SITE_PORT and CDP_PORT for other ports)
 // It prints each step; screenshots go to $SHOTS (default: the system temp folder). Chrome or
 // Chromium is $CHROME, or chromium on the PATH.
 import { spawn } from "node:child_process";
@@ -16,10 +16,12 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { radio, makeChannel, pcmFrame, sleep, TOKEN, BASE } from "../service/test/radio.mjs";
+import { pageTools } from "./e2e-page.mjs";
 
 const SHOTS = process.env.SHOTS ?? tmpdir();
 
-const PAGE = `http://127.0.0.1:8091/talk.html?base=${BASE}&debug`;
+const CDP_PORT = Number(process.env.CDP_PORT ?? 9333);
+const PAGE = `http://127.0.0.1:${process.env.SITE_PORT ?? 8091}/talk.html?base=${BASE}&debug`;
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 const admin = (path, init = {}) => fetch(`${BASE}/admin/${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(TOKEN)}`, { ...init, headers: { "Content-Type": "application/json" } });
 
@@ -29,7 +31,7 @@ log("Channel", name, ref);
 
 const profile = mkdtempSync(join(tmpdir(), "talk-e2e-"));
 const chrome = spawn(process.env.CHROME ?? "chromium", [
-  "--headless=new", "--remote-debugging-port=9333", `--user-data-dir=${profile}`, "--no-first-run",
+  "--headless=new", `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${profile}`, "--no-first-run",
   "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--mute-audio",
   "--autoplay-policy=no-user-gesture-required", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "about:blank",
 ], { stdio: "ignore" });
@@ -38,7 +40,7 @@ process.on("exit", () => chrome.kill());
 // page can count as hidden: the flags above and focus emulation below keep it visible.
 let targets;
 for (let i = 0; i < 50; i++) {
-  try { targets = await (await fetch("http://127.0.0.1:9333/json")).json(); break; } catch { await sleep(200); }
+  try { targets = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json`)).json(); break; } catch { await sleep(200); }
 }
 const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
 await new Promise((r) => (ws.onopen = r));
@@ -52,17 +54,14 @@ ws.onmessage = (e) => {
   if (m.method === "Runtime.exceptionThrown") consoleLines.push("EXCEPTION " + JSON.stringify(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text));
 };
 const cdp = (method, params = {}) => new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
-const evaluate = async (expr) => (await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
-async function until(expr, ms = 15000) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) { const v = await evaluate(expr); if (v) return v; }
-  throw new Error(`timed out waiting for ${expr}\n${consoleLines.join("\n")}`);
-}
+const { evaluate, until, slowDown } = pageTools(cdp, consoleLines);
 const keyPub = () => evaluate(`new Promise((ok) => { const q = indexedDB.open("popsradio-talk", 1); q.onsuccess = () => { const g = q.result.transaction("keys").objectStore("keys").get("radio"); g.onsuccess = () => ok(g.result?.pub ?? null); }; })`);
 
 const shot = (file) => cdp("Page.captureScreenshot", { format: "png" }).then((r) => writeFileSync(join(SHOTS, file), Buffer.from(r.result.data, "base64")));
 
 await cdp("Runtime.enable");
 await cdp("Page.enable");
+await slowDown(log);
 // The microphone's permission, not yet answered (#527): while localStorage e2e-mic-held is
 // "1", getUserMedia waits for __mic.answer(), as a browser's prompt does. And every WebSocket
 // the page makes is counted, so a second connection for one Radio shows.
