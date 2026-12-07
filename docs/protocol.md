@@ -68,6 +68,10 @@ informative:
     title: "Overline RFC 0009: Notifications through the push path"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0009-notifications.md
     date: 2026-12-07
+  OVERLINE-RFC0010:
+    title: "Overline RFC 0010: Limits on Frames, text messages, seq and the Floor re-take"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0010-frame-and-floor-limits.md
+    date: 2026-12-08
   FCM-HTTP-V1:
     title: "Send a message using the HTTP v1 API"
     target: https://firebase.google.com/docs/cloud-messaging/send/v1-api
@@ -1453,6 +1457,15 @@ with its type in the field `t`. Radios and the service MUST ignore fields they
 do not know, and MUST ignore messages with a `t` they do not know, so that later
 versions can add to them.
 
+A Radio MUST NOT send a text message over **4,096 bytes** (as UTF-8). The
+service MUST close a connection that does, with status code 1009 (Message Too
+Big, Section 7.4.1 of {{RFC6455}}) and the reason `too big`, without acting on
+the message. If the Radio held the Floor, its Turn ends with reason `left`.
+This applies only to messages from a Radio; the service's own messages, such as
+`transcripts` and `elsewhere`, can be longer. A Radio that gets `too big` treats
+it as a drop and reconnects, as for any close reason it does not know
+({{connecting}}).
+
 In the tables below, a "field" is a member of the JSON object, and "integer" is
 a JSON number with no fraction. A sender id is the same number that appears in
 the Frame's 2-byte `sender` field ({{audio-frames}}).
@@ -1807,11 +1820,41 @@ decoder, and MUST drop a Frame its decoder rejects.
 ## What the Service Does with a Frame
 
 The service MUST drop a Frame, without telling anyone, if the header is short or
-a `version` other than the connection's N ({{versioning}}), if the Frame is over 1,500 bytes, if `sender` is not the
-connection's own sender id, or if the sender does not hold the Floor. Otherwise it
-MUST forward the exact bytes to every other Member on the Channel, in the order
-received, and keep a copy for a Radio that comes on the Channel late
+a `version` other than the connection's N ({{versioning}}), if the Frame is over
+1,500 bytes, if `sender` is not the connection's own sender id, if the sender
+does not hold the Floor, if it is over the Talker's Frame rate ({{frame-rate}}),
+or if its `seq` runs ahead ({{when-seq-runs-ahead}}). Otherwise it MUST forward
+the exact bytes to every other Member on the Channel, in the order received, and
+keep a copy for a Radio that comes on the Channel late
 ({{hearing-a-turn-from-its-start}}). The Talker never gets their own audio back.
+
+A dropped Frame is not forwarded, not kept for a late Radio, and does not count
+as audio for the silence rule ({{turn-taking}}).
+
+### Frame Rate
+
+Each Turn has a budget of Frames: **100** at `granted`, and **100 more a
+second** after it, never more than 100 at once. Each Frame the Talker sends in
+the Turn, forwarded or dropped, takes one from the budget. A Frame that finds the
+budget empty is dropped.
+
+A Radio uses 50 at the grant for its Pre-roll ({{pre-roll}}), then 50 a second,
+so it never meets the limit. Listeners hear a dropped Frame as a gap, filled as
+for any lost Frame ({{receiving-frames}}), and the Transcript lacks it.
+
+### When seq Runs Ahead
+
+A Frame's `seq` runs ahead when it is more than **50** greater than the number
+of Frames the service has forwarded in the Turn before it. So the first Frame of
+a Turn may carry `seq` 0 to 50, and after n Frames are forwarded the next may
+carry up to n + 50. Every Radio numbers its Frames from 0, one per Frame sent,
+and the service forwards all of them, so a Radio's own Frames never run ahead.
+
+The count is of Frames forwarded, not sent, so Frames dropped for the Frame rate
+do not raise it. However a Talker numbers its Frames, the Frames forwarded in a
+Turn skip at most 50 `seq` values in all, so a listener fills in at most one
+second of silence a Turn. A jump does not start a new Turn, and the service
+drops nothing for a `seq` that goes back or repeats.
 
 ## Receiving Frames
 
@@ -1831,12 +1874,24 @@ concealment.
   pass with no audio from the Talker, counted from the grant or the last Frame
   (reason `silence`), after **60 seconds** in total from the grant (reason
   `limit`), or when the Talker's connection closes (reason `left`).
-- **The Floor is free as soon as a Turn ends.** There is no queue and no
-  priority. Pre-emption is not part of this version.
+- **The Floor is free as soon as a Turn ends,** except to the Member whose
+  Turn it was. For **500 ms** after a Turn ends, for any reason, that Member's
+  `floor` waits, and so does the `floor` of any other connection of the same
+  Radio key (a join by reference, {{connecting}}). If another Member sends
+  `floor` while it waits, that Member is granted the Floor and the waiting one
+  is answered `denied`. If no one else does, the waiting one is answered
+  `granted` when the 500 ms are up. There is no queue and no priority
+  otherwise. Pre-emption is not part of this version.
 - **Order is guaranteed.** The service MUST send `granted` before it accepts any
   of that Turn's Frames, MUST forward Frames in order, and MUST send `end` after
   the last Frame it forwarded for the Turn. Frames arriving after the end MUST be
   dropped.
+
+A Radio that lets go and presses again at once waits up to 500 ms longer for
+`granted`, and its Pre-roll keeps the words. For example, Pat's Turn ends; 120 ms
+later Pat's `floor` arrives and waits; at 400 ms Sam's `floor` arrives. Sam gets
+`granted` and the Channel gets `talking`, then Pat gets `denied` with Sam's
+sender id. Had Sam not pressed, Pat would have got `granted` at 500 ms.
 
 ## Pre-roll
 
@@ -2223,7 +2278,7 @@ Any change to the wire format MUST bump the version: the subprotocol, the
   know, and treat a close with a reason they do not know as a drop
   ({{reconnecting}}), so adding either does not bump the version (`transcript`,
   `transcripts`, `private`, `channels`, `paused`, `replay` and `elsewhere` were
-  added this way, and the close reasons `removed` and `closed`).
+  added this way, and the close reasons `removed`, `closed` and `too big`).
 - **A new codec value.** A codec value added by an RFC does not bump the version,
   provided every conforming Radio is required to decode it (codec 1 was added
   this way).
@@ -2254,7 +2309,7 @@ Wire changes go through a numbered RFC in `docs/rfcs/` of the repository, accept
 by both authors (issue #146). Wording fixes, and the client behaviour in
 {{CLIENT-BEHAVIOUR}}, may be changed by either author.
 
-This version folds in nine accepted RFCs: RFC 0001 from issue #149, the
+This version folds in ten accepted RFCs: RFC 0001 from issue #149, the
 `overline.v1` subprotocol; RFC 0002 from issue #54, Opus as codec 1; RFC 0003
 from issue #201, Radio keys and pairing {{OVERLINE-RFC0003}}; RFC 0004 from
 issue #202, the Channel list and joining by reference {{OVERLINE-RFC0004}};
@@ -2262,8 +2317,10 @@ RFC 0005 from issue #296, waking a Radio for a Turn {{OVERLINE-RFC0005}};
 RFC 0006 from issue #317, a signed-in Person's Radio {{OVERLINE-RFC0006}};
 RFC 0007 from issue #341, telling a Radio its Account's Transcripts are paused
 {{OVERLINE-RFC0007}}; RFC 0008 from issue #390, telling a Radio its Account
-is closed {{OVERLINE-RFC0008}}; and RFC 0009 from issue #474, notifications
-through the push path {{OVERLINE-RFC0009}}.
+is closed {{OVERLINE-RFC0008}}; RFC 0009 from issue #474, notifications
+through the push path {{OVERLINE-RFC0009}}; and RFC 0010 from issue #580,
+limits on Frames, text messages, `seq` and the Floor re-take
+{{OVERLINE-RFC0010}}.
 
 # Security Considerations
 
@@ -2362,6 +2419,16 @@ Points already decided:
 - **Erasure stays erasure.** Once an Account is erased its keys are gone, and
   the 403 is an unknown key's answer. The service keeps no mark that a key was
   ever in that Account, which a 410 or an answer of its own would need.
+- **One Member cannot flood the others.** The Frame rate caps what one Talker
+  can make the service send each listener at 100 Frames a second, 150 KB/s at
+  the 1,500-byte cap ({{frame-rate}}). A text message over 4,096 bytes closes
+  its connection ({{control-messages}}). A `seq` that runs ahead is dropped, so
+  a listener fills in at most one second of silence a Turn
+  ({{when-seq-runs-ahead}}). The re-take hold-off follows the Radio key on a
+  join by reference, so a Radio cannot dodge it by joining again; a join by
+  name has no key, and the hold-off follows only its connection
+  ({{turn-taking}}). The service keeps in memory a count of the Turn's Frames
+  until it ends, and whose Turn it was for 500 ms after; nothing new is logged.
 
 # Privacy Considerations
 
@@ -2539,6 +2606,12 @@ RFC ({{changing-this-specification}}).
     and words on the Radio's own connection and only to a Radio with no notify
     token, and staying `overline.v1`: the reasons and the alternatives are in
     {{OVERLINE-RFC0009}}.
+16. **Limits on Frames, text messages, `seq` and the re-take.** A token bucket
+    of Frames rather than a byte budget or a rate since `granted`, closing on an
+    oversized text message rather than ignoring it, measuring `seq` against the
+    Frames forwarded rather than the last `seq`, making a re-taker wait rather
+    than denying it or keeping a queue, 500 ms for any end reason, and staying
+    `overline.v1`: the reasons and the alternatives are in {{OVERLINE-RFC0010}}.
 
 # Implementation Notes
 {: removeInRFC="true"}
