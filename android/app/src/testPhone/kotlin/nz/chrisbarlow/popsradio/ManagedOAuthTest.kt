@@ -91,6 +91,72 @@ class ManagedOAuthTest {
         }
     }
 
+    private fun refused(a: Access, signIn: String = signInUrl, says: String) {
+        try {
+            ManagedOAuth(a).discover(signIn); fail("discovered a server it shouldn't have")
+        } catch (e: IOException) {
+            assertTrue(e.message, e.message!!.contains(says))
+        }
+    }
+
+    @Test fun metadataNamingAnotherIssuerIsRefused() {
+        refused(access("$issuer/.well-known/oauth-authorization-server" to answer(200, metadata.replace("\"issuer\":\"$issuer\"", "\"issuer\":\"https://elsewhere.example\""))), says = "issuer")
+        refused(access("$issuer/.well-known/oauth-authorization-server" to answer(200, metadata.replace("\"issuer\":\"$issuer\",", ""))), says = "issuer")
+    }
+
+    @Test fun anIssuerWithATrailingSlashIsTheSameIssuer() {
+        val a = access("$issuer/.well-known/oauth-authorization-server" to answer(200, metadata.replace("\"issuer\":\"$issuer\"", "\"issuer\":\"$issuer/\"")))
+        assertEquals("$issuer/cdn-cgi/access/oauth/token", ManagedOAuth(a).discover(signInUrl).token)
+    }
+
+    @Test fun aPlainHttpEndpointIsRefused() {
+        for (k in listOf("authorization_endpoint", "token_endpoint", "registration_endpoint", "revocation_endpoint")) {
+            val m = JSONObject(metadata).put(k, "http://team.cloudflareaccess.com/cdn-cgi/access/oauth/x").toString()
+            refused(access("$issuer/.well-known/oauth-authorization-server" to answer(200, m)), says = "https")
+        }
+    }
+
+    @Test fun aPlainHttpAuthorizationServerIsRefusedBeforeItsFetched() {
+        val plain = "http://team.cloudflareaccess.com"
+        val a = access(resourceDoc to answer(200, """{"resource":"$signInUrl","authorization_servers":["$plain"]}"""))
+        refused(a, says = "https")
+        assertFalse(a.asked.any { it.second.startsWith(plain) })
+    }
+
+    @Test fun aPlainHttpResourceMetadataIsRefusedBeforeItsFetched() {
+        val plain = "http://site/.well-known/cloudflare-access-protected-resource/radio/sign-in"
+        val a = access(signInUrl to answer(401, "", "WWW-Authenticate" to """Bearer resource_metadata="$plain""""))
+        refused(a, says = "https")
+        assertFalse(a.asked.any { it.second == plain })
+    }
+
+    @Test fun onlyAPlainHttpSignInUrlLetsPlainHttpThroughAndOnlyToItsOwnHost() {
+        // A debug build's local stand-in for Access, as android/ci/play-access.mjs is.
+        val local = "http://10.0.2.2:8799/radio/sign-in"
+        assertTrue(ManagedOAuth.allowed("http://10.0.2.2:8799/cdn-cgi/access/oauth/token", local))
+        assertFalse(ManagedOAuth.allowed("http://10.0.2.2:8800/cdn-cgi/access/oauth/token", local))
+        assertFalse(ManagedOAuth.allowed("http://elsewhere:8799/token", local))
+        assertFalse(ManagedOAuth.allowed("http://site/token", signInUrl))
+        assertTrue(ManagedOAuth.allowed("https://team.cloudflareaccess.com/x", signInUrl))
+        assertTrue(ManagedOAuth.allowed("HTTPS://team.cloudflareaccess.com/x", local))
+        assertFalse(ManagedOAuth.allowed("https:///x", signInUrl)) // no host
+        assertFalse(ManagedOAuth.allowed("https://me@team.cloudflareaccess.com/x", signInUrl))
+        assertFalse(ManagedOAuth.allowed("ftp://team.cloudflareaccess.com/x", signInUrl))
+        assertFalse(ManagedOAuth.allowed("not a url", signInUrl))
+    }
+
+    @Test fun aLocalStandInForAccessIsDiscoveredOverPlainHttp() {
+        val base = "http://10.0.2.2:8799"
+        val local = "$base/radio/sign-in"
+        val doc = "$base/.well-known/cloudflare-access-protected-resource/radio/sign-in"
+        val a = Access(mapOf(
+            local to answer(401, "", "WWW-Authenticate" to """Bearer resource_metadata="$doc""""),
+            doc to answer(200, """{"resource":"$local","authorization_servers":["$base"]}"""),
+            "$base/.well-known/oauth-authorization-server" to answer(200, metadata.replace(issuer, base)),
+        ))
+        assertEquals("$base/cdn-cgi/access/oauth/token", ManagedOAuth(a).discover(local).token)
+    }
+
     @Test fun registrationIsAPublicClientForTheAppsRedirectWithNoRefreshToken() {
         val a = access("$issuer/cdn-cgi/access/oauth/registration" to answer(201, """{"client_id":"c-123","token_endpoint_auth_method":"none"}"""))
         val o = ManagedOAuth(a)
