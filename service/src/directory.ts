@@ -501,7 +501,7 @@ export class Directory extends DurableObject<Env> {
       .exec<{ at: number | null }>(`SELECT MIN(status_at) AS at FROM applications WHERE status IN (${ERASED.map((s) => `'${s}'`).join(", ")})`)
       .one().at;
     const account = this.sql.exec<{ at: number | null }>("SELECT MIN(deletion_started) AS at FROM accounts WHERE deletion_started IS NOT NULL AND erased IS NULL").one().at;
-    // The emails due to be forgotten (forget()): an Invite's, and an `access synced` entry's.
+    // The emails due to be forgotten (forgetEmails()): an Invite's, and an `access synced` entry's.
     const invite = this.sql.exec<{ at: number | null }>(`SELECT MIN(${INVITE_ENDED}) AS at FROM invites WHERE NOT ${STILL_INVITED}`).one().at;
     const synced = this.sql.exec<{ at: number | null }>("SELECT MIN(at) AS at FROM steward_record WHERE action = 'access synced' AND emails IS NOT NULL").one().at;
     const due = [app === null ? null : app + ERASE_MS, account === null ? null : account + DELETE_MS, ...[invite, synced].map((at) => (at === null ? null : at + FORGET_MS))];
