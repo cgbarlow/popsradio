@@ -177,6 +177,42 @@ export class RadioService {
     return problem(a);
   }
 
+  /**
+   * GET /radio/push (RFC 0009): the kinds the service sends to, and its VAPID key when it
+   * sends Web Push. { state: "kinds", kinds, vapid } | { state: "removed" } | a problem.
+   * A service that predates it (404, 405) sends none of ours: kinds is empty.
+   */
+  async pushKinds() {
+    const a = await this.#request("GET", "/radio/push");
+    if (a.status === 200 && Array.isArray(a.body?.kinds)) return { state: "kinds", kinds: a.body.kinds, vapid: typeof a.body.vapid === "string" ? a.body.vapid : null };
+    if (a.status === 404 || a.status === 405) return { state: "kinds", kinds: [], vapid: null };
+    if (a.status === 410) return { state: "removed" };
+    return problem(a);
+  }
+
+  /**
+   * POST /radio/push (RFC 0009): registers a notify token, or clears it with `token: null`.
+   * { state: "registered" | "cleared" } | { state: "no-channel" } (404: a ref isn't on the
+   * list) | { state: "removed" } | a problem.
+   */
+  async registerPush(body) {
+    const a = await this.#request("POST", "/radio/push", body);
+    if (a.status === 200 && (a.body?.state === "registered" || a.body?.state === "cleared")) return { state: a.body.state };
+    if (a.status === 404 && !a.theirs) return { state: "no-channel" };
+    if (a.status === 410) return { state: "removed" };
+    return problem(a);
+  }
+
+  /**
+   * Looks a Turn up (protocol, "Looking Up a Turn"): signed GET /transcripts?ref=&turn=. The
+   * Turn ({ name, state, at?, text? }) or null as { turn }, or null when the lookup failed.
+   */
+  async lookupTurn(ref, turn) {
+    const a = await this.#request("GET", `/transcripts?ref=${q(ref)}&turn=${q(turn)}`);
+    if (a.status === 200 && a.body && "turn" in a.body && (a.body.turn === null || typeof a.body.turn?.name === "string")) return { turn: a.body.turn };
+    return null;
+  }
+
   /** The WebSocket join by reference (RFC 0004): signed, with the token while it lasts, and no name. */
   joinUrl(ref, token) {
     // TEMPORARY(hack day): the shared test token, inside the signed query.
