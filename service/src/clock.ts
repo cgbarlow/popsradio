@@ -19,3 +19,12 @@ export const ERASE_MS = ERASE_DAYS * 24 * 60 * 60 * 1000;
 /** How long a deleted Account stays closed, and an Owner can cancel, before it is erased (#345, spec #327 "Deleting an Account"): 30 days. */
 export const DELETE_DAYS = 30;
 export const DELETE_MS = DELETE_DAYS * 24 * 60 * 60 * 1000;
+
+/**
+ * How long an email is kept once nothing needs it, so the Portal and the Steward area can
+ * still show what just happened: 30 days. Then an Invite that was used, revoked or expired
+ * is forgotten, an `access synced` entry loses its emails, and an Account's record of
+ * changes forgets the email of anyone no longer in the Account.
+ */
+export const FORGET_DAYS = 30;
+export const FORGET_MS = FORGET_DAYS * 24 * 60 * 60 * 1000;

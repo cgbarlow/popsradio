@@ -62,7 +62,8 @@
 //                                     has "account" (#343). A `joined` entry (#336), by
 //                                     `applicant`, has "account" too: the Account they started
 //                                     An `access synced` entry (#490), by `service`, has "added" and
-//                                     "removed" (emails) in place of "application"
+//                                     "removed" (emails) in place of "application", for 30 days;
+//                                     then neither (src/clock.ts FORGET_DAYS)
 //   PUT  /beta/accounts/<id>/quota    {"minutes"}: sets an Account's daily quota of transcribed
 //                                     minutes (#342; see src/quota.ts)
 //   GET  /beta/access                 {"on", "emails", "last", "retry"}: the Access group's sync
@@ -182,7 +183,7 @@ export type RecordEntry =
   | { at: string; by: string; action: "set quota"; account: string; minutes: number; from: number }
   | { at: string; by: string; action: "suspended" | "restored"; account: string }
   | { at: string; by: "service"; action: "erased"; account: string }
-  | { at: string; by: "service"; action: "access synced"; added: string[]; removed: string[] };
+  | { at: string; by: "service"; action: "access synced"; added?: string[]; removed?: string[] };
 
 /** A Steward's private note on an Application: who wrote it, when, and what. */
 export interface Note {

@@ -181,7 +181,7 @@ export async function radioSignIn(request: Request, env: Env): Promise<Response>
   }
   if (await closed()) return refused();
 
-  const done = await signIn(env, { key: s.key, who: s.who, account, name, model, signed: { nonce: s.nonce, ip: await ipHash(request) } });
+  const done = await signIn(env, { key: s.key, who: s.who, account, name, model, signed: { nonce: s.nonce, ip: await ipHash(request, env) } });
   if (typeof done === "object" && "retryAfter" in done) return tooMany(done.retryAfter);
   switch (done) {
     case "no person":

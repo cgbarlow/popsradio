@@ -120,7 +120,7 @@ export async function radioPair(request: Request, env: Env): Promise<Response> {
   if (model === undefined) return json(request, { error: "model is 1 to 32 characters" }, 400);
 
   // A key in an Account is that Account's to answer; any other waits in the directory.
-  const ip = await ipHash(request);
+  const ip = await ipHash(request, env);
   const here = await directory(env).pair(who.key, nonce, model, ip);
   const answer = "account" in here ? await registerOf(env, here.account).pair(who.key, nonce, model, ip) : here;
   if ("state" in answer.body && answer.body.state === "paired") paired(who.key);
@@ -134,9 +134,31 @@ export function modelOf(model: unknown): string | null | undefined {
   return typeof model === "string" && [...model].length >= 1 && [...model].length <= 32 && !/[\u0000-\u001f\u007f]/.test(model) ? model : undefined;
 }
 
-/** The caller's address, hashed: the limit on new keys needs to tell addresses apart, not know them. */
-export async function ipHash(request: Request): Promise<string> {
+/** The key made for this isolate when IP_HASH_KEY isn't set, as under `wrangler dev`. */
+let isolateKey: string | null = null;
+const hmacKeys = new Map<string, Promise<CryptoKey>>();
+
+/**
+ * The caller's address, hashed: the limit on new keys needs to tell addresses apart, not
+ * know them. An HMAC-SHA-256 under the IP_HASH_KEY secret, so a hash kept for the hour
+ * can't be turned back into an address by trying every one. With no secret set, a random
+ * key made once for the isolate: still keyed, but each isolate then counts on its own.
+ */
+export async function ipHash(request: Request, env: Env): Promise<string> {
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`overline-pair:${ip}`));
-  return [...new Uint8Array(digest).slice(0, 12)].map((x) => x.toString(16).padStart(2, "0")).join("");
+  let secret = (env as Env & { IP_HASH_KEY?: string }).IP_HASH_KEY;
+  if (!secret) {
+    if (isolateKey === null) {
+      isolateKey = [...crypto.getRandomValues(new Uint8Array(32))].map((x) => x.toString(16).padStart(2, "0")).join("");
+      console.log("pairing: IP_HASH_KEY unset, so the address hash's key is this isolate's own");
+    }
+    secret = isolateKey;
+  }
+  let key = hmacKeys.get(secret);
+  if (!key) {
+    key = crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    hmacKeys.set(secret, key);
+  }
+  const mac = await crypto.subtle.sign("HMAC", await key, new TextEncoder().encode(`overline-pair:${ip}`));
+  return [...new Uint8Array(mac).slice(0, 12)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }

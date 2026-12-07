@@ -3,7 +3,10 @@
   "name": "popsradio-channel",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-20",
-  "observability": { "enabled": true },
+  // Workers Logs keep the Worker's own lines, which name refs and actions only (see the
+  // README's "What the Worker logs"). Not the invocation logs: each request's URL holds
+  // the test token or a Radio's signature in its query.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
   // Served only at our own domain. Cloudflare creates the DNS record and
   // certificate on deploy. One level under chrisbarlow.nz, so the free
   // *.chrisbarlow.nz certificate covers it.

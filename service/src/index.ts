@@ -159,9 +159,6 @@ async function join(request: Request, env: Env, url: URL): Promise<Response> {
   // RFC 0001: refuse an offer of no Overline version we speak before the upgrade.
   const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
   if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
-  // Accepted as overline.v1 until every Radio offers it; the log says who doesn't yet.
-  if (!agreed.protocol) console.log(`no subprotocol: name=${JSON.stringify(name)} channel=${channel}`);
-
   // The name, resolved within the Radio's own Account (#203, #334). 400 is the spec's
   // answer for a bad channel; a Radio in no Account is 404.
   const account = await accountOf(who, env);
@@ -172,8 +169,11 @@ async function join(request: Request, env: Env, url: URL): Promise<Response> {
   if (found === "unknown") return new Response("No such Channel\n", { status: 400 });
   if (found === "archived") return new Response("The Channel is archived\n", { status: 400 });
 
-  // RFC 0004: who still joins by name, until every Radio joins by reference.
-  console.log(`joined by name: name=${JSON.stringify(name)} channel=${channel}`);
+  // Accepted as overline.v1 until every Radio offers it; the log says where one doesn't yet.
+  // RFC 0004: and where one still joins by name, until every Radio joins by reference. By
+  // the Channel's ref only: never the Member's name or the Channel's.
+  if (!agreed.protocol) console.log(`no subprotocol: by name, ref=${found.ref}`);
+  console.log(`joined by name: ref=${found.ref}`);
   // Only the name goes on to the Channel's object, so a join by name can't pass as a Radio;
   // and, while the Account's Transcripts are paused, when they resume (RFC 0007).
   const inner = new URL("https://channel/ws");
