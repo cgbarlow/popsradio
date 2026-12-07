@@ -456,6 +456,11 @@ function show(got) {
   if (s.screen === "setup") showPairedSetup(got, { join: true }); // a Channel link joins it (#521)
   else if (s.screen === "empty") showEmpty();
   else if (byName && !paired) showSetup();
+  // A Channel's link from the Portal (#522): a browser that isn't a Radio yet gets the Radio
+  // setup for that Channel, with one button that signs in and joins, not the pairing screen.
+  // A Radio the service has removed (or one signed out there) keeps the pairing screen: it
+  // never signs in by itself.
+  else if (fromPortal && params.get("channel") && !s.forget) showPortalSetup();
   else showPairing();
   return true;
 }
@@ -514,6 +519,7 @@ function showPairedSetup({ radio: name, list }, { join = false } = {}) {
   showToken(false);
   $("signed-in").hidden = !signedIn;
   $("signed-in-line").textContent = signedIn ? signedInLine(signedIn) : "";
+  $("join").textContent = "Join";
   // A Channel link (#521): a Channel this Radio is a Member of is joined at once, with no
   // Join tap. The picker stays when the link names none, or one this Radio isn't a Member of.
   if (join && linkChannel(list, params.get("channel"))) joinAtOnce();
@@ -549,6 +555,7 @@ function showSetup() {
   $("channel").value = params.get("channel") || store.get("channel") || "family";
   showToken(true);
   $("signed-in").hidden = true;
+  $("join").textContent = "Join";
 }
 
 /**
@@ -756,9 +763,6 @@ async function begin() {
     $("sign-in-name").value = held.name;
     return signIn({ back: true });
   }
-  // A Channel's link from the Portal (#522): a browser that isn't a Radio yet gets the Radio
-  // setup for that Channel, with one button that signs in and joins, not the pairing screen.
-  if (fromPortal && params.get("channel")) return showPortalSetup();
   return toList();
 }
 
@@ -787,7 +791,7 @@ function showPortalSetup() {
   // One button: sign in and join. The sign-in goes to the site's sign-in top level holding
   // the link, and Cloudflare Access's global session issues the sign-in app's token without
   // a PIN while the Person still passes its policy. The page comes back signed in, on the Channel.
-  $("setup").querySelector("button[type=submit]").textContent = "Set up this Radio and join";
+  $("join").textContent = "Set up this Radio and join";
 }
 
 function render(v) {
