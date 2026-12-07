@@ -87,8 +87,8 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     return stores.get(id);
   };
   const registers = new Map();
-  /** When each object's alarm is set for (#332: the directory's, for erasing Applications). */
-  const alarms = { directory: null };
+  /** When each object's alarm is set for (#332: the directory's, for erasing Applications; each Account's, by its id, for forgetting emails in its record of changes). */
+  const alarms = { directory: null, accounts: new Map() };
   let dir = null;
   /**
    * The recording stand-in for Mailjet's Send API (#338, #496): every email the outbox
@@ -141,7 +141,7 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
         assert.equal(typeof id, "string", "a register is reached by its Account's id");
         // The location hint each object was first got with (#336): only the first get() places it.
         if (!hints.has(id)) hints.set(id, options?.locationHint ?? null);
-        if (!registers.has(id)) registers.set(id, new Account({ storage: { sql: sql(id) } }, env));
+        if (!registers.has(id)) registers.set(id, new Account({ storage: { sql: sql(id), setAlarm: async (at) => void alarms.accounts.set(id, at) } }, env));
         return registers.get(id);
       },
     },

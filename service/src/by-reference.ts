@@ -52,7 +52,8 @@ export async function joinByReference(request: Request, env: Env, url: URL): Pro
   const signed = byKey(await identify(request, env));
   if ("error" in signed) return text(signed.error, signed.status);
   const { radio } = signed;
-  if (!agreed.protocol) console.log(`no subprotocol: name=${JSON.stringify(radio.name)} ref=${ref}`);
+  // By the Radio's ref, never its name.
+  if (!agreed.protocol) console.log(`no subprotocol: radio=${radio.ref} ref=${ref}`);
 
   const account = await accountOf(signed.who, env);
   if (account === null) return text("Not paired", 403); // the key left its Account since the check

@@ -375,7 +375,8 @@ anyway, and other Radios would connect speaking a version the service does not.
 
 **Offered nothing.** If the Radio sends no `Sec-WebSocket-Protocol` header, the
 service accepts it as `overline.v1`, sends no subprotocol back, and logs
-`no subprotocol` with the Radio's name. This is a temporary fallback
+`no subprotocol` with the Radio's reference and the Channel's, never a name.
+This is a temporary fallback
 ({{hack-day-shortcuts}}).
 
 ~~~
@@ -2371,7 +2372,8 @@ Points already decided:
 - **A public key is a stable identifier for a Radio.** It is sent only to the
   service and shown to no Member: Members still see each other only by name.
 - **At registration** ({{pairing}}) the service learns a public key, a `model`
-  string, the IP address (for the limit, not kept), and the time. A waiting key
+  string, the IP address (for the limit, kept only as a keyed hash, for an
+  hour), and the time. A waiting key
   is forgotten an hour after its last code expired.
 - **The Channel list** ({{the-channel-list}}) tells a Radio only its own Channels
   and its own name, and only to the holder of its key. A renamed Channel keeps
@@ -2461,7 +2463,7 @@ issue in the authors' repository where the replacement is decided.
 | The service accepts a Radio that offers no subprotocol, as `overline.v1` ({{subprotocol}}) | The `Sec-WebSocket-Protocol` header is required: a Radio without it gets HTTP 400 `No supported Overline version`. This happens once every Radio offers it and the service's `no subprotocol` log has been empty for 7 days | #149 |
 | TLS only; the service can hear audio | End-to-end sealing with XChaCha20-Poly1305 and the Channel key. The header stays readable and becomes the associated data, with the Channel bound in | #156 |
 | Shared test token in the URL | Each Radio signs its requests with its own key pair ({{radio-keys}}); only a Member of a Channel may join it | #153 |
-| A Radio may join, and send Transcripts, by Channel name, resolved within the one Account ({{connecting}}) | Joining by reference only ({{OVERLINE-RFC0004}}). The name URL and `channel` go once both R1s and the puck are paired and join by reference, talk.html joins by reference (which waits for browsers to sign in, {{signing-in}}, so this document is not submitted before then), and the service's `joined by name` log has been empty for 7 days; the service then answers them 404. The service logs `joined by name`, with the Member name and the Channel name, for each join by name | #202 |
+| A Radio may join, and send Transcripts, by Channel name, resolved within the one Account ({{connecting}}) | Joining by reference only ({{OVERLINE-RFC0004}}). The name URL and `channel` go once both R1s and the puck are paired and join by reference, talk.html joins by reference (which waits for browsers to sign in, {{signing-in}}, so this document is not submitted before then), and the service's `joined by name` log has been empty for 7 days; the service then answers them 404. The service logs `joined by name`, with the Channel's reference and never a name, for each join by name | #202 |
 | The service hands out sender ids from 1 and reuses them after someone leaves | Ids fixed to each device's key, because the sealing nonce includes the sender | #156 |
 | Kept Transcripts are readable with the shared token, and nothing clears them | Decided access to kept Transcripts, and a way to clear them | #154 |
 | No missed-message replay | The service keeps the last Turn for 24 hours | |

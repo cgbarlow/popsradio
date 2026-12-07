@@ -145,8 +145,10 @@ const plain = radio(sub2, `Plain-${RUN}`);
 check((await plain.opened) && plain.ws.protocol === "", "a WebSocket offering nothing still opens, with no protocol");
 check((await plain.waitFor((m) => m.t === "joined"))?.v === 1, "and joined says v 1");
 check(!(await radio(sub2, "Refused", { protocols: ["overline.v9"] }).opened), "a WebSocket offering only overline.v9 doesn't open");
-const logged = await logHas(`no subprotocol: name="Plain-${RUN}"`);
-if (logged !== null) check(logged, "the service logs no subprotocol with the Radio's name");
+const sub2Ref = (await adminApi("").then((r) => r.json())).list?.find((c) => c.name === sub2)?.ref;
+const logged = await logHas(`no subprotocol: by name, ref=${sub2Ref}`);
+if (logged !== null) check(logged, "the service logs no subprotocol with the Channel's ref");
+if (logged !== null) check(!(await logHas(`name="Plain-${RUN}"`, 200)), "and never the Member's name");
 else console.log("  (skipped: no wrangler dev log to read; set WRANGLER_LOG to check the no subprotocol line)");
 await offers.close();
 await plain.close();
@@ -500,8 +502,9 @@ check(badLimit.every((s) => s === 400), `a bad limit is 400 (${badLimit.join(", 
 check((await changes("&limit=501")).status === 200, "a limit over 500 gives 500 at most");
 check((await changes("", "wrong")).status === 404, "/admin/changes with a wrong token is 404, as the admin API");
 check((await fetch(`${BASE}/portal/api/changes`)).status === 401, "GET /portal/api/changes without an Access token is 401");
-const loggedChange = await logHas(`portal change: local renamed ${k.ref} ${kitchen} -> ${pantry}`);
-if (loggedChange !== null) check(loggedChange, "the Worker logs each change");
+const loggedChange = await logHas(`portal change: renamed ${k.ref}`);
+if (loggedChange !== null) check(loggedChange, "the Worker logs each change, by its action and ref");
+if (loggedChange !== null) check(!(await logHas(`${kitchen} -> ${pantry}`, 200)), "and not the names");
 // #336: each new Channel's object is made at once in its Account's region (oc for the first).
 const placeFailed = await logHas("placing Channel", 500);
 if (placeFailed !== null) check(!placeFailed, "each new Channel's object is made in the Account's region: no placing failure logged");
@@ -722,8 +725,8 @@ check((await byRefTranscribe(porch.ref)).status === 404, "/transcribe with an ar
 const unknownKept = await fetch(await signedGet("/transcripts", `${tokenQuery}&ref=${"f".repeat(32)}&before=1`));
 check(unknownKept.status === 404, "/transcripts with an unknown ref: 404");
 check((await byRefTranscribe(lounge.ref, `&channel=${lounge.name}`)).status === 400, "both ref and channel: 400");
-const loggedByName = await logHas(`joined by name: name="Pop" channel=${lounge.name}`);
-if (loggedByName !== null) check(loggedByName, "the Worker logs joined by name for the join by name");
+const loggedByName = await logHas(`joined by name: ref=${lounge.ref}`);
+if (loggedByName !== null) check(loggedByName, "the Worker logs joined by name for the join by name, by the Channel's ref");
 
 // The Admin's changes to the same paired Radio, from its side and from a Channel's (#280),
 // through /admin, the local-only twin of the Portal's routes. Each one it hears as
