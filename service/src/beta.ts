@@ -116,6 +116,7 @@
 // only, by its id or as `first`: any other Account is 404 to it, as one that doesn't exist.
 
 import { identify, hasTestToken } from "./identity.ts";
+import { notFromSite } from "./from-site.ts";
 import { allowedOrigin } from "./transcribe.ts";
 import { directory, registerOf } from "./which-account.ts";
 import { closeChannels } from "./admin.ts";
@@ -421,6 +422,9 @@ export async function stewardApi(request: Request, env: Env, url: URL): Promise<
   } else {
     const who = await identify(request, env);
     if (who.kind !== "steward") return notFound();
+    // A change comes only from the site's own pages, or a script, as JSON (src/from-site.ts).
+    const notOurs = notFromSite(request, env);
+    if (notOurs) return json({ error: notOurs[1] }, notOurs[0]);
     by = who.who;
   }
   const path = url.pathname.replace(/^\/(portal\/api|admin)\/beta/, "");

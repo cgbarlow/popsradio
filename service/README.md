@@ -26,6 +26,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `src/closed.ts` | A closed Account's answers (#447, RFC 0008): the 423 `Account closed`, its `Retry-After: 60`, and the `closed` close reason. See [Deleting an Account](#deleting-an-account-345) |
 | `src/by-reference.ts` | Joining by reference, `/ref/<ref>/ws` (RFC 0004), looked up in the Radio's own Account, with `replay=1` to hear the kept Turn from its start (#314) |
 | `src/admin.ts` | The admin API for an Account: its Channels (list, create, rename, reorder, archive and delete), its record of changes, its Persons' roles, adding Persons and Invites (#338), its Radios, each route with its role rule, and the Accounts a Person is in. Deployed only behind Cloudflare Access, under `/portal/api` |
+| `src/from-site.ts` | Where a change may come from, for the routes Access's cookie reaches (`/portal/api/*` and `/radio/sign-in`): the site's own pages, or a script with no `Origin`, and only as JSON. See [Accounts and the directory](#accounts-and-the-directory-334) |
 | `src/outbox.ts` | The outbox (#338, #496): send an email, through Mailjet, or nothing when it isn't set up. See [Email](#email-496) |
 | `src/beta.ts` | The beta (#331): applying from the site's beta page, and the Steward routes of the Portal's Beta area. See [The beta](#the-beta-331-spec-327) |
 | `src/turnstile.ts` | The check that a beta Application came from a person: Cloudflare Turnstile's siteverify. TEMPORARY(#329): Cloudflare's test keys |
@@ -183,6 +184,8 @@ Every route asks the identity seam who is asking, then `accountOf` in `src/which
 **Scripts' Access service tokens** need to be in the Account too. Their client IDs stay out of the repo, so they go in an optional secret, `FIRST_ACCOUNT_SCRIPTS`, as `service:<client id>`s separated by spaces: `npx wrangler secret put FIRST_ACCOUNT_SCRIPTS`. Without it, a script's request is 404 `No such Account`. Set it any time: the next start adds each one once.
 
 `test/which-account.test.mjs` runs the real Worker, directory and registers (on Node's SQLite) with Access tokens signed in the test: today's Account, built as the deployed service stores it, is reachable the same way before and after the move, and two Accounts' Persons and Radio keys reach only their own.
+
+**A change through the Portal API comes as JSON, from the site's own pages.** Access's cookie reaches `/portal/api/*` (the Steward routes under `/portal/api/beta` included) and `/radio/sign-in`, so every request there other than `GET`, `HEAD` or `OPTIONS` is checked by `notFromSite` in `src/from-site.ts`, once the Portal API knows who is asking. An `Origin` other than `https://popsradio.chrisbarlow.nz` (or, with `ADMIN_PLACEHOLDER` on, a page on localhost), or no `Origin` with a `Sec-Fetch-Site` other than `same-origin`, is **403 `Bad origin`**. Then a `Content-Type` other than `application/json` (a charset may follow), with a body or without, is **415 `The body is application/json`**. A script with a service token sends no `Origin`, so it passes, as long as it says JSON on every change; the Portal does, on a `DELETE` too. The local-only `/admin/*`, which takes the test token rather than a cookie, isn't checked. `test/from-site.test.mjs` covers it.
 
 ### Roles (#337)
 

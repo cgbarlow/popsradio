@@ -43,7 +43,8 @@ export class PortalError extends Error {
  */
 export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account = () => null) {
   async function call(method, path = "", body, base = API) {
-    const headers = body === undefined ? {} : { "Content-Type": "application/json" };
+    // Every change says JSON, with a body or without: the service takes a change no other way.
+    const headers = method === "GET" ? {} : { "Content-Type": "application/json" };
     const named = base === ACCOUNTS || base === ACCEPT || base === OPEN ? null : account();
     if (named) headers[ACCOUNT_HEADER] = named;
     let res;

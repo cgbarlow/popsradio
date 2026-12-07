@@ -208,6 +208,7 @@ import type { Account, AddRefusal, Change, ChannelEntry, Deleting, Move, MoveRef
 import type { Refused } from "./radios.ts";
 import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
+import { notFromSite } from "./from-site.ts";
 import { ACCOUNT_HEADER, accountOf, directory, registerOf, seatOf } from "./which-account.ts";
 import { changed } from "./channel-list.ts";
 import type { Invite, InviteState } from "./directory.ts";
@@ -366,6 +367,9 @@ export async function admin(request: Request, env: Env, url: URL): Promise<Respo
 export async function portalApi(request: Request, env: Env, url: URL, routes: readonly Route[] = ROUTES): Promise<Response> {
   const who = await identify(request, env);
   if (who.kind !== "person" && who.kind !== "steward") return json({ error: "Sign in through the Portal" }, 401);
+  // A change comes only from the site's own pages, or a script, as JSON (src/from-site.ts).
+  const notOurs = notFromSite(request, env);
+  if (notOurs) return json({ error: notOurs[1] }, notOurs[0]);
   const path = url.pathname.replace(/^\/portal\/api/, "");
   if (path === "/accounts") return request.method === "GET" ? accounts(env, who.who, who.kind === "steward") : json({ error: "Only GET" }, 405);
   if (path === "/invites/accept") return request.method === "POST" ? accept(request, env, who.who) : json({ error: "Only POST" }, 405);

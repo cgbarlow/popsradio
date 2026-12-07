@@ -801,3 +801,28 @@ test("after adding someone, the Portal says where and how they sign in", () => {
   assert.equal(addedText("nan@x.nz", portal, false),
     "Added nan@x.nz. They sign in at https://popsradio.chrisbarlow.nz/portal/ with a one-time PIN sent to that email, once the list says they can. We couldn't email them, so tell them yourself.");
 });
+
+test("every change says its body is JSON, with a body or without, as the service asks; a read says nothing", async () => {
+  const seen = [];
+  const f = async (url, init = {}) => {
+    seen.push([init.method, init.headers?.["Content-Type"]]);
+    return { status: 204, ok: true, headers: { get: () => null } };
+  };
+  const api = portalApi(f);
+  const ref = "c".repeat(32);
+  await api.remove(ref);
+  await api.removePerson("pat@example.com");
+  await api.signOut(ref);
+  await api.revoke(ref);
+  await api.removeRadio(ref);
+  await api.addMember(ref, ref);
+  await api.takeOff(ref, ref);
+  await api.unlinkRadio(ref);
+  await api.cancelDeletion();
+  await api.retrySignIn();
+  await api.rename(ref, "shed");
+  await api.me();
+  await api.accounts();
+  assert.deepEqual(seen.filter(([m]) => m !== "GET").map(([, t]) => t), Array(11).fill("application/json"));
+  assert.deepEqual(seen.filter(([m]) => m === "GET").map(([, t]) => t), [undefined, undefined]);
+});

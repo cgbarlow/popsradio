@@ -174,6 +174,10 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     const h = { ...headers };
     if (as) h["Cf-Access-Jwt-Assertion"] = await accessToken(as.startsWith("service:") ? { common_name: as.slice(8) } : { email: as });
     if (body !== undefined) h["Content-Type"] = "application/json";
+    // A change through the Portal says it's JSON, body or not, as the Portal does; a test
+    // that means to send none gives "Content-Type": undefined.
+    if (as && !["GET", "HEAD", "OPTIONS"].includes(method) && !("Content-Type" in headers)) h["Content-Type"] = "application/json";
+    for (const k of Object.keys(h)) if (h[k] === undefined) delete h[k];
     const url = new URL(`https://pops-api.chrisbarlow.nz${path}`);
     if (token) url.searchParams.set("token", token);
     const sent = rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined);
