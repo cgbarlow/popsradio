@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "pairing.h"
 #include "ptt.h"
 
 /* A Channel reference is 32 hex characters, and a Turn's id 16 (RFC 0009). */
@@ -23,13 +24,13 @@
 /* A Talker's name is a Member name: 32 characters, up to 4 bytes each. */
 #define PR_ELSEWHERE_NAME_MAX 128
 
-/* A Transcript's words as the message carries them. More than this is not kept: a Turn is well
- * under thirty seconds, and the words are cut to the screen anyway. */
-#define PR_ELSEWHERE_TEXT_MAX 1024
-
 /* The RFC's cut for words: 200 characters, and "…" where they go on beyond that. */
 #define PR_ELSEWHERE_WORDS_CHARS 200
 #define PR_ELSEWHERE_WORDS_MAX (PR_ELSEWHERE_WORDS_CHARS * 4 + 4)
+
+/* A Transcript's words as kept: cut to 200 characters while they are read, however long the
+ * message's are (a Turn may last 60 s), with "…" where they went on. */
+#define PR_ELSEWHERE_TEXT_MAX PR_ELSEWHERE_WORDS_MAX
 
 /* The line goes when the person changes Channel, or this long after it went up. */
 #define PR_ELSEWHERE_LINE_MS 600000u /* 10 minutes */
@@ -46,25 +47,33 @@ typedef struct {
     char turn[PR_ELSEWHERE_TURN_LEN + 1]; /* the Turn's id, as the push payload has it */
     char name[PR_ELSEWHERE_NAME_MAX + 1]; /* the Talker's name, as `talking` has it */
     int64_t at;                           /* transcript only: when the Turn ended, ms since 1970 */
-    char text[PR_ELSEWHERE_TEXT_MAX];     /* transcript only: the words, or empty for none */
+    char text[PR_ELSEWHERE_TEXT_MAX];     /* transcript only: the words as cut, or empty for none */
     bool quiet;                           /* a quiet update: no tone */
 } pr_elsewhere;
 
 /* Reads an `t`:`elsewhere` message. Returns 0, or -1 if it isn't one or a needed field is missing
  * or bad, in which case the caller ignores the message. A `turn` needs ref (32 hex), event, turn (16
- * hex) and name; a `transcript` also needs at, and may carry text. quiet is absent or a boolean. */
+ * hex) and name; a `transcript` also needs at, and may carry text. quiet is absent or a boolean.
+ * Words longer than 200 characters are cut, never refused. For a one-line screen, each control
+ * character in name and text (C0, DEL and C1) becomes a space. */
 int pr_parse_elsewhere(const char *json, size_t len, pr_elsewhere *out);
 
 /* The one line the Radio shows, and what it should do with it. */
 typedef struct {
     bool up;                        /* a line is showing */
-    unsigned channel;               /* the Radio's own Channel when it went up */
+    char channel[PR_REF_MAX + 1];   /* the Radio's own Channel's ref when it went up */
     uint32_t at;                    /* when it went up, in the caller's milliseconds */
     char turn[PR_ELSEWHERE_TURN_LEN + 1]; /* whose Turn the line tells of */
+    bool transcript;                /* it tells of the Turn's words, not that it is happening */
+    int64_t ended;                  /* for a transcript line, when its Turn ended (the message's at) */
     char line[PR_ELSEWHERE_LINE_MAX];     /* the words, before the screen cuts them */
 } pr_elsewhere_line;
 
 void pr_elsewhere_line_init(pr_elsewhere_line *l);
+
+/* Takes the line down. The caller calls it whenever the person changes Channel, whether or not the
+ * screen is drawn between, so going to another Channel and back never brings an old line back. */
+void pr_elsewhere_line_clear(pr_elsewhere_line *l);
 
 /* Carry out the actions in ascending bit order. */
 enum {
@@ -74,14 +83,21 @@ enum {
 
 /* Puts up the line for msg, given the Channel's name from the Radio's list (empty or NULL when the
  * ref isn't on the list, which shows nothing and does nothing), whether that Channel is Private,
- * the Radio's own Channel and state, and the time. A transcript replaces the turn line for the same
- * Turn, and the newest line wins whatever the Channel. Private turns never show words. The tone
- * plays only when the message isn't quiet and the Radio's own Channel is READY. */
+ * the ref of the Radio's own Channel, its state, and the time. Private turns never show words.
+ *
+ * One line, the newest, whatever the Channel. A `turn` always goes up: it is happening now. A
+ * `transcript` goes up when the line is down, when the line is for the same Turn (it replaces the
+ * `turn` line), or when the line is another Turn's words that ended no later; it never replaces
+ * another Turn's `turn` line, so late words don't cover a Turn that is newer. A message that
+ * doesn't go up returns 0: no line, no tone. The tone plays only when the message isn't quiet and
+ * the Radio's own Channel is READY. */
 unsigned pr_elsewhere_apply(pr_elsewhere_line *l, const pr_elsewhere *msg, const char *channel_name,
-                            bool private_channel, unsigned channel, pr_state state, uint32_t now_ms);
+                            bool private_channel, const char *channel, pr_state state, uint32_t now_ms);
 
-/* Writes the line to show now into out, cut to cap bytes with "…" where the screen cuts it, and
- * says whether one is up. It is empty once the person changes Channel or ten minutes have passed. */
-bool pr_elsewhere_line_show(pr_elsewhere_line *l, unsigned channel, uint32_t now_ms, char *out, size_t cap);
+/* Writes the line to show now into out, cut to cap bytes with "…" where the screen cuts it (never
+ * leaving the " · " hanging), and says whether there is anything to draw: false with out empty when
+ * no line is up or cap is too small to hold any of it. The line goes once the Radio's own Channel
+ * (by ref) isn't the one it went up on, or ten minutes have passed. */
+bool pr_elsewhere_line_show(pr_elsewhere_line *l, const char *channel, uint32_t now_ms, char *out, size_t cap);
 
 #endif

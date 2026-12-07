@@ -27,6 +27,12 @@ bool pr_json_index(pr_json arr, size_t i, pr_json *out);
  * with its terminator. */
 bool pr_json_string(pr_json v, char *out, size_t cap);
 
+/* A string as pr_json_string gives it, but keeping only its first chars characters, and fewer if
+ * cap runs out first; a character is never kept in part. *cut (if not NULL) says whether any were
+ * left out. False only if v isn't a string or holds a NUL: a long one is cut, not refused. A cap
+ * of chars * 4 + 1 holds any chars characters. */
+bool pr_json_string_cut(pr_json v, char *out, size_t cap, size_t chars, bool *cut);
+
 /* A whole number that fits in 64 bits, with no fraction or exponent. */
 bool pr_json_int(pr_json v, int64_t *out);
 

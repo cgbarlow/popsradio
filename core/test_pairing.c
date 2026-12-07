@@ -279,6 +279,16 @@ static void test_json(void) {
     assert(!pr_json_index(v, 5, &w));
     assert(pr_json_member(root, "c", &v) && pr_json_string(v, s, sizeof s) && strcmp(s, "\xC3\xA9\xF0\x9F\x98\x80\n") == 0);
     assert(!pr_json_string(v, s, 7)); /* doesn't fit */
+
+    /* Cut, not refused: whole characters only, by count or by cap (#528). */
+    bool cut;
+    assert(pr_json_string_cut(v, s, sizeof s, 3, &cut) && !cut && strcmp(s, "\xC3\xA9\xF0\x9F\x98\x80\n") == 0);
+    assert(pr_json_string_cut(v, s, sizeof s, 2, &cut) && cut && strcmp(s, "\xC3\xA9\xF0\x9F\x98\x80") == 0);
+    assert(pr_json_string_cut(v, s, sizeof s, 0, &cut) && cut && s[0] == '\0');
+    assert(pr_json_string_cut(v, s, 6, 3, &cut) && cut && strcmp(s, "\xC3\xA9") == 0); /* the 😀 won't fit */
+    assert(pr_json_string_cut(parsed("\"ab\xC3\xA9" "cd\""), s, 4, 9, &cut) && cut && strcmp(s, "ab") == 0); /* raw é too */
+    pr_json escape = {"\"abc\\x\"", 7};
+    assert(!pr_json_string_cut(escape, s, sizeof s, 1, &cut)); /* still bad past the cut */
     assert(!pr_json_member(root, "d", &v));
     assert(!pr_json_member(parsed("[1]"), "a", &v));
 
