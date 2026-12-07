@@ -7,8 +7,17 @@ CFLAGS = -std=c11 -Wall -Wextra -Werror -pedantic -g -fsanitize=address,undefine
 SRCS = $(filter-out test_%.c,$(wildcard *.c))
 TESTS = $(patsubst %.c,%,$(wildcard test_*.c))
 
+# test_pairing.c includes the vendored TweetNaCl, whose sigma[16] = "expand 32-byte k" leaves
+# out the terminating null on purpose, as C allows. Apple clang 21 warns about it and -Werror
+# stops the tests at test_pairing (#512). The warning is turned off for that one program, and
+# only when the compiler knows the warning, so nothing else changes and gcc builds as before.
+TWEETNACL_WARNING = -Wunterminated-string-initialization
+NO_TWEETNACL_WARNING = $(shell $(CC) $(TWEETNACL_WARNING) -Werror -x c -c /dev/null -o /dev/null >/dev/null 2>&1 && echo -Wno-unterminated-string-initialization)
+
 test:
-	@for t in $(TESTS); do echo "== $$t"; $(CC) $(CFLAGS) -o $$t $(SRCS) $$t.c -lm && ./$$t || exit 1; done
+	@for t in $(TESTS); do echo "== $$t"; extra=; \
+	  case $$t in test_pairing) extra="$(NO_TWEETNACL_WARNING)";; esac; \
+	  $(CC) $(CFLAGS) $$extra -o $$t $(SRCS) $$t.c -lm && ./$$t || exit 1; done
 
 # Writes the five Radio sounds into out/ as WAV files, for listening to.
 wavs:
