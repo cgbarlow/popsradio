@@ -42,6 +42,15 @@ export function whereNext(list, onRef, linkName = null) {
   return (linkName && list.find((c) => c.name === linkName)?.ref) || list[0].ref;
 }
 
+/**
+ * The Channel a ?channel= link names, if this Radio is a Member of it (#521): then the page
+ * is on that Channel at once, with no Join tap. null when the link names no Channel, or one
+ * this Radio isn't a Member of, which keeps the picker.
+ */
+export function linkChannel(list, linkName) {
+  return (linkName && list.find((c) => c.name === linkName)) || null;
+}
+
 export class RadioService {
   /**
    * `base`: the service host. `signInUrl`: where POST /radio/sign-in goes, which the sign-in
