@@ -9,7 +9,7 @@
 <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
 <!-- ?v=: bump when talk/talk.css, talk/talk.js or talk-sw.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page. -->
 <link rel="stylesheet" href="talk/talk.css?v=538">
-<script type="module" src="talk/talk.js?v=538"></script>
+<script type="module" src="talk/talk.js?v=559"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -79,7 +79,7 @@
       <button id="private" class="chip" type="button" data-icon="open" title="Private is off: tap for Private" disabled>
         <svg class="open" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10z"/></svg>
         <svg class="locked" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
-        <span class="words"><span id="private-text">Private: off</span><span class="sizer" aria-hidden="true" style="visibility: hidden">Private: off</span></span>
+        <span class="words"><span id="private-text">Private: off</span><span class="sizer" aria-hidden="true">Private: off</span></span>
       </button>
       <p id="mode" hidden><span id="flip" role="status"></span></p>
       <!-- Notifications (#482, RFC 0009): a paired Radio's one setting. Choosing "each Turn" or

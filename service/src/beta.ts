@@ -258,8 +258,8 @@ export function answers(b: Record<string, unknown> | null): Answers | Bad {
   };
 }
 
-function cors(request: Request): Record<string, string> {
-  const origin = allowedOrigin(request.headers.get("Origin"));
+function cors(request: Request, env: Env): Record<string, string> {
+  const origin = allowedOrigin(request.headers.get("Origin"), env);
   return origin
     ? {
         "Access-Control-Allow-Origin": origin,
@@ -299,7 +299,7 @@ const tooBig = (h: Record<string, string>) => json({ error: `The form is over ${
 
 /** /beta/…: the public side, which the site's beta page calls. */
 export async function betaPublic(request: Request, env: Env, url: URL): Promise<Response> {
-  const h = cors(request);
+  const h = cors(request, env);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
   switch (url.pathname) {
     case "/beta/turnstile":

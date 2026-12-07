@@ -8,6 +8,8 @@
 // The fake API copies the service's answers' shapes by hand (service/README.md): enough
 // to draw the page, not a check of the API.
 // PORTAL_SHOTS=<folder> also saves full-page screenshots at 375 px there.
+// It also checks names are drawn in a <bdi> (#559): a Radio named with U+202E, the
+// right-to-left override, doesn't reorder the words around it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -32,9 +34,13 @@ const CHANNELS = [
   { ref: ref("d"), name: "the-old-shed-down-by-the-orchard", position: 3, archived: true },
 ];
 const live = CHANNELS.filter((c) => !c.archived).map(({ ref, name }) => ({ ref, name }));
+// A Radio named with U+202E, the right-to-left override (#559): drawn in a <bdi>, it can't
+// reorder the words around it.
+const RLO_NAME = "\u202Edehs";
 const RADIOS = [
   { ref: ref("1"), name: "Nana's kitchen by the back door", model: "R1", channels: live, addedBy: ME, addedAt: new Date().toISOString(), person: LONG_EMAIL },
   { ref: ref("2"), name: "Workshop", model: "R1", channels: live.slice(0, 1), addedBy: "service:popsradio-portal-cli", addedAt: "2026-11-30T21:00:00Z" },
+  { ref: ref("3"), name: RLO_NAME, model: "R1", channels: live.slice(2, 3), addedBy: ME, addedAt: "2026-12-01T21:00:00Z" },
 ];
 const PEOPLE = [
   { who: ME, role: "owner", channels: [] },
@@ -298,4 +304,60 @@ test("the Portal fits a phone's screen: nothing scrolls sideways", { skip: !chro
     await browser.eval(until(`document.querySelector("#my-radios li")`));
     await fits("my channels");
   }
+});
+
+// Where each character of a text node is drawn, so a test can tell the order a reader sees.
+// In the page: xOf(node, i) is the left edge of node's character i.
+const xOf = `const xOf = (node, i) => { const r = document.createRange(); r.setStart(node, i); r.setEnd(node, i + 1); return r.getClientRects()[0].left; };`;
+
+test("names are drawn in a <bdi>: a U+202E Radio name doesn't reorder the words around it (#559)", { skip: !chrome && "no Chrome or Chromium on this machine", timeout: 60000 }, async (t) => {
+  const server = await serve();
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const browser = await launch(chrome);
+  t.after(() => browser.close());
+  await browser.page("Emulation.setDeviceMetricsOverride", { width: 800, height: 800, deviceScaleFactor: 1, mobile: false });
+  await browser.open(`http://127.0.0.1:${server.address().port}/portal/`);
+  await browser.eval(until(`document.querySelector("#radios li")`));
+  await browser.eval(`document.getElementById("tab-radios").click()`);
+
+  // The Radios list draws each Radio's name in a <bdi>, and its Channels too.
+  const listed = await browser.eval(`[...document.querySelectorAll("#radios bdi.radio-name")].map((b) => b.textContent)`);
+  assert.ok(listed.includes(RLO_NAME), `the U+202E name is in a <bdi>: ${JSON.stringify(listed)}`);
+  assert.ok(await browser.eval(`[...document.querySelectorAll("#radios p.on bdi")].some((b) => b.textContent === "kitchen")`), "a Radio's Channels are each in a <bdi>");
+
+  // Its Remove confirm: "Remove <bdi>name</bdi>? It comes off…", with "Remove " left of the
+  // name and "? It" right of it, in that order. The same words with no <bdi> are reordered.
+  await browser.eval(`[...document.querySelectorAll("#radios button")].find((b) => b.getAttribute("aria-label") === ${JSON.stringify(`Remove ${RLO_NAME}`)}).click()`);
+  await browser.eval(until(`document.getElementById("confirm").open`));
+  const drawn = await browser.eval(`(() => { ${xOf}
+    const p = document.getElementById("confirm-text");
+    const b = p.querySelector("bdi");
+    const box = b.getBoundingClientRect();
+    const before = b.previousSibling, after = b.nextSibling;
+    return { name: b.textContent, before: before.textContent, after: after.textContent.slice(0, 4),
+      beforeEnd: xOf(before, before.length - 1), nameLeft: box.left, nameRight: box.right,
+      question: xOf(after, 0), it: xOf(after, 2) };
+  })()`);
+  assert.equal(drawn.name, RLO_NAME);
+  assert.equal(drawn.before, "Remove ");
+  assert.equal(drawn.after, "? It");
+  assert.ok(drawn.beforeEnd < drawn.nameLeft, `"Remove " is left of the name: ${JSON.stringify(drawn)}`);
+  assert.ok(drawn.question >= drawn.nameRight - 0.5, `"?" is right of the name: ${JSON.stringify(drawn)}`);
+  assert.ok(drawn.question < drawn.it, `"? It" reads left to right: ${JSON.stringify(drawn)}`);
+
+  // The control: the same words as one text node, no <bdi>. U+202E turns the rest of the line
+  // around, so "?" lands right of "It". This is what the <bdi> stops.
+  const bare = await browser.eval(`(() => { ${xOf}
+    const p = document.createElement("p");
+    p.textContent = document.getElementById("confirm-text").textContent;
+    document.getElementById("confirm").append(p);
+    const t = p.firstChild, q = t.textContent.indexOf("? It");
+    const out = { question: xOf(t, q), it: xOf(t, q + 2) };
+    p.remove();
+    return out;
+  })()`);
+  assert.ok(bare.question > bare.it, `with no <bdi>, U+202E reorders the words: ${JSON.stringify(bare)}`);
 });

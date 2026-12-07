@@ -17,8 +17,8 @@ import { allowedOrigin } from "./transcribe.ts";
 import type { PairedRadio } from "./radios.ts";
 import { JSON_BODY_MOST, NOT_PAIRED_MOST, NOT_PAIRED_MS, readCapped } from "./limits.ts";
 
-export function cors(request: Request): Record<string, string> {
-  const origin = allowedOrigin(request.headers.get("Origin"));
+export function cors(request: Request, env: Env): Record<string, string> {
+  const origin = allowedOrigin(request.headers.get("Origin"), env);
   return origin
     ? {
         "Access-Control-Allow-Origin": origin,
@@ -30,10 +30,10 @@ export function cors(request: Request): Record<string, string> {
     : { Vary: "Origin" };
 }
 
-const json = (request: Request, body: object, status = 200, more: Record<string, string> = {}) =>
+const json = (request: Request, env: Env, body: object, status = 200, more: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json", Date: new Date().toUTCString(), ...cors(request), ...more },
+    headers: { "Content-Type": "application/json", Date: new Date().toUTCString(), ...cors(request, env), ...more },
   });
 
 /**
@@ -97,14 +97,14 @@ const registering: RadioCheck = {
 
 /** POST /radio/pair: a Radio registers its key and gets a Pairing code, or hears it has been added. */
 export async function radioPair(request: Request, env: Env): Promise<Response> {
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
-  if (request.method !== "POST") return json(request, { error: "Only POST" }, 405, { Allow: "POST, OPTIONS" });
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request, env) });
+  if (request.method !== "POST") return json(request, env, { error: "Only POST" }, 405, { Allow: "POST, OPTIONS" });
   const body = await readCapped(request, JSON_BODY_MOST);
-  if (body === null) return json(request, { error: `Bad body: over ${JSON_BODY_MOST} bytes` }, 400);
+  if (body === null) return json(request, env, { error: `Bad body: over ${JSON_BODY_MOST} bytes` }, 400);
   const who = await identify(request, env, { body, pairing: registering });
   if (who.kind !== "radio" || who.key === null) {
-    if (who.kind === "nobody" && who.refused) return json(request, { error: who.refused.error }, who.refused.status);
-    return json(request, { error: "Sign the request with the Radio's key: key, ts, nonce and sig" }, 400);
+    if (who.kind === "nobody" && who.refused) return json(request, env, { error: who.refused.error }, who.refused.status);
+    return json(request, env, { error: "Sign the request with the Radio's key: key, ts, nonce and sig" }, 400);
   }
   const { nonce } = who.radio as { key: string; nonce: string };
 
@@ -112,12 +112,12 @@ export async function radioPair(request: Request, env: Env): Promise<Response> {
   try {
     parsed = JSON.parse(new TextDecoder().decode(body));
   } catch {
-    return json(request, { error: "The body is JSON" }, 400);
+    return json(request, env, { error: "The body is JSON" }, 400);
   }
   const b = parsed as { alg?: unknown; model?: unknown } | null;
-  if (!b || typeof b !== "object" || b.alg !== "Ed25519") return json(request, { error: "alg is Ed25519" }, 400);
+  if (!b || typeof b !== "object" || b.alg !== "Ed25519") return json(request, env, { error: "alg is Ed25519" }, 400);
   const model = modelOf(b.model);
-  if (model === undefined) return json(request, { error: "model is 1 to 32 characters" }, 400);
+  if (model === undefined) return json(request, env, { error: "model is 1 to 32 characters" }, 400);
 
   // A key in an Account is that Account's to answer; any other waits in the directory.
   const ip = await ipHash(request, env);
@@ -125,7 +125,7 @@ export async function radioPair(request: Request, env: Env): Promise<Response> {
   const answer = "account" in here ? await registerOf(env, here.account).pair(who.key, nonce, model, ip) : here;
   if ("state" in answer.body && answer.body.state === "paired") paired(who.key);
   const retry: Record<string, string> = "retryAfter" in answer && answer.retryAfter ? { "Retry-After": String(Math.max(1, answer.retryAfter)) } : {};
-  return json(request, answer.body, answer.status, retry);
+  return json(request, env, answer.body, answer.status, retry);
 }
 
 /** A request's `model` (RFC 0003): null for none, undefined if it isn't 1 to 32 characters with no control characters. */

@@ -5,7 +5,9 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=491-sign-in";
+import { regionText } from "./region.js?v=559-names";
+// Radio and Channel names go in the words as {name}, for the page to draw in a <bdi> (#559).
+import { named, nameList } from "../talk/talk-names.js?v=559-names";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -372,7 +374,7 @@ export function myRadiosNote(radios) {
 
 /** The words of the sign-out confirm. */
 export function signOutWarning(name) {
-  return `Sign out ${name}? It comes off every Channel and goes back to its pairing screen. To use it again, pair it again with a new code.`;
+  return named`Sign out ${name}? It comes off every Channel and goes back to its pairing screen. To use it again, pair it again with a new code.`;
 }
 
 /** What the Admin typed, as a Channel name: names are lower case, so a capital never fails one. */
@@ -418,7 +420,7 @@ export function moved(list, ref, step) {
 
 /** The words of the delete confirm: what goes, for good. */
 export function deleteWarning(name) {
-  return `Delete ${name}? The Channel and all its Transcripts go for good. This can't be undone.`;
+  return named`Delete ${name}? The Channel and all its Transcripts go for good. This can't be undone.`;
 }
 
 // The recent changes (#253): GET /portal/api/changes gives entries newest first, each
@@ -437,7 +439,6 @@ export function moreLimit(limit, got) {
 const ROLE_GIVEN = { owner: " an Owner", admin: " an Admin" };
 
 /** A list of Channel names, as parts: a, b, c. */
-const nameList = (names) => names.flatMap((n, i) => (i ? [", ", { name: n }] : [{ name: n }]));
 
 /**
  * What the Admin did, as words, Channel names ({name}), Persons ({person}) and Radio
@@ -614,7 +615,7 @@ export function agoText(iso, now = new Date()) {
 
 /** What a live code belongs to, in words: a new Radio, or a paired one left with no Channels. */
 export function foundText(found, now = new Date()) {
-  if (found.name) return `This is ${found.name}, which has no Channels now. Tick its Channels to put it back.`;
+  if (found.name) return named`This is ${found.name}, which has no Channels now. Tick its Channels to put it back.`;
   return `A new ${found.model ?? "Radio"}, registered ${agoText(found.registered, now)}.`;
 }
 
@@ -625,12 +626,12 @@ export function tickedInOrder(list, ticked) {
 
 /** A Radio's Channels, as words. */
 export function radioChannelsText(radio) {
-  return radio.channels.length ? radio.channels.map((c) => c.name).join(", ") : "No Channels. It shows its pairing screen.";
+  return radio.channels.length ? nameList(radio.channels.map((c) => c.name)) : "No Channels. It shows its pairing screen.";
 }
 
 /** The words of the remove confirm. */
 export function removeWarning(name) {
-  return `Remove ${name}? It comes off every Channel and goes back to its pairing screen. Its key is refused from now on, so it has to be paired again with a new code. This can't be undone.`;
+  return named`Remove ${name}? It comes off every Channel and goes back to its pairing screen. Its key is refused from now on, so it has to be paired again with a new code. This can't be undone.`;
 }
 
 // An Admin's changes to a paired Radio (#280): its Channels and its name, and a Channel's
@@ -675,8 +676,7 @@ export function linkChoices(people, radio) {
 /** The words of the link confirm. */
 export function linkConfirmText(radioName, who, extra) {
   const names = extra.map((c) => c.name);
-  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
-  return `Linking ${radioName} gives ${who} ${list} too, and every Radio linked to them follows. Give them ${names.length > 1 ? "these Channels" : "this Channel"}?`;
+  return [...named`Linking ${radioName} gives `, `${who} `, ...nameList(names, " and "), ` too, and every Radio linked to them follows. Give them ${names.length > 1 ? "these Channels" : "this Channel"}?`];
 }
 
 /** A Channel's Members in words: how many, and how many are on it now. */

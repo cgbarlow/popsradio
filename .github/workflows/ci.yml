@@ -98,6 +98,10 @@ jobs:
 
       - run: npm run typecheck
 
+      # wrangler.jsonc's vars never set ADMIN_PLACEHOLDER, ACCESS_CERTS_URL or FAKE_TRANSCRIPT (#572).
+      - name: No dev-only switches in wrangler.jsonc
+        run: node test/dev-only-vars.mjs
+
       - name: Start wrangler dev
         run: |
           # No Workers AI under --local: FAKE_TRANSCRIPT stands in for Whisper's words (#104).

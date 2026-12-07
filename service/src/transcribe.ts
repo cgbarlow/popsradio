@@ -69,22 +69,23 @@ import { now } from "./clock.ts";
 import { audioMs, tellPaused } from "./quota.ts";
 import { ACCOUNT_CLOSED, CLOSED_STATUS, RETRY_AFTER } from "./closed.ts";
 import { readCapped } from "./limits.ts";
+import { goodOrigin } from "./from-site.ts";
 
 // The longest Turn: 60 s from the grant (the service's limit), up to 1 s of Pre-roll
 // from before it, and a second spare, at 16 kHz mono 16-bit.
 const MAX_SECONDS = 62;
 const MAX_BYTES = 44 + MAX_SECONDS * 16000 * 2;
 
-/** The site, and a page served from this laptop for testing. */
-export function allowedOrigin(origin: string | null): string | null {
-  if (!origin) return null;
-  if (origin === "https://popsradio.chrisbarlow.nz") return origin;
-  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return origin;
-  return null;
+/**
+ * The Origin a browser's page is answered with CORS for: the site; and, local only
+ * (ADMIN_PLACEHOLDER on, never deployed), a page on this machine (src/from-site.ts, #571).
+ */
+export function allowedOrigin(origin: string | null, env: Env): string | null {
+  return origin !== null && goodOrigin(origin, env) ? origin : null;
 }
 
-function cors(request: Request): Record<string, string> {
-  const origin = allowedOrigin(request.headers.get("Origin"));
+function cors(request: Request, env: Env): Record<string, string> {
+  const origin = allowedOrigin(request.headers.get("Origin"), env);
   return origin
     ? {
         "Access-Control-Allow-Origin": origin,
@@ -96,12 +97,12 @@ function cors(request: Request): Record<string, string> {
     : { Vary: "Origin" };
 }
 
-function json(body: object, status: number, request: Request, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...cors(request), ...headers } });
+function json(body: object, status: number, request: Request, env: Env, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...cors(request, env), ...headers } });
 }
 
 /** 423 `Account closed` with Retry-After (#447, RFC 0008). */
-const closedAnswer = (request: Request) => json({ error: ACCOUNT_CLOSED }, CLOSED_STATUS, request, RETRY_AFTER);
+const closedAnswer = (request: Request, env: Env) => json({ error: ACCOUNT_CLOSED }, CLOSED_STATUS, request, env, RETRY_AFTER);
 
 /**
  * 423 if the Radio's Account is closed, else `bad`: for a request whose parameters break the
@@ -110,7 +111,7 @@ const closedAnswer = (request: Request) => json({ error: ACCOUNT_CLOSED }, CLOSE
  */
 async function closedOr(who: Identity, env: Env, request: Request, bad: Response): Promise<Response> {
   const account = await accountOf(who, env);
-  return account !== null && (await registerOf(env, account).closed()) ? closedAnswer(request) : bad;
+  return account !== null && (await registerOf(env, account).closed()) ? closedAnswer(request, env) : bad;
 }
 
 /**
@@ -125,27 +126,27 @@ async function channelOf(who: Identity, at: Where, env: Env, request: Request): 
   let mine: PairedRadio | null = null;
   if (at.ref !== undefined) {
     const signed = byKey(who);
-    if ("error" in signed) return json({ error: signed.error }, signed.status, request);
+    if ("error" in signed) return json({ error: signed.error }, signed.status, request, env);
     by = signed.who;
     mine = signed.radio;
   } else if (!hasTestToken(who)) {
-    return json({ error: "Unauthorised" }, 401, request);
+    return json({ error: "Unauthorised" }, 401, request, env);
   }
   const account = await accountOf(by, env);
-  if (account === null) return json({ error: "No such Account" }, 404, request);
+  if (account === null) return json({ error: "No such Account" }, 404, request, env);
   const reg = registerOf(env, account);
   const found = at.ref !== undefined ? await reg.resolveRef(at.ref) : await reg.resolve(at.channel);
-  if (found === "closed") return closedAnswer(request);
-  if (typeof found === "string") return json({ error: found === "archived" ? "The Channel is archived" : "No such Channel" }, at.ref !== undefined ? 404 : 400, request);
+  if (found === "closed") return closedAnswer(request, env);
+  if (typeof found === "string") return json({ error: found === "archived" ? "The Channel is archived" : "No such Channel" }, at.ref !== undefined ? 404 : 400, request, env);
   // A Radio reaches only the Channels on its own list: any other answers as an unknown one.
-  if (mine && !mine.channels.includes(found.ref)) return json({ error: "No such Channel" }, 404, request);
+  if (mine && !mine.channels.includes(found.ref)) return json({ error: "No such Channel" }, 404, request, env);
   return { object: found.object, account, radio: mine?.ref ?? null };
 }
 
 export async function transcribe(request: Request, env: Env, url: URL): Promise<Response> {
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
-  if (request.method !== "POST") return json({ error: "POST a WAV" }, 405, request);
-  const tooLong = () => json({ error: `Over ${MAX_SECONDS} s of audio` }, 413, request);
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request, env) });
+  if (request.method !== "POST") return json({ error: "POST a WAV" }, 405, request, env);
+  const tooLong = () => json({ error: `Over ${MAX_SECONDS} s of audio` }, 413, request, env);
   if (Number(request.headers.get("Content-Length") ?? 0) > MAX_BYTES) return tooLong();
   // A Radio's signature covers the WAV (RFC 0003), so the seam is handed it. Unsigned, the
   // audio is read only once the quota allows it (RFC 0007). Either way, no more than the
@@ -156,18 +157,18 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
 
   const target = transcriptTarget(url.searchParams);
   if (target === null || target === "bad") {
-    if (who.kind !== "radio") return json({ error: "Unauthorised" }, 401, request);
-    if (target === "bad") return closedOr(who, env, request, json({ error: "Bad channel, ref, who or spurt" }, 400, request));
+    if (who.kind !== "radio") return json({ error: "Unauthorised" }, 401, request, env);
+    if (target === "bad") return closedOr(who, env, request, json({ error: "Bad channel, ref, who or spurt" }, 400, request, env));
   }
   const object = target && (await channelOf(who, target, env, request));
   if (object instanceof Response) return object;
   const account = object ? object.account : await accountOf(who, env);
-  if (account === null) return json({ error: "No such Account" }, 404, request);
+  if (account === null) return json({ error: "No such Account" }, 404, request, env);
   const reg = registerOf(env, account);
   // With a Channel, resolving it said so already; with none, the Account is asked (#447).
-  if (!object && (await reg.closed())) return closedAnswer(request);
+  if (!object && (await reg.closed())) return closedAnswer(request, env);
   const channel = object && env.CHANNEL.get(env.CHANNEL.idFromName(object.object));
-  const isPrivate = () => json({ error: "The Channel is Private" }, 409, request);
+  const isPrivate = () => json({ error: "The Channel is Private" }, 409, request, env);
   if (await channel?.isPrivate()) return isPrivate();
 
   // The quota (#342, RFC 0007), decided by the Account's use as the POST arrives.
@@ -175,20 +176,20 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
   const resumes = await reg.pausedUntil(arrived);
   if (resumes !== null) {
     const wait = String(Math.max(0, Math.ceil((resumes - arrived) / 1000)));
-    return json({ error: "Transcripts paused", resumes }, 429, request, { "Retry-After": wait });
+    return json({ error: "Transcripts paused", resumes }, 429, request, env, { "Retry-After": wait });
   }
 
   const wav = body ?? (await readCapped(request, MAX_BYTES));
   if (wav === null) return tooLong();
   const tag = (at: number) => String.fromCharCode(...wav.subarray(at, at + 4));
-  if (wav.byteLength < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return json({ error: "Not a WAV" }, 400, request);
+  if (wav.byteLength < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return json({ error: "Not a WAV" }, 400, request, env);
 
   let text: string;
   try {
     text = await words(wav, env);
   } catch (e) {
     console.error("transcribe failed", e);
-    return json({ error: "Transcription failed" }, 502, request);
+    return json({ error: "Transcription failed" }, 502, request, env);
   }
   if (channel && object && target && text) {
     try {
@@ -201,20 +202,20 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
   // Counted once transcribed and sent, so the Turn that crosses the line comes before `paused`.
   const crossed = await reg.useTranscribed(audioMs(wav), arrived);
   if (crossed !== null) await tellPaused(env, reg, crossed);
-  return json({ text }, 200, request);
+  return json({ text }, 200, request, env);
 }
 
 export async function transcripts(request: Request, env: Env, url: URL): Promise<Response> {
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
-  if (request.method !== "GET") return json({ error: "GET only" }, 405, request);
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request, env) });
+  if (request.method !== "GET") return json({ error: "GET only" }, 405, request, env);
   const who = await identify(request, env);
   const query = transcriptsQuery(url.searchParams);
-  if (query === "bad") return who.kind === "radio" ? closedOr(who, env, request, json({ error: BAD_TRANSCRIPTS_QUERY }, 400, request)) : json({ error: "Unauthorised" }, 401, request);
+  if (query === "bad") return who.kind === "radio" ? closedOr(who, env, request, json({ error: BAD_TRANSCRIPTS_QUERY }, 400, request, env)) : json({ error: "Unauthorised" }, 401, request, env);
   const found = await channelOf(who, query, env, request);
   if (found instanceof Response) return found;
   const channel = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));
-  if (query.turn !== undefined) return json({ turn: await channel.turn(query.turn) }, 200, request);
-  return json({ list: await channel.transcripts(query.before) }, 200, request);
+  if (query.turn !== undefined) return json({ turn: await channel.turn(query.turn) }, 200, request, env);
+  return json({ list: await channel.transcripts(query.before) }, 200, request, env);
 }
 
 /**

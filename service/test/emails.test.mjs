@@ -142,10 +142,10 @@ test("\"You've been added\": which Account and role, the Portal's address, and h
   const [email] = w.outbox.sent;
   wellMade(email, "nan@example.com");
   assert.equal(email.subject, "You've been added to Pop's Radio");
-  for (const part of [OWNER, "The Barlows", "a Person with their Channels", "https://pops-api.chrisbarlow.nz/portal/", "one-time PIN", "nan@example.com"]) {
+  for (const part of [OWNER, "The Barlows", "a Person with their Channels", "https://localhost/portal/", "one-time PIN", "nan@example.com"]) {
     assert.ok(email.text.includes(part), part);
   }
-  assert.ok(email.html.includes('href="https://pops-api.chrisbarlow.nz/portal/"'));
+  assert.ok(email.html.includes('href="https://localhost/portal/"'));
 });
 
 test("\"You've been added\" to the first Account, which has no name, says \"their Account\"", async () => {

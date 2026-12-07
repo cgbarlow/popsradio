@@ -47,6 +47,7 @@ import { qrSvg } from "./talk-qr.js";
 import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js";
 import { Microphone, TalkButton, joinGoes, withoutPortalMark } from "./talk-press.js";
 import { Notifier } from "./talk-notify.js";
+import { named, fill } from "./talk-names.js";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -191,7 +192,7 @@ function drawLog() {
     head.className = "head";
     const name = document.createElement("span");
     name.className = "who";
-    name.textContent = who(l);
+    fill(name, who(l));
     const at = document.createElement("span");
     at.className = "at";
     at.textContent = timeOf(l.at, now);
@@ -218,7 +219,7 @@ function showMode() {
 }
 
 function flipped({ on, name }) {
-  $("flip").textContent = on ? `${name} turned Private on` : `${name} turned transcripts back on`;
+  fill($("flip"), on ? named`${name} turned Private on` : named`${name} turned transcripts back on`);
   showMode();
   clearTimeout(flipTimer);
   flipTimer = setTimeout(() => { $("flip").textContent = ""; showMode(); }, 5000);
@@ -389,7 +390,7 @@ function showPairing() {
   const fromLink = !!params.get("channel");
   $("pairing").classList.toggle("from-link", fromLink);
   $("for-channel").hidden = !fromLink;
-  $("for-channel").textContent = `To talk on #${params.get("channel")}`;
+  fill($("for-channel"), named`To talk on #${params.get("channel")}`);
   $("sign-in-or").textContent = fromLink ? "Sign in, if an Admin has added you" : "Or sign in, if an Admin has added you";
   $("code").textContent = "…";
   $("qr").replaceChildren();
@@ -573,7 +574,7 @@ function showPairedSetup({ radio: name, list }, { join = false } = {}) {
   showNotify();
   syncNotify();
   showOnly("setup");
-  $("intro").textContent = `This browser is the Radio ${name}. Choose a Channel, then hold the button (or the space bar) to talk.`;
+  fill($("intro"), named`This browser is the Radio ${name}. Choose a Channel, then hold the button (or the space bar) to talk.`);
   $("pair-instead").hidden = true;
   $("name-label").hidden = true;
   $("name").required = false;
@@ -842,7 +843,7 @@ function showPortalSetup() {
   paired = null;
   store.set("ref", "");
   showOnly("setup");
-  $("intro").textContent = `This browser will be your Radio, for #${params.get("channel")}.`;
+  fill($("intro"), named`This browser will be your Radio, for #${params.get("channel")}.`);
   $("pair-instead").hidden = true;
   $("name-label").hidden = false;
   $("name").required = true;
@@ -866,11 +867,12 @@ function render(v) {
   }
   $("face").dataset.state = v.state;
   $("word").textContent = v.state;
-  $("who").textContent = v.state === "LISTENING" ? v.talkerName : "";
+  fill($("who"), v.state === "LISTENING" && v.talkerName ? named`${v.talkerName}` : "");
   let detail = v.closed ? "" : v.note || microphone.problem; // closed: never a reason
   if (debug && v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
-  $("detail").textContent = detail;
-  $("where").textContent = (v.channel ? `#${v.channel}` : "") + (v.name ? ` as ${v.name}` : "") + (v.members.length ? ` · ${v.members.length} on` : "") + (sending() === CODEC_OPUS ? " · Opus" : "");
+  fill($("detail"), detail);
+  // Each name in a <bdi> (#559), so a right-to-left name can't reorder the line.
+  fill($("where"), [...(v.channel ? named`#${v.channel}` : []), ...(v.name ? named` as ${v.name}` : []), (v.members.length ? ` · ${v.members.length} on` : "") + (sending() === CODEC_OPUS ? " · Opus" : "")]);
   const chip = privateChip(v.private);
   $("private").dataset.icon = chip.icon;
   $("private").title = chip.label; // a hint; the name is the words shown, as the R1 reads them
@@ -885,7 +887,7 @@ function render(v) {
   const ul = $("members");
   ul.replaceChildren(...v.members.map((m) => {
     const li = document.createElement("li");
-    li.textContent = m.you ? `${m.name} (you)` : m.name;
+    fill(li, who(m));
     if (m.you) li.classList.add("you");
     if (m.id === v.talker && !m.you) li.classList.add("talking");
     return li;

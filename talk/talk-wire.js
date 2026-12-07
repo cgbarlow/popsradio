@@ -72,7 +72,7 @@ export function safeBase(raw) {
 export function channelUrl(base, channel, token, name) {
   const ws = base.replace(/\/+$/, "").replace(/^http/, "ws");
   // TEMPORARY(hack day): the shared test token goes in the query, as protocol v0.1 says.
-  return `${ws}/channel/${channel}/ws?token=${encodeURIComponent(token)}&name=${encodeURIComponent(name)}`;
+  return `${ws}/channel/${encodeURIComponent(channel)}/ws?token=${encodeURIComponent(token)}&name=${encodeURIComponent(name)}`;
 }
 
 /** Delay before reconnect attempt n (from 0): 1 s doubling to 30 s, plus up to 1 s of jitter. */

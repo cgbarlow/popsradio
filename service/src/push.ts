@@ -57,8 +57,8 @@ const FIELDS: Record<string, PushKind[]> = {
 export const WEBPUSH_HOSTS = ["fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com"];
 const WEBPUSH_SUFFIX = ".notify.windows.com";
 
-function cors(request: Request): Record<string, string> {
-  const origin = allowedOrigin(request.headers.get("Origin"));
+function cors(request: Request, env: Env): Record<string, string> {
+  const origin = allowedOrigin(request.headers.get("Origin"), env);
   return origin
     ? {
         "Access-Control-Allow-Origin": origin,
@@ -70,8 +70,8 @@ function cors(request: Request): Record<string, string> {
     : { Vary: "Origin" };
 }
 
-const json = (request: Request, body: object, status = 200, more: Record<string, string> = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", Date: new Date().toUTCString(), ...cors(request), ...more } });
+const json = (request: Request, env: Env, body: object, status = 200, more: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", Date: new Date().toUTCString(), ...cors(request, env), ...more } });
 
 /** Base64url's bytes, or null if `text` isn't base64url. */
 function b64urlBytes(text: string): Uint8Array | null {
@@ -98,6 +98,7 @@ function webPushToken(token: unknown): WebPushSubscription | undefined {
   const host = url.hostname;
   const allowed = WEBPUSH_HOSTS.includes(host) || host.endsWith(WEBPUSH_SUFFIX);
   if (url.protocol !== "https:" || url.port !== "" || !allowed) return undefined;
+  if (url.username !== "" || url.password !== "") return undefined; // no userinfo: a push service's own endpoint has none (#571)
   if (!keys || typeof keys !== "object") return undefined;
   const { p256dh, auth } = keys as { p256dh?: unknown; auth?: unknown };
   if (typeof p256dh !== "string" || typeof auth !== "string") return undefined;
@@ -156,34 +157,34 @@ export function parsePush(body: Uint8Array): PushToken | { kind: PushKind; token
 /** GET /radio/push: the kinds this service takes, and the VAPID key when it takes webpush. */
 async function ask(request: Request, env: Env): Promise<Response> {
   const signed = byKey(await identify(request, env));
-  if ("error" in signed) return json(request, { error: signed.error }, signed.status);
+  if ("error" in signed) return json(request, env, { error: signed.error }, signed.status);
   const account = await accountOf(signed.who, env);
-  if (account === null) return json(request, { error: "Not paired" }, 403);
+  if (account === null) return json(request, env, { error: "Not paired" }, 403);
   const reg = registerOf(env, account);
-  if (await reg.closed()) return json(request, { error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
+  if (await reg.closed()) return json(request, env, { error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
   const kinds = pushKinds(env);
   const vapid = kinds.includes("webpush") ? vapidPublicKey(env) : null;
-  return json(request, { kinds, ...(vapid !== null && { vapid }) });
+  return json(request, env, { kinds, ...(vapid !== null && { vapid }) });
 }
 
 /** POST /radio/push: the signed Radio registers or clears one of its tokens. */
 export async function radioPush(request: Request, env: Env): Promise<Response> {
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request, env) });
   if (request.method === "GET") return ask(request, env);
-  if (request.method !== "POST") return json(request, { error: "Only GET or POST" }, 405, { Allow: "GET, POST, OPTIONS" });
+  if (request.method !== "POST") return json(request, env, { error: "Only GET or POST" }, 405, { Allow: "GET, POST, OPTIONS" });
   const body = await readCapped(request, PUSH_BODY_MOST);
-  if (body === null) return json(request, { error: `Bad body: over ${PUSH_BODY_MOST} bytes` }, 400);
+  if (body === null) return json(request, env, { error: `Bad body: over ${PUSH_BODY_MOST} bytes` }, 400);
   const signed = byKey(await identify(request, env, { body }));
-  if ("error" in signed) return json(request, { error: signed.error }, signed.status);
+  if ("error" in signed) return json(request, env, { error: signed.error }, signed.status);
   const account = await accountOf(signed.who, env);
-  if (account === null) return json(request, { error: "Not paired" }, 403); // the key left its Account since the check
+  if (account === null) return json(request, env, { error: "Not paired" }, 403); // the key left its Account since the check
   const reg = registerOf(env, account);
-  if (await reg.closed()) return json(request, { error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
+  if (await reg.closed()) return json(request, env, { error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
   const push = parsePush(body);
-  if (push === undefined) return json(request, { error: "Bad push" }, 400);
+  if (push === undefined) return json(request, env, { error: "Bad push" }, 400);
   const done = await reg.registerPush(signed.radio.ref, signed.who.key, push);
-  if (typeof done === "object") return json(request, { error: "Too many" }, 429, { "Retry-After": String(done.retryAfter) });
-  if (done === "no channel") return json(request, { error: "No such Channel" }, 404);
-  if (done === "unknown") return json(request, { error: "Not paired" }, 403); // removed since the check
-  return json(request, { state: done });
+  if (typeof done === "object") return json(request, env, { error: "Too many" }, 429, { "Retry-After": String(done.retryAfter) });
+  if (done === "no channel") return json(request, env, { error: "No such Channel" }, 404);
+  if (done === "unknown") return json(request, env, { error: "Not paired" }, 403); // removed since the check
+  return json(request, env, { state: done });
 }
