@@ -56,7 +56,7 @@ const endOf = (pop) => pop.sent.filter((m) => m.t === "end").length;
 test("an ended Turn with a Transcript: its name, ended, the Transcript's at and its words", async () => {
   const world = await kitchen();
   const { id, spurt } = await turn(world);
-  assert.equal(await world.ch.ch.transcript(1, spurt, WORDS), "sent");
+  assert.equal(await world.ch.ch.transcript(1, spurt, WORDS, null), "sent");
   const at = world.pop.sent.find((m) => m.t === "transcript").at;
   assert.deepEqual(await world.lookup(id), { status: 200, body: { turn: { name: "Pop", state: "ended", at, text: WORDS } } });
 });
@@ -92,7 +92,7 @@ test("a Private Turn: a name and a time, never words, even when /transcribe is t
   const world = await kitchen();
   await world.ch.ch.webSocketMessage(world.pop, JSON.stringify({ t: "private", on: true }));
   const { id, spurt } = await turn(world);
-  assert.equal(await world.ch.ch.transcript(1, spurt, WORDS), "private");
+  assert.equal(await world.ch.ch.transcript(1, spurt, WORDS, null), "private");
   const { status, body } = await world.lookup(id);
   assert.equal(status, 200);
   assert.deepEqual(Object.keys(body.turn).sort(), ["at", "name", "state"]);
@@ -105,7 +105,7 @@ test("a Turn with no Transcript is forgotten 10 minutes after its end; one with 
   t.mock.method(Date, "now", () => now);
   const plain = await turn(world);
   const said = await turn(world);
-  assert.equal(await world.ch.ch.transcript(1, said.spurt, WORDS), "sent");
+  assert.equal(await world.ch.ch.transcript(1, said.spurt, WORDS, null), "sent");
   now += TURN_REMEMBERED_MS - 1;
   assert.equal((await world.ch.ch.turn(plain.id))?.state, "ended", "kept just under 10 minutes");
   now += 1;
@@ -145,7 +145,7 @@ test("an unknown id is {turn: null}, and so is every Turn after a restart, unles
   await first.ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
   const second = stored.get("floor").turn;
   await first.ch.webSocketMessage(pop, JSON.stringify({ t: "end" }));
-  await first.ch.transcript(1, 4, WORDS);
+  await first.ch.transcript(1, 4, WORDS, null);
   const restarted = await channel(stored);
   assert.equal(await restarted.ch.turn(second), null, "the memory is gone");
   assert.equal((await restarted.ch.turn(id))?.text, WORDS, "the stored Transcript kept its Turn's id");
@@ -154,7 +154,7 @@ test("an unknown id is {turn: null}, and so is every Turn after a restart, unles
 test("the Turn's id is never on the wire: transcript and transcripts are as before", async () => {
   const world = await kitchen();
   const { spurt } = await turn(world);
-  await world.ch.ch.transcript(1, spurt, WORDS);
+  await world.ch.ch.transcript(1, spurt, WORDS, null);
   const live = world.pop.sent.find((m) => m.t === "transcript");
   assert.deepEqual(Object.keys(live).sort(), ["at", "name", "spurt", "t", "text", "who"]);
   const list = await world.radio.call(`/transcripts?ref=${world.k.ref}&before=${MAX}`);
@@ -164,7 +164,7 @@ test("the Turn's id is never on the wire: transcript and transcripts are as befo
 test("a move to another region carries each Transcript's Turn id", async () => {
   const world = await kitchen();
   const { id, spurt } = await turn(world);
-  await world.ch.ch.transcript(1, spurt, WORDS);
+  await world.ch.ch.transcript(1, spurt, WORDS, null);
   const there = await channel(new Map());
   await there.ch.takeOver(await world.ch.ch.keptForMove(), "weur");
   assert.equal((await there.ch.turn(id))?.text, WORDS);

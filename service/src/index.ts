@@ -8,7 +8,7 @@ import { radioChannels } from "./channel-list";
 import { radioPush } from "./push";
 import { CHANNEL_RE, validName } from "./params";
 import { agree, NO_VERSION } from "./subprotocol";
-import { identify } from "./identity";
+import { hasTestToken, identify } from "./identity";
 import { accountOf, registerOf } from "./which-account";
 import { transcribe, transcripts } from "./transcribe";
 import { radioPair } from "./radio";
@@ -145,11 +145,13 @@ function home(request: Request): Response {
 /**
  * GET /channel/<channel>/ws: a Radio joins the Channel by name, and its socket goes to the
  * Channel's object. For unpaired Radios and talk.html during the move to references (RFC 0004).
+ * By name the token is the gate: a paired Radio joins by reference, where its own Channel list
+ * decides, so a request signed with its key is 401 here, as a wrong token is.
  */
 async function join(request: Request, env: Env, url: URL): Promise<Response> {
   if (request.method !== "GET") return new Response("Only GET\n", { status: 405 });
   const who = await identify(request, env);
-  if (who.kind !== "radio") return new Response("Unauthorised\n", { status: 401 });
+  if (!hasTestToken(who)) return new Response("Unauthorised\n", { status: 401 });
   const channel = url.pathname.split("/")[2]; // the route is /channel/:channel/ws
   const name = url.searchParams.get("name") ?? "";
   if (!CHANNEL_RE.test(channel) || !validName(name)) return new Response("Bad channel or name\n", { status: 400 });

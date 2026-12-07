@@ -80,5 +80,16 @@ export async function channel(stored, env = {}, sockets = []) {
   const settle = async () => {
     while (pending.length) await Promise.allSettled(pending.splice(0));
   };
-  return { ch, connect, sockets, settle, join: async (name, more) => (await connect(name, {}, more), sockets.at(-1)) };
+  /** `ws`'s Member takes a Turn of `spurt`: the Floor, one Frame and `end`, so /transcribe can then give its words. */
+  const talk = async (ws, spurt) => {
+    const f = new Uint8Array(8 + 40);
+    const v = new DataView(f.buffer);
+    v.setUint8(0, 1);
+    v.setUint16(2, ws.attachment.id);
+    v.setUint16(4, spurt);
+    await ch.webSocketMessage(ws, '{"t":"floor"}');
+    await ch.webSocketMessage(ws, f.buffer);
+    await ch.webSocketMessage(ws, '{"t":"end"}');
+  };
+  return { ch, connect, sockets, settle, talk, join: async (name, more) => (await connect(name, {}, more), sockets.at(-1)) };
 }

@@ -6,6 +6,12 @@
 //
 //   BASE=http://127.0.0.1:8787 TOKEN=... node ios/ci/second-member.mjs <channel> <name>
 //
+// On SIGUSR2 it takes a Turn of its own, spurt 0, then 1, and so on: the Floor, one silent
+// Frame and `end`. /transcribe gives words only to a Turn that ended, so a check that sends
+// this Member's words takes its Turn first. It logs, once the Turn has ended:
+//
+//   Nana took a Turn, spurt 0
+//
 // TEMPORARY(hack day): the shared test token, sent in the URL. Needs Node 22's WebSocket.
 const [channel, name] = process.argv.slice(2);
 const base = (process.env.BASE ?? "http://127.0.0.1:8787").replace(/\/$/, "").replace(/^http/, "ws");
@@ -17,6 +23,10 @@ if (!channel || !name) {
 
 /** Turns being heard, by sender id: { spurt, frames, first, last, codecs }. */
 const turns = new Map();
+/** Our own sender id, the next spurt we take, and the one we're taking now. */
+let you = null;
+let spurts = 0;
+let taking = null;
 
 const ws = new WebSocket(`${base}/channel/${channel}/ws?token=${encodeURIComponent(token)}&name=${encodeURIComponent(name)}`, ["overline.v1"]);
 ws.binaryType = "arraybuffer";
@@ -29,7 +39,25 @@ ws.addEventListener("message", (e) => {
   if (e.data.includes('"pong"')) return;
   console.log(`${name} heard ${e.data}`);
   const m = JSON.parse(e.data);
+  if (m.t === "joined") you = m.you;
+  if (m.t === "granted" && taking !== null) {
+    const f = new DataView(new ArrayBuffer(8 + 640));
+    f.setUint8(0, 1);
+    f.setUint16(2, you);
+    f.setUint16(4, taking);
+    ws.send(f.buffer);
+    ws.send('{"t":"end"}');
+  }
+  if (m.t === "end" && m.who === you && taking !== null) {
+    console.log(`${name} took a Turn, spurt ${taking}`);
+    taking = null;
+  }
   if (m.t === "end") report(m.who);
+});
+process.on("SIGUSR2", () => {
+  if (you === null || taking !== null) return;
+  taking = spurts++;
+  ws.send('{"t":"floor"}');
 });
 ws.addEventListener("close", (e) => {
   console.log(`${name} closed: ${e.code} ${e.reason}`);

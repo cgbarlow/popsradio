@@ -71,14 +71,24 @@ interface Member {
 
 // A socket's attachment: the Member, and when we last heard from it other than
 // by an automatic ping (it starts as the time it joined).
-// `ended` is the Member's last Turn, until its words arrive from /transcribe.
+// `unsaid` is the Member's last Turns that ended with no words yet, oldest first, at most
+// UNSAID_KEPT: the only Turns /transcribe can give words to.
 // `radio` is the paired Radio's reference, for a join by reference (#207, RFC 0004):
-// what channels(), radiosOn() and closeRadio() look for.
+// what channels(), radiosOn(), closeRadio() and transcript() look for.
 interface Attachment extends Member {
   radio?: string;
   seen?: number;
-  ended?: { spurt: number; at: number; turn?: string };
+  unsaid?: EndedTurn[];
 }
+
+interface EndedTurn {
+  spurt: number;
+  at: number;
+  turn?: string;
+}
+
+/** How many of a Member's ended Turns wait for their words, for a Talker quicker than Whisper. */
+const UNSAID_KEPT = 4;
 
 interface Floor {
   who: number;
@@ -318,25 +328,30 @@ export class Channel extends DurableObject<Env> {
 
   /**
    * A Turn's words, from /transcribe (#104): kept, and sent to every Member, the
-   * Talker included, if `who` is here and the Channel isn't Private.
+   * Talker included, if the Channel isn't Private, `who` is the caller's own connection
+   * here, and `spurt` one of its Turns that ended with no words yet. `radio` is the caller's:
+   * a paired Radio's reference, which must be the connection's, or null for a request by
+   * name, whose connection must be one joined by name. Anything else is "absent".
    */
-  async transcript(who: number, spurt: number, text: string): Promise<TranscriptOutcome> {
+  async transcript(who: number, spurt: number, text: string, radio: string | null): Promise<TranscriptOutcome> {
     if (await this.isPrivate()) return "private";
     if (await this.ctx.storage.get(CLOSED_KEY)) return "absent"; // archived or deleted: nothing kept
     const talker = this.socketOf(who);
     const a = talker && attachmentOf(talker);
-    if (!a) return "absent";
-    // Words for a Turn we didn't see end (or a second Turn that ended before the
-    // first one's words came) are timed as they arrive.
-    const seen = a.ended?.spurt === spurt ? a.ended : undefined;
-    let at = seen ? seen.at : Date.now();
+    if (!talker || !a || (a.radio ?? null) !== radio) return "absent";
+    const unsaid = a.unsaid ?? [];
+    const seen = unsaid.find((t) => t.spurt === spurt);
+    if (!seen) return "absent";
+    // Taken before anything else waits, so a Turn gets its words once.
+    talker.serializeAttachment({ ...a, unsaid: unsaid.filter((t) => t !== seen) } satisfies Attachment);
+    let at = seen.at;
     // `at` is the key, so it must be free: nothing kept is ever written over.
     while ((await this.ctx.storage.get(transcriptKey(at))) !== undefined) at++;
     const kept: Transcript = { who, name: a.name, spurt, text, at };
-    await this.keepTranscript({ ...kept, ...(seen?.turn && { turn: seen.turn }) });
+    await this.keepTranscript({ ...kept, ...(seen.turn && { turn: seen.turn }) });
     this.broadcast({ t: "transcript", ...kept });
     // Only now the `transcript` push (#479): it never holds up the message.
-    if (seen?.turn) this.ctx.waitUntil(this.wordsReady(seen.turn, { at, text }));
+    if (seen.turn) this.ctx.waitUntil(this.wordsReady(seen.turn, { at, text }));
     return "sent";
   }
 
@@ -553,15 +568,17 @@ export class Channel extends DurableObject<Env> {
   }
 
   /**
-   * Closes every connection of a Radio an Admin removed (#280, RFC 0003 "Removal"), with
-   * the reason `removed`. It reconnects, meets 410, and pairs again. Returns how many.
+   * Closes every connection of a Radio here. For one an Admin removed (#280, RFC 0003
+   * "Removal"), the reason `removed`: it reconnects, meets 410, and pairs again. For one taken
+   * off this Channel, `deleted`, as for a Channel deleted: to that Radio it is gone, and it
+   * fetches its list again. Returns how many.
    */
-  async closeRadio(radio: string): Promise<number> {
+  async closeRadio(radio: string, reason: "removed" | "deleted" = "removed"): Promise<number> {
     const gone = this.openSockets().filter((ws) => attachmentOf(ws)?.radio === radio);
     for (const ws of gone) {
       await this.onLeave(ws);
       try {
-        ws.close(1000, "removed");
+        ws.close(1000, reason);
       } catch {
         // already closed
       }
@@ -761,7 +778,10 @@ export class Channel extends DurableObject<Env> {
     const now = Date.now();
     const talker = this.socketOf(who);
     if (talker && spurt !== undefined) {
-      talker.serializeAttachment({ ...attachmentOf(talker)!, ended: { spurt, at: now, ...(turn && { turn }) } } satisfies Attachment);
+      const a = attachmentOf(talker)!;
+      // A spurt used again replaces its older Turn, which can no longer be told apart.
+      const unsaid = [...(a.unsaid ?? []).filter((t) => t.spurt !== spurt), { spurt, at: now, ...(turn && { turn }) }].slice(-UNSAID_KEPT);
+      talker.serializeAttachment({ ...a, unsaid } satisfies Attachment);
     }
     this.clearSilence();
     if (this.kept?.who === who && !this.kept.ended) this.kept.ended = { reason, at: now };

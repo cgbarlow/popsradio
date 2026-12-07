@@ -313,9 +313,9 @@ The service MUST answer before the upgrade with HTTP {{RFC9110}} status:
 | 400 | `Bad reference` | `ref` does not match the rule above |
 | 400 | `No supported Overline version` | No supported Overline version ({{subprotocol}}) |
 | 400 | | By reference, a signature parameter missing or malformed ({{signing-a-request}}), or `replay` with a value other than `1` |
-| 401 | | A wrong token; or, by reference, `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
+| 401 | | A wrong token, or by name a request signed with a Radio's key; or, by reference, `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
 | 403 | `Not paired` | By reference, the key is not paired ({{unknown-and-removed-keys}}) |
-| 404 | `No such Channel` | By reference, no Channel has this reference, or it was deleted |
+| 404 | `No such Channel` | By reference, no Channel has this reference, it was deleted, or it is not on the Radio's Channel list |
 | 404 | `The Channel is archived` | By reference, the Channel is archived |
 | 409 | `Channel full` | Ten Members are already on the Channel |
 | 410 | `Removed` | By reference, the key was removed ({{unknown-and-removed-keys}}) |
@@ -340,7 +340,10 @@ There is no client "join" message: the URL does that job, and `joined`
 **Archived and deleted Channels, and closed Accounts.** When an Admin archives or
 deletes a Channel, the service closes every connection to it with status code
 1000 and the reason `archived` or `deleted`. A paired Radio then fetches its
-Channel list again. When an Account is closed ({{closed-accounts}}), the service
+Channel list again. When an Admin takes a Radio off a Channel, the service sends
+it `channels` ({{channels}}) and then closes its connections to that Channel the
+same way, with the reason `deleted`: to that Radio the Channel is gone. When an
+Account is closed ({{closed-accounts}}), the service
 closes every connection on every one of its Channels with status code 1000 and
 the reason `closed`.
 
@@ -1593,9 +1596,9 @@ See {{private}}.
 Sent when anything in a paired Radio's Channel list changes, on every connection
 that Radio has open by reference with its key, the Channel it was just removed
 from included. It carries nothing more: the Radio fetches its list again
-({{the-channel-list}}). A connection joined by name never gets it. The service
-does not close the connection to a Channel the Radio was removed from: the Radio
-leaves by itself.
+({{the-channel-list}}). A connection joined by name never gets it. On a Channel
+the Radio was removed from, the service then closes the connection with status
+code 1000 and the reason `deleted` ({{connecting}}).
 
 ~~~ json
 {"t":"channels"}
@@ -1888,9 +1891,12 @@ The body is a WAV of the Turn's audio as captured, at 16 kHz: mono 16-bit, the
 Pre-roll included, at most 62 seconds. With codec 1 it is made from the audio the
 Talker fed its encoder.
 
-The service transcribes it once. If `who` is on the Channel, the service stores the
-Transcript and sends a `transcript` message ({{transcript}}) to every Member on
-the Channel, the Talker included. `name` is the Talker's name at the time; `at`
+The service transcribes it once. If `who` is the caller's own connection on the
+Channel (by reference, joined with the same key; by name, joined by name), and
+`spurt` is one of that Member's Turns that has ended and has no Transcript yet,
+the service stores the Transcript and sends a `transcript` message
+({{transcript}}) to every Member on the Channel, the Talker included. Otherwise
+it only answers with the words, and sends and keeps nothing. `name` is the Talker's name at the time; `at`
 is when the Turn ended. Only one Turn happens at a time, so `at` is unique within
 a Channel. The service answers the POST with `{"text":...}`, the words as a JSON
 string.
@@ -1901,10 +1907,10 @@ nothing.
 | Status | Meaning |
 |---|---|
 | 200 | Transcribed |
-| 401 | Wrong token; or `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
+| 401 | Wrong token, or with `channel` a request signed with a Radio's key; or `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
 | 400 | Not a WAV, or bad parameters, such as both `ref` and `channel` or a signature parameter missing or malformed. With `channel`: `No such Channel` if the Account has no Channel of that name, `The Channel is archived` if it is archived |
 | 403 | `Not paired` ({{unknown-and-removed-keys}}) |
-| 404 | `No such Channel`: no Channel has this `ref`, or it was deleted. `The Channel is archived`: it is archived. The Radio fetches its Channel list again ({{the-channel-list}}) |
+| 404 | `No such Channel`: no Channel has this `ref`, it was deleted, or it is not on the Radio's Channel list. `The Channel is archived`: it is archived. The Radio fetches its Channel list again ({{the-channel-list}}) |
 | 409 | The Channel is Private ({{private}}) |
 | 410 | `Removed` ({{unknown-and-removed-keys}}) |
 | 413 | Too long |
@@ -1959,7 +1965,7 @@ means there are no more.
 | Status | Meaning |
 |---|---|
 | 200 | The list |
-| 401 | Wrong token; or `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
+| 401 | Wrong token, or with `channel` a request signed with a Radio's key; or `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
 | 400 | Bad parameters, such as both `ref` and `channel` or a signature parameter missing or malformed. With `channel`: `No such Channel` or `The Channel is archived`, as for `/transcribe` |
 | 403 | `Not paired` ({{unknown-and-removed-keys}}) |
 | 404 | `No such Channel` or `The Channel is archived`, as for `/transcribe` |
@@ -2292,9 +2298,13 @@ Points already decided:
 - **A removed key is refused for good** ({{unknown-and-removed-keys}}), so a lost
   Radio, once removed, cannot come back with its old key. A Radio that has not
   been removed is still that Radio.
-- **A reference is not a secret.** It grants nothing: while the shared token
-  lasts the token is the gate. The `channels` message carries no data and goes
-  only to the Radio whose list changed.
+- **A reference is not a secret.** It grants nothing: a signed Radio reaches
+  only the Channels on its own list, and by name, while the shared token lasts,
+  the token is the gate. A Radio taken off a Channel is disconnected from it.
+  The `channels` message carries no data and goes only to the Radio whose list
+  changed.
+- **A Transcript is the Talker's own.** `/transcribe` gives words only to the
+  caller's own Turn, once ({{sending-a-turn-for-transcription}}).
 - **Signing in binds a key to a Person** ({{signing-in}}). The signature proves
   the Radio holds the key, and the provider's token proves the Person signed
   in. The token is not inside the signature, because a browser's script cannot

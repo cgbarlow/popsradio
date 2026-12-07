@@ -57,7 +57,7 @@ async function turn(w, talker, name) {
 
 /** The Turn's words, from /transcribe's side. */
 async function words(w, talker, spurt, name) {
-  assert.equal(await w.object(name).ch.transcript(talker.id, spurt, WORDS), "sent");
+  assert.equal(await w.object(name).ch.transcript(talker.id, spurt, WORDS, talker.ws.attachment.radio ?? null), "sent");
   await w.object(name).settle();
 }
 

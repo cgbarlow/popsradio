@@ -74,7 +74,10 @@ async function moveWorld() {
 /** Has the Member `ws` speak a Turn: three Transcripts' worth, kept by the object it's on. */
 async function keepTranscripts(c, ws, words) {
   const id = ws.attachment.id;
-  for (const [i, text] of words.entries()) assert.equal(await c.ch.transcript(id, i + 1, text), "sent");
+  for (const [i, text] of words.entries()) {
+    await c.talk(ws, i + 1);
+    assert.equal(await c.ch.transcript(id, i + 1, text, null), "sent");
+  }
 }
 
 test("after a move the Channel keeps its reference, name, Transcripts and Private, in the new region", async () => {
