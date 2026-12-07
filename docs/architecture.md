@@ -105,7 +105,7 @@ Every route asks one seam, `identify` in [`service/src/identity.ts`](../service/
 All storage is Durable Objects with SQLite (migrations `v1` Channel, `v2` Account, `v3` Directory, as the free plan requires). Each Account's register and each Channel's object is made in a region, by a Durable Object location hint: the Account's region, chosen when it starts ([`service/src/region.ts`](../service/src/region.ts)). An Owner or Admin can move a Channel to another region later.
 
 - **One Directory,** for the whole service: the index that says which Accounts a Person is in, and with what role; which Account a paired Radio key is in, and its Person; keys still waiting to be added, with their Pairing codes; Invites; beta Applications with Stewards' notes; the Steward record; and the Access group sync's state (when the next sync is due, the emails last synced, and the last outcome). It never holds Channels, Transcripts or a Radio's details.
-- **One Account object for each Account,** its register: its Channels (reference, name, order, archived, and which Channel object holds each), its Persons and their roles (the truth; the Directory only indexes them), its Radios and their push tokens, its region, its daily quota and usage, whether it is suspended or being deleted, and its record of changes.
+- **One Account object for each Account,** its register: its Channels (reference, name, order, archived, and which Channel object holds each), its Persons and their roles (the truth; the Directory only indexes them), its Radios and their push tokens, when each Radio last had an alerting push or `elsewhere` for each Channel (the quiet minute of RFC 0009, kept a minute, so it outlives the object being evicted, #591), its region, its daily quota and usage, whether it is suspended or being deleted, and its record of changes.
 - **One Channel object for each Channel:** the Members on it now, the Floor, the kept Transcripts (each with its Turn's id, #533), whether it is Private, and, in memory only, the last Turn's Frames and the id, Talker's name and end time of the last 20 Turns, for 10 minutes after each one's end, to answer a lookup of a Turn by its id.
 
 The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, the FCM service account's JSON key (`FCM_SERVICE_ACCOUNT`), the VAPID key pair, Turnstile's secret, Mailjet's key pair, the Access API token, the scripts' service-token ids, and `IP_HASH_KEY`, the key of the pairing limit's address hash) are Worker secrets, never in the repo. Each Account's register also counts the emails it sent in the last 24 hours, for the outbox's limit of 20, and the Pairing codes its Admins tried in the last hour that matched no Radio, for the limit of 20 ([`service/src/limits.ts`](../service/src/limits.ts)).
@@ -127,6 +127,7 @@ flowchart LR
     A1["Channels: ref, name, order,<br/>archived, its Channel object"]
     A2["Persons and roles"]
     A3["Radios and push tokens"]
+    A7["last alert per Radio and Channel<br/>(the quiet minute)"]
     A4["region, quota, usage"]
     A5["suspended or deleting"]
     A6["record of changes"]

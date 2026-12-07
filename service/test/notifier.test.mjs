@@ -511,6 +511,29 @@ test("quiet by default: within 60 s of an alerting push for the same Radio and C
   assert.ok(push.sent.every((p) => p.payload.quiet === undefined || p.payload.quiet === true), "quiet is present only as true");
 });
 
+test("the quiet timer survives the Account object being evicted (#591)", async () => {
+  const { w, push, kitchen: k, radio } = await kitchen();
+  await ok(radio, fcm([k.ref], "turns"));
+  const pop = await joinByName(w);
+  const time = clock();
+  try {
+    await turn(w, pop);
+    w.evict(FIRST);
+    time.tick(34_000);
+    await turn(w, pop);
+    w.evict(FIRST);
+    time.tick(QUIET_MS - 34_000); // a minute since the one alert
+    await turn(w, pop);
+  } finally {
+    time.restore();
+  }
+  assert.deepEqual(what(push), [
+    ["fcm", "turn", false],
+    ["fcm", "turn", true],
+    ["fcm", "turn", false],
+  ]);
+});
+
 test("a wake push is never quiet", async () => {
   const { w, push, kitchen: k, radio } = await kitchen();
   await ok(radio, ptt(k.ref));

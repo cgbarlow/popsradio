@@ -56,7 +56,7 @@ import { DELETE_MS, FORGET_MS } from "./clock.ts";
 import { EMAILS_A_DAY } from "./outbox.ts";
 import { CODE_MISSES_AN_HOUR, MOST_PERSONS } from "./limits.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
-import { ELSEWHERE_COUNTS_WITH_PUSHES, familyOf, isQuiet, PUSH_LIMIT, startsQuietTimer, wants, wantsElsewhere } from "./push-rules.ts";
+import { ELSEWHERE_COUNTS_WITH_PUSHES, familyOf, isQuiet, PUSH_LIMIT, QUIET_MS, startsQuietTimer, wants, wantsElsewhere } from "./push-rules.ts";
 import type { PushEvent } from "./notifier.ts";
 import { Radios, type KeptPush, type PushKind, type PushToken, type WebPushSubscription, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
@@ -316,8 +316,6 @@ export class Account extends DurableObject<Env> {
   private registrations = new Map<string, number[]>();
   /** When each Radio was pushed to, in the last minute (#312). */
   private pushes = new Map<string, number[]>();
-  /** When each Radio last had an alerting push for a Channel: RFC 0009's quiet rule, by `radio\nref`. In memory, as `pushes` is. */
-  private lastAlert = new Map<string, number>();
   /** When each Radio was told `elsewhere`, in the last minute, if that isn't counted with its pushes (#505). */
   private elsewheres = new Map<string, number[]>();
 
@@ -391,6 +389,9 @@ export class Account extends DurableObject<Env> {
     this.sql.exec("CREATE TABLE IF NOT EXISTS emails (at INTEGER NOT NULL)");
     // When the Account's Admins tried a Pairing code that matched no Radio, for codeWait(): the last hour's only.
     this.sql.exec("CREATE TABLE IF NOT EXISTS code_misses (at INTEGER NOT NULL)");
+    // When each Radio last had an alerting push or `elsewhere` for a Channel: RFC 0009's quiet
+    // rule (#591). Kept here, not in memory, so the minute outlives the object being evicted.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS quiet (radio TEXT NOT NULL, ref TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (radio, ref))");
     // The Account's Radios (#206), in the same storage so their Channels are these.
     this.radios = new Radios(this.sql, (admin, action, c) => this.record(admin, action, c));
   }
@@ -587,9 +588,8 @@ export class Account extends DurableObject<Env> {
         continue;
       }
       if (overLimit(this.pushes, target.radio, PUSH_LIMIT, now) !== null) continue;
-      const key = `${target.radio}\n${channel}`;
-      const quiet = isQuiet(target.kind, this.lastAlert.get(key), now);
-      if (startsQuietTimer(target.kind, quiet)) this.lastAlert.set(key, now);
+      const quiet = isQuiet(target.kind, this.lastAlert(target.radio, channel), now);
+      if (startsQuietTimer(target.kind, quiet)) this.alerted(target.radio, channel, now);
       targets.push({ target, quiet });
     }
     return { targets, unready };
@@ -626,12 +626,22 @@ export class Account extends DurableObject<Env> {
     for (const radio of new Set(connected)) {
       if (!still.has(radio)) continue;
       if (overLimit(counts, radio, PUSH_LIMIT, now) !== null) continue;
-      const key = `${radio}\n${channel}`;
-      const quiet = isQuiet("elsewhere", this.lastAlert.get(key), now);
-      if (startsQuietTimer("elsewhere", quiet)) this.lastAlert.set(key, now);
+      const quiet = isQuiet("elsewhere", this.lastAlert(radio, channel), now);
+      if (startsQuietTimer("elsewhere", quiet)) this.alerted(radio, channel, now);
       targets.push({ radio, quiet });
     }
     return targets;
+  }
+
+  /** When the Radio `radio` last had an alerting push or `elsewhere` for the Channel `ref`, if it has (#591). */
+  private lastAlert(radio: string, ref: string): number | undefined {
+    return this.sql.exec<{ at: number }>("SELECT at FROM quiet WHERE radio = ? AND ref = ?", radio, ref).toArray()[0]?.at;
+  }
+
+  /** Starts the Radio `radio`'s quiet timer for the Channel `ref` at `now`, and forgets timers a minute old. */
+  private alerted(radio: string, ref: string, now: number): void {
+    this.sql.exec("DELETE FROM quiet WHERE at <= ?", now - QUIET_MS);
+    this.sql.exec("INSERT OR REPLACE INTO quiet (radio, ref, at) VALUES (?, ?, ?)", radio, ref, now);
   }
 
   /** Forgets the Radio `radio`'s Push token if it is still `token`: the kind said it is gone. */
@@ -1227,7 +1237,6 @@ export class Account extends DurableObject<Env> {
     this.lastList.clear();
     this.registrations.clear();
     this.pushes.clear();
-    this.lastAlert.clear();
     this.elsewheres.clear();
     console.log("account erased");
     return true;
