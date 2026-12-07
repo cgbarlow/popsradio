@@ -168,6 +168,24 @@ final class PlayoutTests: XCTestCase {
         XCTAssertEqual(p.totals.skipped, 15)
     }
 
+    /// Concealment is audio like any Frame's, so the catch-up after a stall may skip it: the
+    /// report then counts it as skipped, not concealed, and every seq is still accounted for
+    /// (#552, where a stalled CI runner skipped the Opus talker's seq 10 and 11).
+    func testTheCatchUpMaySkipConcealment() {
+        var finished: [TurnReport] = []
+        p.onTurnFinished = { finished.append($0) }
+        heard(0)
+        XCTAssertEqual(play(4), ["w", "w", "w", "0"])
+        XCTAssertEqual(play(15), Array(repeating: "s", count: 15))
+        for seq: UInt16 in 1...20 {
+            let f = Self.frame(seq: seq)
+            p.push(HeardAudio(header: f.header, pcm: f.payload, concealed: seq == 2 || seq == 3))
+        }
+        p.end(sender: 1)
+        XCTAssertEqual(play(6), ["16", "17", "18", "19", "20", "-"])
+        XCTAssertEqual(finished, [TurnReport(sender: 1, spurt: 0, frames: 6, gaps: 0, stalls: 15, skipped: 15)])
+    }
+
     func testAShortStallIsNotWorthSkippingFor() {
         heard(0)
         _ = play(4)
