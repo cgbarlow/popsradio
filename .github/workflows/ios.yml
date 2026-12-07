@@ -249,12 +249,22 @@ jobs:
           if [ "$status" != 0 ]; then echo "The Opus talker's Turn failed ($status)"; exit 1; fi
           line=$(grep '^PopsRadio: Turn played: .*, codec 1, ' build/app.log | tail -1)
           # At most one underrun, for the reason in the step before.
-          echo "$line" | grep -E '^PopsRadio: Turn played: [0-9]+ Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, [01] underruns, codec 1, 2 concealed$'
+          echo "$line" | grep -E '^PopsRadio: Turn played: [0-9]+ Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, [01] underruns, codec 1, [0-9]+ concealed$'
           played=$(echo "$line" | sed -E 's/.*played: ([0-9]+) Frames.*/\1/')
           skipped=$(echo "$line" | sed -E 's/.* ([0-9]+) skipped.*/\1/')
-          # ffmpeg's encoder may give a packet more than 150 at the end; each one is a seq.
+          concealed=$(echo "$line" | sed -E 's/.* ([0-9]+) concealed$/\1/')
+          # Every seq accounted for, the two left out included: concealment plays in their
+          # place, so without it they'd be gaps. ffmpeg's encoder may give a packet more than
+          # 150 at the end; each one is a seq.
           packets=$(sed -n 's/^Encoded \([0-9]*\) Opus packets.*/\1/p' build/opus-talker.log)
           if [ $((played + skipped)) != "$packets" ]; then echo "$played played + $skipped skipped isn't the $packets seqs"; exit 1; fi
+          # Both concealed, unless a stall on the runner was won back by skipping the oldest
+          # Frames (#552): concealment is skipped like any Frame then, and counts as skipped.
+          if [ "$skipped" = 0 ]; then
+            if [ "$concealed" != 2 ]; then echo "$concealed concealed with nothing skipped, not 2"; exit 1; fi
+          elif [ "$concealed" -gt 2 ] || [ $((concealed + skipped)) -lt 2 ]; then
+            echo "$concealed concealed isn't 2 less at most the $skipped skipped"; exit 1
+          fi
 
       # A Turn from the app (#300). The simulator has no microphone in CI, so the debug build's
       # POPSRADIO_TEST_TURN holds the talk button for 3 s with a 440 Hz tone in place of it
