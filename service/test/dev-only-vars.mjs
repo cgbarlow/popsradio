@@ -39,7 +39,7 @@ export function devOnlyVars(text) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const file = process.argv[2] ?? new URL("../wrangler.jsonc", import.meta.url);
+  const file = process.argv[2] ?? fileURLToPath(new URL("../wrangler.jsonc", import.meta.url));
   const found = devOnlyVars(readFileSync(file, "utf8"));
   if (found.length) {
     console.error(`${file} sets dev-only switches, which are for wrangler dev on this machine only (#572): ${found.join(", ")}`);
