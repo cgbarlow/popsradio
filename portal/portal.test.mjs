@@ -12,6 +12,7 @@ import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrde
 import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
 import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
 import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js";
+import { plain } from "../talk/talk-names.js";
 import { quotaText, deletionTarget, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js";
 import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js";
 
@@ -139,7 +140,7 @@ test("moved at either end gives null: nothing to do", () => {
 });
 
 test("the delete confirm names the Channel and its Transcripts", () => {
-  const w = deleteWarning("shed");
+  const w = plain(deleteWarning("shed"));
   assert.match(w, /shed/);
   assert.match(w, /Transcripts/);
   assert.match(w, /can't be undone/i);
@@ -472,9 +473,9 @@ test("a Radio's name is 1 to 32 characters with no control characters", () => {
 
 test("what a code belongs to, in words", () => {
   const now = new Date("2026-12-05T01:10:00Z");
-  assert.equal(foundText({ model: "R1", name: null, registered: "2026-12-05T01:08:00Z" }, now), "A new R1, registered 2 minutes ago.");
-  assert.equal(foundText({ model: null, name: null, registered: "2026-12-05T01:09:59Z" }, now), "A new Radio, registered just now.");
-  assert.match(foundText({ model: "R1", name: "Kitchen R1", registered: "2026-12-05T01:00:00Z" }, now), /^This is Kitchen R1, which has no Channels now/);
+  assert.equal(plain(foundText({ model: "R1", name: null, registered: "2026-12-05T01:08:00Z" }, now)), "A new R1, registered 2 minutes ago.");
+  assert.equal(plain(foundText({ model: null, name: null, registered: "2026-12-05T01:09:59Z" }, now)), "A new Radio, registered just now.");
+  assert.match(plain(foundText({ model: "R1", name: "Kitchen R1", registered: "2026-12-05T01:00:00Z" }, now)), /^This is Kitchen R1, which has no Channels now/);
   assert.equal(agoText("2026-12-05T01:09:00Z", now), "a minute ago");
 });
 
@@ -485,9 +486,9 @@ test("the ticked Channels go in the Account's order, without archived ones", () 
 });
 
 test("a Radio's Channels and the remove warning, in words", () => {
-  assert.equal(radioChannelsText({ channels: [{ ref: "a", name: "family" }, { ref: "b", name: "kitchen" }] }), "family, kitchen");
-  assert.match(radioChannelsText({ channels: [] }), /pairing screen/);
-  assert.match(removeWarning("Kitchen R1"), /^Remove Kitchen R1\? It comes off every Channel and goes back to its pairing screen\. Its key is refused/);
+  assert.equal(plain(radioChannelsText({ channels: [{ ref: "a", name: "family" }, { ref: "b", name: "kitchen" }] })), "family, kitchen");
+  assert.match(plain(radioChannelsText({ channels: [] })), /pairing screen/);
+  assert.match(plain(removeWarning("Kitchen R1")), /^Remove Kitchen R1\? It comes off every Channel and goes back to its pairing screen\. Its key is refused/);
 });
 
 // An Admin's changes to a paired Radio, and a Channel's Members (#280).
@@ -586,7 +587,7 @@ test("the remove and sign-out confirms say what goes, and what stays", () => {
     "Remove nan@x.nz from the Account? Their Radios in this Account are removed too and go back to their pairing screen. Their Radios in other Accounts carry on.",
   );
   assert.equal(
-    signOutWarning("Pat's R1"),
+    plain(signOutWarning("Pat's R1")),
     "Sign out Pat's R1? It comes off every Channel and goes back to its pairing screen. To use it again, pair it again with a new code.",
   );
 });
@@ -663,11 +664,11 @@ test("the Persons a Radio can be linked to: everyone but the one it follows, Own
 
 test("the link confirm names the Channels the Person would gain", () => {
   assert.equal(
-    linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }, { name: "loft" }]),
+    plain(linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }, { name: "loft" }])),
     "Linking Spare gives pat@x.nz shed and loft too, and every Radio linked to them follows. Give them these Channels?",
   );
   assert.equal(
-    linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }]),
+    plain(linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }])),
     "Linking Spare gives pat@x.nz shed too, and every Radio linked to them follows. Give them this Channel?",
   );
 });
@@ -825,4 +826,15 @@ test("every change says its body is JSON, with a body or without, as the service
   await api.accounts();
   assert.deepEqual(seen.filter(([m]) => m !== "GET").map(([, t]) => t), Array(11).fill("application/json"));
   assert.deepEqual(seen.filter(([m]) => m === "GET").map(([, t]) => t), [undefined, undefined]);
+});
+
+test("Radio and Channel names in the Portal's words are names, for the page to draw in a <bdi> (#559)", () => {
+  const rlo = "Shed\u202E 2";
+  const names = (parts) => parts.filter((p) => typeof p !== "string").map((p) => p.name);
+  assert.deepEqual(names(removeWarning(rlo)), [rlo]);
+  assert.deepEqual(names(signOutWarning(rlo)), [rlo]);
+  assert.deepEqual(names(deleteWarning(rlo)), [rlo]);
+  assert.deepEqual(names(foundText({ model: "R1", name: rlo, registered: "2026-12-05T01:00:00Z" })), [rlo]);
+  assert.deepEqual(names(radioChannelsText({ channels: [{ ref: "a", name: rlo }, { ref: "b", name: "kitchen" }] })), [rlo, "kitchen"]);
+  assert.deepEqual(names(linkConfirmText(rlo, "pat@x.nz", [{ name: "shed" }, { name: rlo }])), [rlo, "shed", rlo]);
 });

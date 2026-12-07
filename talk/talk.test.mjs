@@ -42,6 +42,14 @@ test("channelUrl builds the protocol's WebSocket URL", () => {
   assert.equal(channelUrl("http://127.0.0.1:8788", "test", "x", "A"), "ws://127.0.0.1:8788/channel/test/ws?token=x&name=A");
 });
 
+test("channelUrl encodes its Channel, so a Channel can't add to the path or the query (#559)", () => {
+  assert.equal(
+    channelUrl("https://pops-api.chrisbarlow.nz", "a/b?token=x#c", "t", "A"),
+    "wss://pops-api.chrisbarlow.nz/channel/a%2Fb%3Ftoken%3Dx%23c/ws?token=t&name=A",
+  );
+  assert.equal(channelUrl("https://pops-api.chrisbarlow.nz", "kai kōrero", "t", "A"), "wss://pops-api.chrisbarlow.nz/channel/kai%20k%C5%8Drero/ws?token=t&name=A");
+});
+
 test("reconnect waits 1 s, doubling to 30 s, plus up to 1 s of jitter", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 9].map((n) => backoffMs(n, () => 0)), [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
   assert.equal(backoffMs(0, () => 0.999), 1999);
