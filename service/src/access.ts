@@ -118,8 +118,14 @@ function certsUrl(issuer: string, env: Env): string {
   return e.ADMIN_PLACEHOLDER === "on" && e.ACCESS_CERTS_URL ? e.ACCESS_CERTS_URL : `${issuer}/cdn-cgi/access/certs`;
 }
 
-async function teamKeys(url: string, fresh: boolean): Promise<JsonWebKey[]> {
-  if (cached && cached.url === url && Date.now() - cached.at < (fresh ? CERTS_REFETCH_MS : KEEP_MS)) return cached.keys;
+/**
+ * The keys at `url`: kept ones, or fetched. `fresh` (an unknown kid) fetches them again unless
+ * they were fetched in the last CERTS_REFETCH_MS. A local stand-in (`ACCESS_CERTS_URL`) is
+ * fetched again at once: each local check makes a key of its own.
+ */
+async function teamKeys(url: string, fresh: boolean, standIn: boolean): Promise<JsonWebKey[]> {
+  const keep = fresh ? (standIn ? 0 : CERTS_REFETCH_MS) : KEEP_MS;
+  if (cached && cached.url === url && Date.now() - cached.at < keep) return cached.keys;
   const r = await fetch(url);
   if (!r.ok) throw new Error(`Access certs: ${r.status}`);
   const keys = ((await r.json()) as { keys?: JsonWebKey[] }).keys ?? [];
@@ -134,8 +140,9 @@ async function verified(jwt: string, env: Env, aud: string, what: string, maxAge
   const url = certsUrl(issuer, env);
   const now = Math.floor(Date.now() / 1000);
   try {
-    let got = await verifyAccess(jwt, { aud, issuer, keys: issuer ? await teamKeys(url, false) : [], now, maxAge });
-    if (got === "unknown key") got = await verifyAccess(jwt, { aud, issuer, keys: await teamKeys(url, true), now, maxAge });
+    const standIn = url !== `${issuer}/cdn-cgi/access/certs`;
+    let got = await verifyAccess(jwt, { aud, issuer, keys: issuer ? await teamKeys(url, false, standIn) : [], now, maxAge });
+    if (got === "unknown key") got = await verifyAccess(jwt, { aud, issuer, keys: await teamKeys(url, true, standIn), now, maxAge });
     if (typeof got === "string") {
       console.log(`${what} refused: ${got}`);
       return null;
