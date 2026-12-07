@@ -564,6 +564,29 @@ test("no more than 20 pushes a minute to one Radio, across both families; past t
   }
 });
 
+test("the 20 a minute survives the Account object being evicted (#593)", async () => {
+  const { w, push, kitchen: k, radio } = await kitchen();
+  await ok(radio, ptt(k.ref));
+  const pop = await joinByName(w);
+  const time = clock();
+  try {
+    for (let i = 0; i < PUSH_LIMIT; i++) {
+      await turn(w, pop); // a wake push each
+      time.tick(1000);
+    }
+    assert.equal(push.sent.length, PUSH_LIMIT);
+    w.evict(FIRST);
+    await turn(w, pop); // the 21st in the minute, on a new instance
+    assert.equal(push.sent.length, PUSH_LIMIT, "the 21st is dropped across an eviction");
+    time.tick(60_001 - PUSH_LIMIT * 1000 + 1000); // the first is a minute old
+    w.evict(FIRST);
+    await turn(w, pop);
+    assert.equal(push.sent.length, PUSH_LIMIT + 1, "a minute on");
+  } finally {
+    time.restore();
+  }
+});
+
 test("no push while the Account is closed", async () => {
   const { w, push, kitchen: k, radio } = await kitchen();
   await ok(radio, ptt(k.ref));

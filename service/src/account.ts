@@ -314,8 +314,6 @@ export class Account extends DurableObject<Env> {
   private lastList = new Map<string, number>();
   /** When each key registered a Push token, in the last minute (#312). */
   private registrations = new Map<string, number[]>();
-  /** When each Radio was pushed to, in the last minute (#312). */
-  private pushes = new Map<string, number[]>();
   /** When each Radio was told `elsewhere`, in the last minute, if that isn't counted with its pushes (#505). */
   private elsewheres = new Map<string, number[]>();
 
@@ -392,6 +390,9 @@ export class Account extends DurableObject<Env> {
     // When each Radio last had an alerting push or `elsewhere` for a Channel: RFC 0009's quiet
     // rule (#591). Kept here, not in memory, so the minute outlives the object being evicted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS quiet (radio TEXT NOT NULL, ref TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (radio, ref))");
+    // When each Radio was pushed to, for its 20 a minute (#312): the last minute's only. Kept
+    // here, not in memory, so the count outlives the object being evicted (#593).
+    this.sql.exec("CREATE TABLE IF NOT EXISTS pushes (radio TEXT NOT NULL, at INTEGER NOT NULL)");
     // The Account's Radios (#206), in the same storage so their Channels are these.
     this.radios = new Radios(this.sql, (admin, action, c) => this.record(admin, action, c));
   }
@@ -587,7 +588,7 @@ export class Account extends DurableObject<Env> {
         unready[target.kind] = (unready[target.kind] ?? 0) + 1;
         continue;
       }
-      if (overLimit(this.pushes, target.radio, PUSH_LIMIT, now) !== null) continue;
+      if (!this.pushed(target.radio, now)) continue;
       const quiet = isQuiet(target.kind, this.lastAlert(target.radio, channel), now);
       if (startsQuietTimer(target.kind, quiet)) this.alerted(target.radio, channel, now);
       targets.push({ target, quiet });
@@ -620,17 +621,30 @@ export class Account extends DurableObject<Env> {
    */
   elsewhereTargets(channel: string, connected: string[], on: string[], talker: string | null): { radio: string; quiet: boolean }[] {
     const still = new Set(this.elsewhereCandidates(channel, on, talker));
-    const counts = ELSEWHERE_COUNTS_WITH_PUSHES ? this.pushes : this.elsewheres;
     const now = Date.now();
     const targets: { radio: string; quiet: boolean }[] = [];
     for (const radio of new Set(connected)) {
       if (!still.has(radio)) continue;
-      if (overLimit(counts, radio, PUSH_LIMIT, now) !== null) continue;
+      const counted = ELSEWHERE_COUNTS_WITH_PUSHES ? this.pushed(radio, now) : overLimit(this.elsewheres, radio, PUSH_LIMIT, now) === null;
+      if (!counted) continue;
       const quiet = isQuiet("elsewhere", this.lastAlert(radio, channel), now);
       if (startsQuietTimer("elsewhere", quiet)) this.alerted(radio, channel, now);
       targets.push({ radio, quiet });
     }
     return targets;
+  }
+
+  /**
+   * Counts a push to the Radio `radio` at `now` against its 20 a minute (#312), and is true;
+   * or false, counting nothing, if it has had 20 in the last minute. Forgets pushes a minute
+   * old. In the Account's storage, so the count outlives the object being evicted (#593).
+   */
+  private pushed(radio: string, now: number): boolean {
+    this.sql.exec("DELETE FROM pushes WHERE at <= ?", now - MINUTE);
+    const n = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pushes WHERE radio = ?", radio).one().n;
+    if (n >= PUSH_LIMIT) return false;
+    this.sql.exec("INSERT INTO pushes (radio, at) VALUES (?, ?)", radio, now);
+    return true;
   }
 
   /** When the Radio `radio` last had an alerting push or `elsewhere` for the Channel `ref`, if it has (#591). */
@@ -1236,7 +1250,6 @@ export class Account extends DurableObject<Env> {
     this.sql.exec("INSERT INTO settings (key, value) VALUES ('erased', ?)", String(now));
     this.lastList.clear();
     this.registrations.clear();
-    this.pushes.clear();
     this.elsewheres.clear();
     console.log("account erased");
     return true;
