@@ -576,6 +576,31 @@ check(krJ?.members?.map((m) => m.name).join() === myName, "as the name in its re
 const byName = radio(lounge.name, "Pop");
 await byName.opened;
 check(!!(await kitchenR1.waitFor((m) => m.t === "member" && m.name === "Pop" && m.present)), "a Radio by name on the same Channel lands beside it");
+
+// RFC 0009 (#505): a Turn on the porch, the other Channel on its list, is told on its lounge
+// connection. The porch is made Private, so the `transcript` one comes at `end`, not 30 s on.
+console.log("\nelsewhere: a Turn on another of a Radio's Channels (#505)");
+const onPorch = radio(porch.name, "Sam");
+await onPorch.opened;
+await onPorch.waitFor((m) => m.t === "joined");
+onPorch.send({ t: "private", on: true });
+await onPorch.waitFor((m) => m.t === "private");
+onPorch.send({ t: "floor" });
+await onPorch.waitFor((m) => m.t === "granted");
+const toldTurn = await kitchenR1.waitFor((m) => m.t === "elsewhere" && m.event === "turn");
+check(
+  toldTurn?.ref === porch.ref && toldTurn.name === "Sam" && /^[0-9a-f]{16}$/.test(toldTurn.turn ?? "") && !("quiet" in toldTurn),
+  `a Turn on its porch: the Radio on its lounge hears elsewhere turn, with the porch's ref, the Talker's name and the Turn's id (${JSON.stringify(toldTurn)})`,
+);
+onPorch.send({ t: "end" });
+await onPorch.waitFor((m) => m.t === "end");
+const toldWords = await kitchenR1.waitFor((m) => m.t === "elsewhere" && m.event === "transcript");
+check(
+  toldWords?.turn === toldTurn?.turn && toldWords.name === "Sam" && toldWords.at > 0 && !("text" in toldWords) && toldWords.quiet === true,
+  `at end on the Private porch: elsewhere transcript, with at, no text, and quiet within the minute (${JSON.stringify(toldWords)})`,
+);
+check(!byName.got.some((m) => m.t === "elsewhere") && !onPorch.got.some((m) => m.t === "elsewhere"), "a join by name hears none, nor the porch's own Members");
+await onPorch.close();
 byName.send({ t: "floor" });
 await byName.waitFor((m) => m.t === "granted");
 byName.ws.send(frame((await byName.waitFor((m) => m.t === "joined")).you, 0, 0));

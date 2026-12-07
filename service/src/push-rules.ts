@@ -7,6 +7,9 @@
 
 import { familyOf, type KeptPush, type PushKind } from "./radios.ts";
 
+/** A way the notifier reaches a Radio: one of the push kinds, or `elsewhere` on its own connection (#505). */
+export type Way = PushKind | "elsewhere";
+
 export { familyOf };
 
 /** At most this many pushes to one Radio in any minute, across both families. Past it, dropped. */
@@ -44,13 +47,32 @@ export function wants(t: KeptPush, event: "turn" | "transcript", channel: string
  * Whether a push of `kind` sent `now` is a quiet update, given when its Radio last had an
  * alerting push for the Channel (`last`, or undefined). A wake push is never quiet.
  */
-export function isQuiet(kind: PushKind, last: number | undefined, now: number): boolean {
-  if (familyOf(kind) === "wake") return false;
+export function isQuiet(kind: Way, last: number | undefined, now: number): boolean {
+  if (kind !== "elsewhere" && familyOf(kind) === "wake") return false;
   return last !== undefined && now - last < QUIET_MS;
 }
 
 /** Whether a push sent now restarts its Radio and Channel's quiet timer. */
-export function startsQuietTimer(kind: PushKind, quiet: boolean): boolean {
+export function startsQuietTimer(kind: Way, quiet: boolean): boolean {
   if (quiet) return false;
-  return familyOf(kind) === "wake" ? WAKE_STARTS_QUIET_TIMER : true;
+  return kind !== "elsewhere" && familyOf(kind) === "wake" ? WAKE_STARTS_QUIET_TIMER : true;
+}
+
+/**
+ * Whether `elsewhere` counts against the same 20 a minute as a Radio's pushes (#505; #526
+ * asks). Chosen: yes, as the spec says, "counted with its pushes": one count per Radio, so
+ * a Radio told on its connection and pushed to as well (a wake token, say) gets at most 20
+ * of the two together. One `elsewhere` counts once, however many connections it goes on.
+ * False would give `elsewhere` its own 20.
+ */
+export const ELSEWHERE_COUNTS_WITH_PUSHES = true;
+
+/**
+ * Whether the paired Radio `radio`, with `channels` on its list, is one `elsewhere` for a
+ * Turn on `channel` goes to (protocol, "elsewhere"): the Channel on its list, no notify
+ * token of any kind or setting (a Radio with one is pushed to instead, so it isn't told
+ * twice), and not one of `skip`: the Talker's Radio, and the Radios on the Channel now.
+ */
+export function wantsElsewhere(radio: string, channels: readonly string[], hasNotify: boolean, channel: string, skip: ReadonlySet<string>): boolean {
+  return channels.includes(channel) && !hasNotify && !skip.has(radio);
 }

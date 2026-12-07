@@ -55,7 +55,7 @@ import { DurableObject } from "cloudflare:workers";
 import { DELETE_MS } from "./clock.ts";
 import { EMAILS_A_DAY } from "./outbox.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
-import { familyOf, isQuiet, PUSH_LIMIT, startsQuietTimer, wants } from "./push-rules.ts";
+import { ELSEWHERE_COUNTS_WITH_PUSHES, familyOf, isQuiet, PUSH_LIMIT, startsQuietTimer, wants, wantsElsewhere } from "./push-rules.ts";
 import type { PushEvent } from "./notifier.ts";
 import { Radios, type KeptPush, type PushKind, type PushToken, type WebPushSubscription, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
@@ -312,6 +312,8 @@ export class Account extends DurableObject<Env> {
   private pushes = new Map<string, number[]>();
   /** When each Radio last had an alerting push for a Channel: RFC 0009's quiet rule, by `radio\nref`. In memory, as `pushes` is. */
   private lastAlert = new Map<string, number>();
+  /** When each Radio was told `elsewhere`, in the last minute, if that isn't counted with its pushes (#505). */
+  private elsewheres = new Map<string, number[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -568,6 +570,45 @@ export class Account extends DurableObject<Env> {
     return { targets, unready };
   }
 
+  /**
+   * The paired Radios `elsewhere` for a Turn on `channel` would go to (#505, push-rules.ts
+   * wantsElsewhere()), before the limits; none while the Account is closed. Counts nothing,
+   * so the notifier can ask which have a connection open before it spends anything.
+   */
+  elsewhereCandidates(channel: string, on: string[], talker: string | null): string[] {
+    if (this.closed()) return [];
+    const skip = new Set(on);
+    if (talker !== null) skip.add(talker);
+    const notified = new Set(this.radios.pushTokens().filter((t) => familyOf(t.kind) === "notify").map((t) => t.radio));
+    return this.radios
+      .store()
+      .paired()
+      .filter((r) => wantsElsewhere(r.ref, r.channels, notified.has(r.ref), channel, skip))
+      .map((r) => r.ref);
+  }
+
+  /**
+   * Of the `connected` Radios, which `elsewhere` for a Turn on `channel` goes to now, each
+   * with whether it is a quiet update (#505). The same rules as pushTargets(): each still a
+   * candidate, at most 20 a minute to a Radio (with its pushes, as push-rules.ts says),
+   * dropped past that, and the one quiet timer per Radio and Channel that pushes share.
+   */
+  elsewhereTargets(channel: string, connected: string[], on: string[], talker: string | null): { radio: string; quiet: boolean }[] {
+    const still = new Set(this.elsewhereCandidates(channel, on, talker));
+    const counts = ELSEWHERE_COUNTS_WITH_PUSHES ? this.pushes : this.elsewheres;
+    const now = Date.now();
+    const targets: { radio: string; quiet: boolean }[] = [];
+    for (const radio of new Set(connected)) {
+      if (!still.has(radio)) continue;
+      if (overLimit(counts, radio, PUSH_LIMIT, now) !== null) continue;
+      const key = `${radio}\n${channel}`;
+      const quiet = isQuiet("elsewhere", this.lastAlert.get(key), now);
+      if (startsQuietTimer("elsewhere", quiet)) this.lastAlert.set(key, now);
+      targets.push({ radio, quiet });
+    }
+    return targets;
+  }
+
   /** Forgets the Radio `radio`'s Push token if it is still `token`: the kind said it is gone. */
   forgetPush(radio: string, token: string | WebPushSubscription): void {
     this.radios.forgetPush(radio, token);
@@ -576,6 +617,11 @@ export class Account extends DurableObject<Env> {
   /** Forgets the Push tokens whose Channel has left their Radio's list, after an Admin's change (#312). */
   prunePush(): void {
     this.radios.prunePush();
+  }
+
+  /** The objects of the Channels in use other than `ref`'s, for telling a Radio there about a Turn on `ref` (#505). */
+  otherObjects(ref: string): string[] {
+    return this.sql.exec<Row>("SELECT * FROM channels WHERE archived = 0 AND ref != ? ORDER BY position", ref).toArray().map((r) => r.object);
   }
 
   /** The objects of the Channels in use, for telling their Members something (#207). */
@@ -1147,6 +1193,7 @@ export class Account extends DurableObject<Env> {
     this.registrations.clear();
     this.pushes.clear();
     this.lastAlert.clear();
+    this.elsewheres.clear();
     console.log("account erased");
     return true;
   }
