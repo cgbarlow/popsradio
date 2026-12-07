@@ -114,8 +114,8 @@ test("a Channel name's problem says what's wrong with it", () => {
   assert.match(nameProblem("the_shed"), /"_"/);
 });
 
-test("the talk.html link names the Channel and nothing else", () => {
-  assert.equal(talkLink("family"), "https://popsradio.chrisbarlow.nz/talk.html?channel=family");
+test("the talk.html link names the Channel and the Portal's mark, and nothing else (#522)", () => {
+  assert.equal(talkLink("family"), "https://popsradio.chrisbarlow.nz/talk.html?channel=family&from=portal");
 });
 
 test("inOrder splits the list by position into live and archived", () => {

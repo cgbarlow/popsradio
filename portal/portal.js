@@ -389,9 +389,9 @@ export function nameProblem(name) {
   return `A Channel name can't have ${bad}. Use a-z, 0-9 and -.`;
 }
 
-/** The Channel's talk.html link. It grants nothing: it only fills in the Channel name. */
+/** The Channel's talk.html link, with the Portal's mark (#522): it grants nothing, it only fills in the Channel name. */
 export function talkLink(name) {
-  return `https://popsradio.chrisbarlow.nz/talk.html?channel=${encodeURIComponent(name)}`;
+  return `https://popsradio.chrisbarlow.nz/talk.html?channel=${encodeURIComponent(name)}&from=portal`;
 }
 
 /** The Channels in order, live ones apart from archived ones. */
