@@ -256,5 +256,5 @@ The site publishes itself from `main`. The Worker is deployed by hand, with `npm
 
 Planned, not built:
 
-- **Notifications through the push path:** RFC 0009, a draft.
+- **Notifications through the push path:** [RFC 0009](rfcs/0009-notifications.md), accepted and folded into [Overline](protocol.md#waking-and-notifying-a-radio) by #517, and not yet built. FCM and Web Push join the outside services the Worker calls when [#481](https://github.com/cgbarlow/popsradio/issues/481) and [#480](https://github.com/cgbarlow/popsradio/issues/480) add the code.
 - **Its own domain** before the beta ([#437](https://github.com/cgbarlow/popsradio/issues/437)), in place of the two `chrisbarlow.nz` hosts.

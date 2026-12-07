@@ -473,9 +473,10 @@ FCM's reference now marks `message.token` as deprecated in favour of `fid`, a Fi
 
 ## Decision
 
-Accepted on 7 December 2026 by Chris Barlow and Richard Fortune. Chris accepted
-the R1 and puck change in e52160a first, and Richard's acceptance was recorded
-the same day. Every recommendation to open questions 1 to 18 stands as written.
+Accepted on 6 December 2026 (NZ) by Richard Fortune and Chris Barlow, in #486.
+Richard accepted first, from his own account, with the R1 and puck change in
+e52160a (2026-12-06T03:25Z); Chris then accepted it (2026-12-06T09:08Z). Every
+recommendation to open questions 1 to 18 stands as written.
 
 Folded into Overline by #517: the new push kinds and the
 `notify` setting, `GET /radio/push`, the `turn` parameter on `/transcripts`, and
