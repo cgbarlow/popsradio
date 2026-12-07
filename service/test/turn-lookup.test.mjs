@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { world, TOKEN, WS } from "./paired-world.mjs";
 import { frame } from "./radio.mjs";
-import { channel } from "./fake-channel.mjs";
+import { channel, pastHoldOff } from "./fake-channel.mjs";
 
 const { TURNS_REMEMBERED, TURN_REMEMBERED_MS } = await import("../src/channel.ts");
 
@@ -41,6 +41,7 @@ let spurts = 0;
 /** Pop takes a Turn: the Floor and one Frame, and `end` unless told not to. The id its `turn` push carried, and its spurt. */
 async function turn({ ch, pop, sent }, { end = true } = {}) {
   const spurt = ++spurts;
+  ch.pastHoldOff(); // a person pressing again a moment later
   await ch.ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
   await ch.ch.webSocketMessage(pop, frame(1, spurt, 0, 40).slice().buffer);
   await ch.settle();
@@ -122,6 +123,7 @@ test("the 21st Turn pushes the first out of memory", async () => {
   assert.equal(TURNS_REMEMBERED, 20);
   const ids = [];
   for (let i = 0; i < 21; i++) {
+    pastHoldOff(ch);
     await ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
     ids.push(stored.get("floor").turn);
     await ch.webSocketMessage(pop, JSON.stringify({ t: "end" }));
@@ -142,6 +144,7 @@ test("an unknown id is {turn: null}, and so is every Turn after a restart, unles
   const id = stored.get("floor").turn;
   await first.ch.webSocketMessage(pop, frame(1, 4, 0, 40).slice().buffer);
   await first.ch.webSocketMessage(pop, JSON.stringify({ t: "end" }));
+  first.pastHoldOff();
   await first.ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
   const second = stored.get("floor").turn;
   await first.ch.webSocketMessage(pop, JSON.stringify({ t: "end" }));

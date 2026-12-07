@@ -211,6 +211,7 @@ test("no push goes out while the Account is closed", async () => {
   // Open again, the next Turn pushes.
   c.w.register(FIRST).setSuspended(false, STEWARD);
   await c.objects.kitchen.ch.webSocketMessage(pop, JSON.stringify({ t: "end" }));
+  c.objects.kitchen.pastHoldOff();
   await c.objects.kitchen.ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
   await c.objects.kitchen.settle();
   assert.equal(apns.sent.length, 1);

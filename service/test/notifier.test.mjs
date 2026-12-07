@@ -73,6 +73,7 @@ let spurts = 0;
 async function turn(w, talker, name = "kitchen", { end = true } = {}) {
   const ch = w.object(name);
   const spurt = ++spurts;
+  ch.pastHoldOff(); // a person pressing again a moment later
   await ch.ch.webSocketMessage(talker.ws, JSON.stringify({ t: "floor" }));
   await ch.ch.webSocketMessage(talker.ws, frame(talker.id, spurt, 0, 40).slice().buffer);
   if (end) await ch.ch.webSocketMessage(talker.ws, JSON.stringify({ t: "end" }));

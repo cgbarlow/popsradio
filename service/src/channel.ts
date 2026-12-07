@@ -38,6 +38,12 @@
 // memory only, the id, Talker's name and end time of the last 20 Turns, each for 10 minutes
 // after its `end`.
 //
+// It keeps RFC 0010's limits (#585; protocol, "What the Service Does with a Frame",
+// "Control Messages" and "Turn-Taking"): a Turn's Frame budget and the count of its Frames
+// forwarded, which a `seq` may run at most SEQ_AHEAD past; a text message over TEXT_MOST
+// bytes closes its connection; and for RETAKE_HOLD_MS after a Turn ends, the last Talker's
+// `floor` waits, so another Member who asks meanwhile gets the Floor. All in memory only.
+//
 // A Channel moved to another region (#415) gets a new object there: the old one hands
 // over what it keeps (keptForMove, then moveOut, which closes its Members so they join
 // again, now at the new one), the new one takes it over, and the old one is erased.
@@ -52,6 +58,7 @@ import { TRANSCRIPT_WAIT_MS } from "./push-rules";
 import { newTurnId } from "./random";
 import { registerOf } from "./which-account";
 import { CLOSE_REASON, closedJoin } from "./closed";
+import { JSON_BODY_MOST } from "./limits";
 
 const MAX_MEMBERS = 10;
 /** The most Frames of a Turn kept for a late Radio: 60 s of them, the Turn limit. */
@@ -60,6 +67,18 @@ export const KEPT_FRAMES = 3_000;
 export const KEEP_AFTER_END_MS = 10_000;
 export const SILENCE_MS = 1500;
 export const LIMIT_MS = 60_000;
+/** RFC 0010's Frame rate: a Turn's budget of Frames at `granted`, and the most it holds. */
+export const FRAME_BUDGET = 100;
+/** How fast the budget refills. */
+export const FRAMES_A_SECOND = 100;
+/** How far a Frame's `seq` may run past the count of the Turn's Frames forwarded before it. */
+export const SEQ_AHEAD = 50;
+/** The longest text message a Radio may send, in UTF-8 bytes: the service's JSON_BODY_MOST. */
+export const TEXT_MOST = JSON_BODY_MOST;
+/** How long after a Turn ends its Talker's `floor` waits. */
+export const RETAKE_HOLD_MS = 500;
+// The close for a text message over TEXT_MOST: 1009, Message Too Big (RFC 6455, 7.4.1).
+const TOO_BIG_CLOSE = 1009;
 // Radios ping every 30 s, so this is two missed pings and a margin. wrangler.jsonc
 // sets it as the STALE_MS var, which `wrangler dev --var STALE_MS:3000` can shorten.
 export const STALE_MS = 75_000;
@@ -192,6 +211,24 @@ const wireOf = ({ turn: _, ...t }: KeptTranscript): Transcript => t;
 type EndReason = "end" | "silence" | "limit" | "left";
 
 /**
+ * A Turn's Frame budget and its count of Frames forwarded (RFC 0010), from `granted`. Memory
+ * only: a Floor restored after hibernation has none, and takes the first Frame's `seq` as its
+ * count (see onFrame), since nothing else says how far the Turn had got.
+ */
+interface TurnLimits {
+  budget: number;
+  at: number; // when the budget was last topped up
+  forwarded: number;
+}
+
+/** The Turn just ended, for RETAKE_HOLD_MS (RFC 0010): its connection, its Radio's key, and when. */
+interface LastTalker {
+  ws?: WebSocket; // none if the runtime no longer lists a connection that left
+  radio?: string;
+  at: number;
+}
+
+/**
  * The Turn kept for a Radio that asks to hear it from its start: from `granted`, a copy
  * of each Frame forwarded, until KEEP_AFTER_END_MS after its `end` (#314). Memory only.
  */
@@ -223,6 +260,10 @@ export class Channel extends DurableObject<Env> {
   private kept: KeptTurn | null = null;
   private remembered: RememberedTurn[] = []; // the last Turns, oldest first (#533)
   private wordsQueue: Promise<unknown> = Promise.resolve(); // changes to WORDS_KEY, in turn
+  private limits: TurnLimits | null = null; // the Floor's Turn's (RFC 0010)
+  private lastTalker: LastTalker | null = null; // for the re-take hold-off
+  private waiting: WebSocket[] = []; // `floor`s held back by it, oldest first
+  private holdTimer: number | null = null; // grants the first waiting one when it ends
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -301,6 +342,16 @@ export class Channel extends DurableObject<Env> {
     if (typeof message !== "string") {
       this.heard.set(ws, Date.now());
       return this.onFrame(ws, me, message);
+    }
+    if (tooBig(message)) {
+      // Unread (RFC 0010): the Member leaves, so a Turn it held ends `left`, and is closed.
+      await this.onLeave(ws);
+      try {
+        ws.close(TOO_BIG_CLOSE, "too big");
+      } catch {
+        // already closed
+      }
+      return;
     }
     ws.serializeAttachment({ ...attachmentOf(ws)!, seen: Date.now() } satisfies Attachment); // rare: kept across hibernation
 
@@ -609,25 +660,73 @@ export class Channel extends DurableObject<Env> {
   }
 
   private async onFloor(ws: WebSocket, me: Member): Promise<void> {
+    if (this.floor === null && this.heldBack(ws)) {
+      // The re-take hold-off (RFC 0010): it waits, and is answered when it ends or someone else asks.
+      if (!this.waiting.includes(ws)) this.waiting.push(ws);
+      if (this.holdTimer === null) {
+        const left = this.lastTalker!.at + RETAKE_HOLD_MS - Date.now();
+        this.holdTimer = setTimeout(() => void this.holdEnded(), Math.max(0, left));
+      }
+      return;
+    }
     if (this.floor === null) {
-      const radio = attachmentOf(ws)?.radio;
-      this.floor = { who: me.id, grantedAt: Date.now(), turn: newTurnId(), name: me.name, ...(radio && { radio }) };
-      // granted goes out before any of the turn's frames are accepted
-      this.kept = { who: me.id, name: me.name, frames: [] }; // the last Turn's are dropped at once
-      this.forgetOldTurns();
-      this.remembered = [...this.remembered, { turn: this.floor.turn!, name: me.name }].slice(-TURNS_REMEMBERED);
-      send(ws, { t: "granted" });
-      this.broadcast({ t: "talking", who: me.id }, ws);
-      // Only now the pushes (#312, #479): they never hold up granted or talking.
-      this.ctx.waitUntil(this.push("turn", this.floor.turn!, radio ?? null, { name: me.name }));
-      this.armSilence(); // silence is counted from the grant
-      await this.ctx.storage.put("floor", this.floor);
-      await this.schedule();
+      // Anyone the hold-off held back hears who has the Floor now, after `granted` and `talking`.
+      const held = this.waiting;
+      this.endHold();
+      await this.grant(ws, me);
+      for (const w of held) if (w !== ws) send(w, { t: "denied", who: me.id });
     } else if (this.floor.who === me.id) {
       send(ws, { t: "granted" });
     } else {
       send(ws, { t: "denied", who: this.floor.who });
     }
+  }
+
+  /** Whether `ws`'s `floor` waits for the re-take hold-off: it is the last Talker's connection, or its Radio's. */
+  private heldBack(ws: WebSocket): boolean {
+    const last = this.lastTalker;
+    if (!last || Date.now() - last.at >= RETAKE_HOLD_MS) return false;
+    if (last.ws !== undefined && ws === last.ws) return true;
+    const radio = attachmentOf(ws)?.radio;
+    return radio !== undefined && radio === last.radio;
+  }
+
+  /** The hold-off is over with no one else asking: the first still waiting is granted, any other denied. */
+  private async holdEnded(): Promise<void> {
+    this.holdTimer = null;
+    const waiting = this.waiting.filter((w) => !this.left.has(w) && w.readyState === WebSocket.OPEN);
+    this.endHold();
+    const first = waiting[0];
+    const me = first && memberOf(first);
+    if (!me || this.floor !== null) return;
+    await this.grant(first, me);
+    for (const w of waiting.slice(1)) send(w, { t: "denied", who: me.id });
+  }
+
+  /** Lets go of the hold-off and whoever waits for it. */
+  private endHold(): void {
+    if (this.holdTimer !== null) clearTimeout(this.holdTimer);
+    this.holdTimer = null;
+    this.waiting = [];
+    this.lastTalker = null;
+  }
+
+  /** Gives `ws`'s Member the free Floor: `granted`, then `talking` to everyone else. */
+  private async grant(ws: WebSocket, me: Member): Promise<void> {
+    const radio = attachmentOf(ws)?.radio;
+    this.floor = { who: me.id, grantedAt: Date.now(), turn: newTurnId(), name: me.name, ...(radio && { radio }) };
+    this.limits = { budget: FRAME_BUDGET, at: this.floor.grantedAt, forwarded: 0 };
+    // granted goes out before any of the turn's frames are accepted
+    this.kept = { who: me.id, name: me.name, frames: [] }; // the last Turn's are dropped at once
+    this.forgetOldTurns();
+    this.remembered = [...this.remembered, { turn: this.floor.turn!, name: me.name }].slice(-TURNS_REMEMBERED);
+    send(ws, { t: "granted" });
+    this.broadcast({ t: "talking", who: me.id }, ws);
+    // Only now the pushes (#312, #479): they never hold up granted or talking.
+    this.ctx.waitUntil(this.push("turn", this.floor.turn!, radio ?? null, { name: me.name }));
+    this.armSilence(); // silence is counted from the grant
+    await this.ctx.storage.put("floor", this.floor);
+    await this.schedule();
   }
 
   /** Keeps which Account the Channel is in and its reference, as the Worker says on each join (#312). */
@@ -724,6 +823,16 @@ export class Channel extends DurableObject<Env> {
     // Dropped silently: short, oversized or wrong-version frames, frames claiming
     // another sender, and frames from anyone who doesn't hold the floor.
     if (!header || header.sender !== me.id || this.floor?.who !== me.id) return;
+    // RFC 0010: each Frame the Talker sends takes one from the Turn's budget, and one that
+    // finds it empty is dropped; then one whose seq runs ahead of the Frames forwarded is.
+    const now = Date.now();
+    const limits = (this.limits ??= { budget: FRAME_BUDGET, at: now, forwarded: header.seq });
+    limits.budget = Math.min(FRAME_BUDGET, limits.budget + ((now - limits.at) * FRAMES_A_SECOND) / 1000);
+    limits.at = now;
+    if (limits.budget < 1) return;
+    limits.budget -= 1;
+    if (header.seq > limits.forwarded + SEQ_AHEAD) return;
+    limits.forwarded++;
     this.floor.spurt = header.spurt;
     this.broadcast(frame, ws); // the exact bytes, never back to the talker
     this.keep(me, header.spurt, frame);
@@ -775,8 +884,13 @@ export class Channel extends DurableObject<Env> {
     if (!this.floor) return;
     const { who, spurt, turn, radio, name } = this.floor;
     this.floor = null;
+    this.limits = null;
     const now = Date.now();
     const talker = this.socketOf(who);
+    // The re-take hold-off (RFC 0010) follows the Talker's connection, and its Radio's key.
+    this.endHold();
+    const was = talker ?? this.leftSocket(who);
+    if (was || radio) this.lastTalker = { ...(was && { ws: was }), ...(radio && { radio }), at: now };
     if (talker && spurt !== undefined) {
       const a = attachmentOf(talker)!;
       // A spurt used again replaces its older Turn, which can no longer be told apart.
@@ -846,6 +960,11 @@ export class Channel extends DurableObject<Env> {
       .sort((a, b) => a.id - b.id);
   }
 
+  /** A connection of Member `id` just let go, if the runtime still lists it: a Turn ending `left` ends after. */
+  private leftSocket(id: number): WebSocket | undefined {
+    return this.ctx.getWebSockets().filter((ws) => this.left.has(ws) && memberOf(ws)?.id === id).at(-1);
+  }
+
   private socketOf(id: number): WebSocket | undefined {
     return this.openSockets().find((ws) => memberOf(ws)?.id === id);
   }
@@ -858,6 +977,13 @@ export class Channel extends DurableObject<Env> {
 /** Whether two kept Transcripts are the same Turn's words, wherever each is kept. */
 function sameWords(a: Transcript, b: Transcript): boolean {
   return a.who === b.who && a.name === b.name && a.spurt === b.spurt && a.text === b.text;
+}
+
+/** Whether a text message is over TEXT_MOST bytes as UTF-8, encoding it only when its length can't tell. */
+function tooBig(message: string): boolean {
+  if (message.length > TEXT_MOST) return true; // a UTF-16 unit is at least one UTF-8 byte
+  if (message.length * 3 <= TEXT_MOST) return false; // and at most three
+  return new TextEncoder().encode(message).byteLength > TEXT_MOST;
 }
 
 function attachmentOf(ws: WebSocket): Attachment | null {
