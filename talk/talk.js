@@ -56,7 +56,10 @@ const params = new URLSearchParams(location.search);
 // A Channel's link (?channel=, as the Portal gives) only says which Channel (#503): a browser
 // that isn't paired or signed in gets the pairing screen and its sign-in, and comes back to
 // that Channel. Joining by name, with the test token, takes ?by-name as well.
+// The Portal's mark (?from=portal, #522): a browser that isn't a Radio yet gets the Radio
+// setup for that Channel, with one button that signs in and joins, not the pairing screen.
 const byName = params.has("by-name");
+const fromPortal = params.get("from") === "portal";
 const debug = params.has("debug");
 const base = safeBase(params.get("base"));
 
@@ -453,6 +456,11 @@ function show(got) {
   if (s.screen === "setup") showPairedSetup(got, { join: true }); // a Channel link joins it (#521)
   else if (s.screen === "empty") showEmpty();
   else if (byName && !paired) showSetup();
+  // A Channel's link from the Portal (#522): a browser that isn't a Radio yet gets the Radio
+  // setup for that Channel, with one button that signs in and joins, not the pairing screen.
+  // A Radio the service has removed (or one signed out there) keeps the pairing screen: it
+  // never signs in by itself.
+  else if (fromPortal && params.get("channel") && !s.forget) showPortalSetup();
   else showPairing();
   return true;
 }
@@ -511,6 +519,7 @@ function showPairedSetup({ radio: name, list }, { join = false } = {}) {
   showToken(false);
   $("signed-in").hidden = !signedIn;
   $("signed-in-line").textContent = signedIn ? signedInLine(signedIn) : "";
+  $("join").textContent = "Join";
   // A Channel link (#521): a Channel this Radio is a Member of is joined at once, with no
   // Join tap. The picker stays when the link names none, or one this Radio isn't a Member of.
   if (join && linkChannel(list, params.get("channel"))) joinAtOnce();
@@ -546,6 +555,7 @@ function showSetup() {
   $("channel").value = params.get("channel") || store.get("channel") || "family";
   showToken(true);
   $("signed-in").hidden = true;
+  $("join").textContent = "Join";
 }
 
 /**
@@ -743,8 +753,9 @@ function act(got, why) {
 setInterval(() => { if (paired && radio) refreshList("hourly"); }, 60 * 60 * 1000);
 
 /**
- * Where a browser starts: back from the site's sign-in, signing in; else its Channel list if
- * it's paired or signed in, else the pairing screen or, with ?channel=, by name.
+ * Where a browser starts: back from the site's sign-in, signing in; else a Channel's link
+ * from the Portal (#522) sets this browser up as a Radio; else its Channel list if it's
+ * paired or signed in, else the pairing screen or, with ?channel=, by name.
  */
 async function begin() {
   if (held) {
@@ -753,6 +764,34 @@ async function begin() {
     return signIn({ back: true });
   }
   return toList();
+}
+
+/**
+ * The Radio setup a Channel's link from the Portal shows (#522): the Channel it's for, the
+ * Radio's name to choose (prefilled with the name this browser used last, else from its
+ * model), and one button that signs in and joins. A browser that is a Radio already goes to
+ * its Channel list (toList), which joins a Channel it's a Member of at once (#521).
+ */
+function showPortalSetup() {
+  leaveChannel();
+  paired = null;
+  store.set("ref", "");
+  showOnly("setup");
+  $("intro").textContent = `This browser will be your Radio, for #${params.get("channel")}.`;
+  $("pair-instead").hidden = true;
+  $("name-label").hidden = false;
+  $("name").required = true;
+  $("channel-label").hidden = true;
+  $("channel").required = false;
+  $("pick-label").hidden = true;
+  $("name").value = store.get("name") || "";
+  $("channel").value = params.get("channel");
+  showToken(false);
+  $("signed-in").hidden = true;
+  // One button: sign in and join. The sign-in goes to the site's sign-in top level holding
+  // the link, and Cloudflare Access's global session issues the sign-in app's token without
+  // a PIN while the Person still passes its policy. The page comes back signed in, on the Channel.
+  $("join").textContent = "Set up this Radio and join";
 }
 
 function render(v) {
@@ -843,6 +882,15 @@ $("setup").addEventListener("submit", async (e) => {
     store.set("channel", $("channel").value.trim());
   }
   store.set("token", $("token").value.trim());
+  // A Channel's link from the Portal (#522): the one button signs in and joins, not the
+  // pairing screen. The sign-in goes to the site's sign-in top level holding the link, and
+  // Cloudflare Access's global session issues the sign-in app's token without a PIN while the
+  // Person still passes its policy. The page comes back signed in, on the Channel.
+  if (fromPortal && params.get("channel")) {
+    holdSignIn(session, { search: location.search, name: $("name").value.trim() });
+    location.assign(new URL(SIGN_IN_PATH, location.href).href);
+    return;
+  }
   startAudio();
   await startMic();
   join();
