@@ -171,6 +171,40 @@ test("quiet within 60 s of the last alerting one for the same Radio and Channel;
   assert.ok(told(on).every((m) => m.quiet === undefined || m.quiet === true), "quiet is present only as true");
 });
 
+// #591: under `wrangler dev --local`, a `transcript` 34 s after its alerting `turn` wasn't
+// quiet. The Account object had been evicted in between, and the quiet timer was only in
+// its memory. The spec's "the service remembers" holds across eviction.
+test("the quiet window survives the Account object being evicted: 34 s on is quiet, 62 s on alerts", async () => {
+  const { w, hall, on } = await home();
+  const sam = await joinByName(w, "hall", "Sam");
+  const time = clock();
+  try {
+    await turn(w, sam, "hall"); // alerts, at 0 s
+    w.evict(FIRST);
+    time.tick(4000 + TRANSCRIPT_WAIT_MS); // no Transcript: it goes 30 s after end, 34 s on
+    await w.object("hall").ch.alarm();
+    await w.object("hall").settle();
+    w.evict(FIRST);
+    time.tick(28_000); // 62 s since the one alert: past the minute, so it alerts
+    await turn(w, sam, "hall");
+    w.evict(FIRST);
+    time.tick(1000); // and that one starts a new minute
+    await turn(w, sam, "hall");
+  } finally {
+    time.restore();
+  }
+  assert.ok(told(on).every((m) => m.ref === hall.ref));
+  assert.deepEqual(
+    told(on).map((m) => [m.event, m.quiet === true]),
+    [
+      ["turn", false],
+      ["transcript", true],
+      ["turn", false],
+      ["turn", true],
+    ],
+  );
+});
+
 test("the 20 a minute is counted with the Radio's pushes, and dropped past it, not queued", async () => {
   const { w, push, hall, radio, on } = await home();
   // A wake token for the hall is no notify token, so the Radio is pushed and told.

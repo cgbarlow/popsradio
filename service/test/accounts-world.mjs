@@ -226,6 +226,11 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
       sql("directory").exec("INSERT OR IGNORE INTO accounts (id, created) VALUES (?, 0)", account);
       sql("directory").exec("INSERT INTO persons (who, account, role) VALUES (?, ?, ?)", who.toLowerCase(), account, role);
     },
+    /**
+     * Evicts Account `id`'s object, as the runtime does to an idle one (#591): its next
+     * call gets a new instance over the same storage, with nothing kept in memory.
+     */
+    evict: (id) => void registers.delete(id),
     /** A fresh service over the same storage, as after a deploy. */
     restart: (more = {}) => world({ ...vars, ...more }, { stores, transcripts, channelCalls, hints, made }),
   };
