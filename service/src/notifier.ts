@@ -12,10 +12,10 @@
 // sends. An adapter per kind turns a target and the payload into that kind's request, and
 // says which answers mean the token is gone, so it is forgotten.
 //
-// Adapters: `apns-ptt` and `apns-alert` are real (src/apns.ts). `fcm` (#481) and
-// `webpush` (#480) are placeholders that are never ready, so GET /radio/push leaves them
-// out and nothing is sent to them; each of those tickets replaces its placeholder with an
-// adapter of the same shape. `elsewhere` (#505) is not an adapter: it goes on a Radio's own
+// Adapters: `apns-ptt` and `apns-alert` are real (src/apns.ts), and so is `fcm` (src/fcm.ts,
+// #481). `webpush` (#480) is a placeholder that is never ready, so GET /radio/push leaves it
+// out and nothing is sent to it; its ticket replaces the placeholder with an adapter of the
+// same shape. `elsewhere` (#505) is not an adapter: it goes on a Radio's own
 // connection, but it shares the Account's limits and quiet rule.
 //
 // A test stands in for every kind with PUSH_TEST, a recorder that answers as the test says,
@@ -23,6 +23,7 @@
 // stands in for `apns-ptt` alone (test/push.test.mjs).
 
 import { alertSenderOf, senderOf } from "./apns.ts";
+import { fcmAdapter } from "./fcm.ts";
 import type { KeptPush, PushKind } from "./radios.ts";
 import { registerOf } from "./which-account.ts";
 
@@ -107,8 +108,7 @@ const notYet = (gone: PushAdapter["gone"]): PushAdapter => ({
 export const ADAPTERS: Record<PushKind, PushAdapter> = {
   "apns-ptt": apnsPtt,
   "apns-alert": apnsAlert,
-  // #481: 404 UNREGISTERED, or 403 SENDER_ID_MISMATCH. Not 400 INVALID_ARGUMENT, which is usually ours.
-  fcm: notYet((a) => (a.status === 404 && a.reason === "UNREGISTERED") || (a.status === 403 && a.reason === "SENDER_ID_MISMATCH")),
+  fcm: fcmAdapter, // src/fcm.ts (#481)
   // #480: 404 for an expired subscription, 410 for one the browser dropped.
   webpush: notYet((a) => a.status === 404 || a.status === 410),
 };
