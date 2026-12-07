@@ -479,7 +479,9 @@ A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from`, `o
 - `role`: on `role changed`, the Person's role after; on `added` by a Person and on an Invite's entries, the role given
 - `order`: on `reordered` only, every Channel's name in the new order. A reorder is one entry about every Channel, so its `ref` and `name` are `null`
 
-**`/admin/channels` is for local checks.** It answers only when the `ADMIN_PLACEHOLDER` var is `on`, and then only with the test token as `?token=`. Otherwise it answers 404 for everything, as if it weren't there. `wrangler.jsonc` never sets the var, so a deploy has it off. Set it for `wrangler dev` only, with `--var ADMIN_PLACEHOLDER:on` (CI does) or a line in `.dev.vars`. Under `wrangler dev`, the request's host is the deployed domain, so the service can't use the host to tell this laptop from production.
+**`/admin/channels` is for local checks.** It answers only when the `ADMIN_PLACEHOLDER` var is `on`, and then only with the test token as `?token=`. Otherwise it answers 404 for everything, as if it weren't there. `wrangler.jsonc` never sets the var, so a deploy has it off. Set it for `wrangler dev` only, with `--var ADMIN_PLACEHOLDER:on` (CI does) or a line in `.dev.vars`. Under `wrangler dev` the Worker sees every request as for `localhost` (`dev.host` in `wrangler.jsonc`), whatever host it came to.
+
+**The dev-only switches answer only on localhost (#572).** `ADMIN_PLACEHOLDER`, `ACCESS_CERTS_URL` and `FAKE_TRANSCRIPT` are for `wrangler dev` on this machine. With any of them set (to anything but empty), a request whose host isn't `localhost` or `127.0.0.1` gets **500 `The service is misconfigured`** on every route, and nothing is done; the Worker logs which are set, once. So one set on the deployed service by mistake, as a var or a `wrangler secret put`, shuts it rather than opening it. `test/dev-only-vars.mjs` fails if `wrangler.jsonc`'s vars set any of them: CI runs it, and `npm run deploy` runs it first. `test/dev-only.test.mjs` and `test/dev-only-vars.test.mjs` cover both.
 
 ```
 curl 'http://127.0.0.1:8787/admin/channels?token=<token>'

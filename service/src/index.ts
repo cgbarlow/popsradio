@@ -16,6 +16,7 @@ import { radioSignIn, radioSignOut } from "./sign-in";
 import { betaPublic, stewardApi } from "./beta";
 import { addPaused } from "./quota";
 import { closedJoin } from "./closed";
+import { devOnlyRefusal } from "./dev-only";
 
 export { Channel } from "./channel";
 export { Account } from "./account";
@@ -131,6 +132,8 @@ const MATCHES = ROUTES.map((r) => ({ route: r, re: new RegExp(`^${r.path.split("
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const refused = devOnlyRefusal(url, env);
+    if (refused) return refused;
     const route = MATCHES.find((m) => m.re.test(url.pathname))?.route;
     if (!route) return new Response("Not found\n", { status: 404 });
     return route.handle(request, env, url);
