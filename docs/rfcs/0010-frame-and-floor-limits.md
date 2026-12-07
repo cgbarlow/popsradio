@@ -1,6 +1,6 @@
 # RFC 0010: Limits on Frames, text messages, seq and the Floor re-take
 
-Status: draft
+Status: accepted
 Issue: #580
 Authors: Chris Barlow (drafted by Chris's agent, for #564)
 
@@ -131,4 +131,14 @@ All in the service lane, beside the existing Floor and Frame tests:
 
 ## Decision
 
-Empty while in draft.
+Accepted on 8 December 2026 by Chris Barlow and Richard Fortune. PR #582 brought it in as a draft.
+
+The open questions, each settled as recommended:
+
+1. A Frame budget of 100 at `granted`, plus 100 a second.
+2. No byte budget for now; a later RFC can add one if the logs show floods.
+3. 4 KB (`JSON_BODY_MOST`) for a text message.
+4. An oversized text message closes the connection with 1009 `too big`.
+5. Drop a Frame whose `seq` runs more than 50 ahead of the Frames forwarded; a `seq` going back or repeating is left out of this RFC.
+6. A 500 ms re-take hold-off, for any end reason.
+7. It stays `overline.v1`, with `too big` under the first Versioning exception.
