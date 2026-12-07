@@ -163,7 +163,9 @@ export async function notify(env: Env, account: string, e: TurnEvent): Promise<v
   // After the pushes are chosen, so a wake push's quiet timer is started first (#505).
   const elsewhere = tellElsewhere(env, account, e);
   // As RFC 0005's service always said: a line for the pushes a missing key held back.
-  for (const [kind, n] of Object.entries(unready)) console.log(`push: skipped ${n}, ${kind} not configured${kind.startsWith("apns") ? " (APNS_KEY_P8, APNS_KEY_ID, APPLE_TEAM_ID unset)" : ""}`);
+  // With the event and Turn id the push would have carried (never a token), so the smoke checks
+  // under `wrangler dev`, where no kind is configured, can look the Turn up (#533).
+  for (const [kind, n] of Object.entries(unready)) console.log(`push: skipped ${n}, ${kind} not configured${kind.startsWith("apns") ? " (APNS_KEY_P8, APNS_KEY_ID, APPLE_TEAM_ID unset)" : ""}: ${e.event} ${e.turn}`);
   await Promise.all(
     targets.map(async ({ target, quiet }) => {
       const adapter = adapterOf(env, target.kind);

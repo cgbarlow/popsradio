@@ -8,8 +8,13 @@
 // needs ADMIN_PLACEHOLDER on, as the smoke checks do. A code's ten minutes and the hourly
 // limits are in the unit tests (radios.test.mjs), with a clock they control.
 
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { testRadio } from "./pair-radio.mjs";
-import { BASE, TOKEN, sleep, radio as testMember } from "./radio.mjs";
+import { BASE, TOKEN, sleep, frame, radio as testMember } from "./radio.mjs";
+import { wav } from "./recorder.mjs";
+
+// The wrangler dev log, as smoke.mjs reads it: $WRANGLER_LOG, or wrangler-dev.log here, where CI writes it.
+const WRANGLER_LOG = process.env.WRANGLER_LOG ?? new URL("../wrangler-dev.log", import.meta.url).pathname;
 
 let passed = 0;
 let failed = 0;
@@ -129,6 +134,46 @@ if (await notifyTalker.opened) {
   check(!!(await notifyTalker.waitFor((m) => m.t === "end")), "and ends at once, its transcript push waiting on the words");
   await notifyTalker.close();
 } else check(false, "a Member joins the kitchen to take a second Turn");
+
+// Looking up a Turn by the id its push carried (#533, protocol "Looking Up a Turn"). No push
+// kind is configured under `wrangler dev`, so the id is read from the service's log line for
+// the push it skipped: `push: skipped 1, apns-ptt not configured (...): turn <id>`.
+const lookup = (turn, more = "") => radio.request("GET", "/transcripts", undefined, { query: `ref=${kitchen.ref}&turn=${turn}${more}` });
+if (existsSync(WRANGLER_LOG)) {
+  const from = statSync(WRANGLER_LOG).size;
+  const looked = testMember(kitchen.name, `Pat ${RUN}`);
+  if (await looked.opened) {
+    const me = (await looked.waitFor((m) => m.t === "joined"))?.you;
+    looked.send({ t: "floor" });
+    await looked.waitFor((m) => m.t === "granted");
+    looked.ws.send(frame(me, 5, 0));
+    let id = null;
+    for (let i = 0; i < 50 && !id; i++, await sleep(100)) id = readFileSync(WRANGLER_LOG).subarray(from).toString().match(/push: skipped \d+, apns-ptt [^\n]*: turn ([0-9a-f]{16})/)?.[1] ?? null;
+    check(!!id, `the Turn's push carries its id (${id}), logged as skipped here`);
+    const talking = await lookup(id);
+    check(talking.status === 200 && JSON.stringify(talking.body) === JSON.stringify({ turn: { name: `Pat ${RUN}`, state: "talking" } }), `the paired Radio looks it up while it goes on: ${JSON.stringify(talking.body)}`);
+    looked.send({ t: "end" });
+    await looked.waitFor((m) => m.t === "end");
+    const ended = await lookup(id);
+    check(ended.status === 200 && ended.body?.turn?.state === "ended" && Number.isInteger(ended.body.turn.at) && !("text" in ended.body.turn), `and once it ends, before its words: ${JSON.stringify(ended.body)}`);
+    const said = await fetch(`${BASE}/transcribe?token=${encodeURIComponent(TOKEN ?? "")}&channel=${kitchen.name}&who=${me}&spurt=5`, { method: "POST", body: wav(new Int16Array(16000)), headers: { "Content-Type": "audio/wav" } });
+    const words = said.status === 200 ? (await said.json()).text : null;
+    const transcript = await looked.waitFor((m) => m.t === "transcript");
+    const found = await lookup(id);
+    check(
+      !!words && JSON.stringify(found.body) === JSON.stringify({ turn: { name: `Pat ${RUN}`, state: "ended", at: transcript?.at, text: words } }),
+      `and with its Transcript, its words and the Transcript's at: ${JSON.stringify(found.body)}`,
+    );
+    if (said.status === 502) console.log("        (502: no Workers AI here. Start wrangler dev with --var FAKE_TRANSCRIPT:<words>)");
+    await looked.close();
+  } else check(false, "a Member joins the kitchen to take a Turn to look up");
+} else console.log("  (skipped the Turn lookup by a push's id: no wrangler dev log to read; set WRANGLER_LOG)");
+const unknown = await lookup("0123456789abcdef");
+check(unknown.status === 200 && JSON.stringify(unknown.body) === '{"turn":null}', "an id the Channel doesn't know is {turn: null}");
+const badTurn = await lookup("NOT-A-TURN-ID-16");
+check(badTurn.status === 400 && badTurn.body?.error === "Bad channel, ref, before or turn", "a turn that isn't 16 lowercase hex characters is 400");
+check((await lookup("0123456789abcdef", "&before=1")).status === 400, "turn with before is 400");
+
 const notifyCleared = await radio.request("POST", "/radio/push", { kind: "webpush", token: null });
 check(notifyCleared.status === 200 && notifyCleared.body?.state === "cleared", "null with any notify kind clears the notify token: 200 cleared");
 

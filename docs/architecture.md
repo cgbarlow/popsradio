@@ -90,7 +90,7 @@ All storage is Durable Objects with SQLite (migrations `v1` Channel, `v2` Accoun
 
 - **One Directory,** for the whole service: the index that says which Accounts a Person is in, and with what role; which Account a paired Radio key is in, and its Person; keys still waiting to be added, with their Pairing codes; Invites; beta Applications with Stewards' notes; the Steward record; and the Access group sync's state (when the next sync is due, the emails last synced, and the last outcome). It never holds Channels, Transcripts or a Radio's details.
 - **One Account object for each Account,** its register: its Channels (reference, name, order, archived, and which Channel object holds each), its Persons and their roles (the truth; the Directory only indexes them), its Radios and their push tokens, its region, its daily quota and usage, whether it is suspended or being deleted, and its record of changes.
-- **One Channel object for each Channel:** the Members on it now, the Floor, the kept Transcripts, whether it is Private, and, in memory only, the last Turn's Frames.
+- **One Channel object for each Channel:** the Members on it now, the Floor, the kept Transcripts (each with its Turn's id, #533), whether it is Private, and, in memory only, the last Turn's Frames and the id, Talker's name and end time of the last 20 Turns, for 10 minutes after each one's end, to answer a lookup of a Turn by its id.
 
 The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, Turnstile's secret, Mailjet's key pair, the Access API token, the scripts' service-token ids) are Worker secrets, never in the repo. Each Account's register also counts the emails it sent in the last 24 hours, for the outbox's limit of 20.
 
@@ -118,7 +118,7 @@ flowchart LR
     C2["the Floor"]
     C3["kept Transcripts"]
     C4["Private or Transcribe"]
-    C5["last Turn's Frames<br/>(memory only)"]
+    C5["last Turn's Frames, last 20 Turns' ids<br/>(memory only)"]
   end
   D -->|"names the Account"| A
   A -->|"names the object"| C
