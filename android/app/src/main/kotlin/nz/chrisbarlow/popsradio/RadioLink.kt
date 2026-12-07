@@ -232,10 +232,14 @@ class RadioLink(
         return words.lowercase() in known
     }
 
-    /** The WebSocket join by reference (RFC 0004): signed, with the token while it lasts, and no name. */
-    fun joinUrl(ref: String, token: String): String =
+    /**
+     * The WebSocket join by reference (RFC 0004): signed, with the token while it lasts, and no name.
+     * [replay] asks for the Channel's kept Turn from its start (`replay=1`, docs/protocol.md
+     * "Hearing a Turn from Its Start"), inside the signed query.
+     */
+    fun joinUrl(ref: String, token: String, replay: Boolean = false): String =
         // TEMPORARY(hack day): the shared test token, inside the signed query.
-        sign("GET", "$wss/ref/${enc(ref)}/ws?token=${enc(token)}", null)
+        sign("GET", "$wss/ref/${enc(ref)}/ws?token=${enc(token)}" + (if (replay) "&replay=1" else ""), null)
 
     /** `POST /transcribe` by reference, signed over the WAV. */
     fun transcribeUrl(token: String, ref: String, who: Int, spurt: Int, wav: ByteArray): String =

@@ -6,8 +6,11 @@ package nz.chrisbarlow.popsradio
  * set over adb, remembered across restarts, and can always go back to codec 0 without
  * a rebuild:
  *
- *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es codec 1   # send Opus
- *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es codec 0   # send raw PCM again
+ *   adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver --es codec 1   # send Opus
+ *   adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver --es codec 0   # send raw PCM again
+ *
+ * That's the R1's adb-only broadcast (#557, [AdbSettings]). The phone flavour has no switch:
+ * its Turns go out as Opus (codec 1).
  *
  * It takes effect from the next press. Whatever it says, the R1 plays both codecs.
  */
