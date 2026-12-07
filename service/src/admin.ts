@@ -208,7 +208,7 @@ import type { Account, AddRefusal, Change, ChannelEntry, Deleting, Move, MoveRef
 import type { Refused } from "./radios.ts";
 import { paired } from "./radio.ts";
 import { CHANNEL_RE, plainText } from "./params.ts";
-import { CODE_MISSES_AN_HOUR, MOST_INVITES, MOST_PERSONS } from "./limits.ts";
+import { MOST_INVITES, MOST_PERSONS } from "./limits.ts";
 import { hasTestToken, identify } from "./identity.ts";
 import { notFromSite } from "./from-site.ts";
 import { ACCOUNT_HEADER, accountOf, directory, registerOf, seatOf } from "./which-account.ts";
@@ -472,7 +472,7 @@ async function addRadio(c: Ctx): Promise<Response> {
   }
   const wait = await codeWait(c);
   if (wait) return wait;
-  const refused = (why: keyof typeof RADIO_REFUSED) => missed(c, why).then(() => refusedRadio(why));
+  const noRadio = (why: keyof typeof RADIO_REFUSED) => missed(c, why).then(() => refusedRadio(why));
   const own = await c.reg.addRadio(b.code, b.name, chosen, c.by);
   if (typeof own !== "string") {
     // Added again with Channels of its own, it follows no Person now (#340).
@@ -482,11 +482,11 @@ async function addRadio(c: Ctx): Promise<Response> {
   if (own !== "no code") return refusedRadio(own);
   const dir = directory(c.env);
   const peeked = await dir.peekCode(b.code);
-  if (typeof peeked === "string") return refused(peeked);
+  if (typeof peeked === "string") return noRadio(peeked);
   const unfit = await c.reg.checkClaim(b.name, chosen);
   if (unfit !== null) return refusedRadio(unfit);
   const waiting = await dir.claimCode(b.code, c.account);
-  if (typeof waiting === "string") return refused(waiting);
+  if (typeof waiting === "string") return noRadio(waiting);
   const added = await c.reg.adopt(waiting, b.name, chosen, c.by);
   if (typeof added !== "string") {
     paired(waiting.key); // this Worker may have just found the key in no Account

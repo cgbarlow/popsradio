@@ -220,7 +220,7 @@ export interface Mine {
   radios: RadioEntry[];
 }
 
-/** Why adding a Person was refused (#338): they're in the Account already, or a Channel given isn't in it. */
+/** Why adding a Person was refused (#338): they're in the Account already, a Channel given isn't in it, or it has MOST_PERSONS. */
 export type AddRefusal = "in already" | "bad channels" | "full";
 
 // Today's Channels, moved into the first Account only, with the objects that hold their
