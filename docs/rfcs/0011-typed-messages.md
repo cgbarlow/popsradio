@@ -87,7 +87,7 @@ It has the fields of `transcript` but `spurt`, so a Radio can show it with the s
 >
 > Otherwise it sets `at` to the time it got the Note, moved on by a millisecond while a Transcript or Note of this Channel already has that `at`, and sends a `note` message ({{note}}) to every Member on the Channel, the sender included. A Radio MUST NOT send a `text` over 500 characters; the 4,096-byte limit on a Radio's text messages ({{control-messages}}) applies as to any message.
 >
-> **The sender's own `note` is its receipt.** A Radio knows its Note was sent when the `note` with its own sender id and the same `text` comes back. A Radio that sees none within 5 seconds treats the Note as not sent. A service that predates Notes ignores `note`, so a Radio sees no receipt and says so.
+> **The sender's own `note` is its receipt.** A Radio knows its Note was sent when a `note` comes back with its own sender id and its `text` made one line as the service makes it. A Radio that sees none within 5 seconds treats the Note as not sent. A service that predates Notes ignores `note`, so a Radio sees no receipt and says so.
 >
 > **Keeping Notes.** Unless the Channel is Private, the service keeps each Note with the Channel's Transcripts, words only, for as long as it keeps them ({{keeping-transcripts}}). A Note is in the Channel's `transcripts` list on joining ({{transcripts-list}}) and in `/transcripts` answers ({{older-transcripts}}), among the Transcripts in order of `at`, shaped like a `note` message without its `t` and with `"note":true`:
 >
