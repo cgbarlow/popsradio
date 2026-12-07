@@ -126,7 +126,7 @@ flowchart LR
 
 ## A Turn
 
-A Radio sends `floor` when the talk button goes down, and starts capturing straight away, so the Pre-roll keeps the first word. The Channel's object grants the Floor if it is free, tells the other Members who is talking, and passes each Frame on, byte for byte. If the Channel has Radios that registered a push token and aren't on it now, it wakes them through APNs without holding up `granted`. After `end`, the Talker's Radio sends its own recording to `/transcribe`, unless the Channel is Private. The Worker asks Workers AI's Whisper for the words, and the Channel's object keeps the Transcript and sends it to every Member. The Channel's object never reads audio. [Overline](protocol.md) has the rules: Turn-Taking, Transcripts, Private and Waking a Radio.
+A Radio sends `floor` when the talk button goes down, and starts capturing straight away, so the Pre-roll keeps the first word. The Channel's object grants the Floor if it is free, tells the other Members who is talking, and passes each Frame on, byte for byte. At `granted` it makes the Turn's id and hands a `turn` event to the notifier ([`service/src/notifier.ts`](../service/src/notifier.ts), #479), which asks the Account's register for the push tokens it goes to and sends each through its kind's adapter, without holding up `granted`. Once the Turn's Transcript is sent, or at `end` when none will come, or 30 seconds after `end`, it hands over a `transcript` event the same way, for Radios set to `words`. After `end`, the Talker's Radio sends its own recording to `/transcribe`, unless the Channel is Private. The Worker asks Workers AI's Whisper for the words, and the Channel's object keeps the Transcript and sends it to every Member. The Channel's object never reads audio. [Overline](protocol.md) has the rules: Turn-Taking, Transcripts, Private and Waking a Radio.
 
 ```mermaid
 sequenceDiagram
@@ -140,7 +140,7 @@ sequenceDiagram
   T->>C: {"t":"floor"} (button down, Pre-roll starts)
   C->>T: {"t":"granted"}
   C->>L: {"t":"talking","who":1}
-  C-->>P: wake Radios with a push token that aren't on (not waited for)
+  C-->>P: turn push to Radios with a token that aren't on (not waited for)
   loop every 20 ms while the button is held
     T->>C: a binary Frame (Pre-roll first, from seq 0)
     C->>L: the same bytes
@@ -154,6 +154,7 @@ sequenceDiagram
   W->>C: keep and send the Transcript
   C->>T: {"t":"transcript",...}
   C->>L: {"t":"transcript",...}
+  C-->>P: transcript push to Radios set to words (not waited for)
 ```
 
 A Turn also ends after 1.5 seconds with no Frames, after 60 seconds, or when the Talker's connection closes. While an Account is past its daily quota, `/transcribe` answers 429 and the Channel hears `paused` ([RFC 0007](rfcs/0007-transcripts-paused.md)); while it is suspended or being deleted, joins and Transcripts are refused ([RFC 0008](rfcs/0008-account-closed.md)).
@@ -256,5 +257,5 @@ The site publishes itself from `main`. The Worker is deployed by hand, with `npm
 
 Planned, not built:
 
-- **Notifications through the push path:** [RFC 0009](rfcs/0009-notifications.md), accepted and folded into [Overline](protocol.md#waking-and-notifying-a-radio) by #517, and not yet built. FCM and Web Push join the outside services the Worker calls when [#481](https://github.com/cgbarlow/popsradio/issues/481) and [#480](https://github.com/cgbarlow/popsradio/issues/480) add the code.
+- **Notifications through the push path:** [RFC 0009](rfcs/0009-notifications.md), accepted and folded into [Overline](protocol.md#waking-and-notifying-a-radio) by #517. The notifier, the new kinds' registration and `apns-alert` are built (#479); FCM and Web Push join the outside services the Worker calls when [#481](https://github.com/cgbarlow/popsradio/issues/481) and [#480](https://github.com/cgbarlow/popsradio/issues/480) add the code.
 - **Its own domain** before the beta ([#437](https://github.com/cgbarlow/popsradio/issues/437)), in place of the two `chrisbarlow.nz` hosts.

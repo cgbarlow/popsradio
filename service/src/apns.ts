@@ -1,5 +1,6 @@
-// The APNs sender (#312, protocol "When the Service Pushes"): one Push to Talk push to one
-// device, as an HTTP request to Apple's Push Notification service, with token-based auth.
+// The APNs senders (#312, #479, protocol "Each Kind's Request"): one Push to Talk push
+// (`apns-ptt`), or one ordinary notification (`apns-alert`), to one device, as an HTTP
+// request to Apple's Push Notification service, with token-based auth. Both share the JWT.
 //
 // The ApnsSender interface is the seam: tests hand the Worker a fake APNs as the APNS
 // binding (test/push.test.mjs), and test this sender against a stand-in for fetch
@@ -20,6 +21,9 @@
 /** The app's bundle id with `.voip-ptt` added: the service's setting, not the Radio's. APNS_TOPIC overrides it. */
 export const TOPIC = "nz.chrisbarlow.popsradio.voip-ptt";
 
+/** The app's bundle id, for an ordinary notification (RFC 0009). APNS_ALERT_TOPIC overrides it. */
+export const ALERT_TOPIC = "nz.chrisbarlow.popsradio";
+
 const HOSTS = { production: "https://api.push.apple.com", sandbox: "https://api.sandbox.push.apple.com" };
 
 /** How long a JWT is reused: under Apple's hour, over its 20 minutes. */
@@ -32,7 +36,14 @@ export type ApnsEnv = "production" | "sandbox";
 export interface Push {
   token: string;
   env: ApnsEnv;
-  payload: { ref: string };
+  payload: object;
+}
+
+/** One ordinary notification (RFC 0009): its payload is the push payload, `quiet` on a quiet update. */
+export interface AlertPush {
+  token: string;
+  env: ApnsEnv;
+  payload: { ref: string; event: "turn" | "transcript"; turn: string; quiet?: true };
 }
 
 /** What APNs answered: its status (0 if it couldn't be reached) and, for a refusal, its reason. */
@@ -46,12 +57,18 @@ export interface ApnsSender {
   send(push: Push): Promise<ApnsAnswer>;
 }
 
+/** Sends one ordinary notification. Never throws: a push that couldn't go comes back as status 0. */
+export interface ApnsAlertSender {
+  send(push: AlertPush): Promise<ApnsAnswer>;
+}
+
 /** The secrets and setting the sender needs. */
 export interface ApnsConfig {
   APNS_KEY_P8: string;
   APNS_KEY_ID: string;
   APPLE_TEAM_ID: string;
   APNS_TOPIC?: string;
+  APNS_ALERT_TOPIC?: string;
 }
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -59,19 +76,23 @@ type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 /** JWTs in use in this isolate, by the key they're signed with. */
 const jwts = new Map<string, { jwt: string; at: number }>();
 
+/** The key a JWT is kept under: the team, key id and .p8. */
+const jwtKey = (config: ApnsConfig): string => `${config.APPLE_TEAM_ID}\n${config.APNS_KEY_ID}\n${config.APNS_KEY_P8}`;
+
+/** A provider token for `config`, reused for under an hour, made again when it has expired. */
+async function providerToken(config: ApnsConfig, at: number): Promise<string> {
+  const id = jwtKey(config);
+  const kept = jwts.get(id);
+  if (kept && at - kept.at < JWT_MS) return kept.jwt;
+  const made = await signJwt(config, at);
+  jwts.set(id, { jwt: made, at });
+  return made;
+}
+
 /** A sender that sends with `fetchFn` (the runtime's fetch by default), timed by `now`. */
 export function apnsSender(config: ApnsConfig, fetchFn: Fetch = (u, i) => fetch(u, i), now: () => number = Date.now): ApnsSender {
-  const id = `${config.APPLE_TEAM_ID}\n${config.APNS_KEY_ID}\n${config.APNS_KEY_P8}`;
+  const id = jwtKey(config);
   const topic = config.APNS_TOPIC || TOPIC;
-
-  async function jwt(): Promise<string> {
-    const kept = jwts.get(id);
-    if (kept && now() - kept.at < JWT_MS) return kept.jwt;
-    const at = now();
-    const made = await signJwt(config, at);
-    jwts.set(id, { jwt: made, at });
-    return made;
-  }
 
   return {
     async send(push) {
@@ -79,7 +100,7 @@ export function apnsSender(config: ApnsConfig, fetchFn: Fetch = (u, i) => fetch(
         const r = await fetchFn(`${HOSTS[push.env]}/3/device/${push.token}`, {
           method: "POST",
           headers: {
-            authorization: `bearer ${await jwt()}`,
+            authorization: `bearer ${await providerToken(config, now())}`,
             "apns-push-type": "pushtotalk",
             "apns-topic": topic,
             "apns-priority": "10",
@@ -94,6 +115,53 @@ export function apnsSender(config: ApnsConfig, fetchFn: Fetch = (u, i) => fetch(
         return reason === undefined ? { status: r.status } : { status: r.status, reason };
       } catch (e) {
         // A runtime may put the URL, and so the device token, in the message: never logged.
+        const reason = (e instanceof Error ? e.message : String(e)).split(push.token).join("<token>");
+        console.error(`push: APNs unreachable (${push.env}): ${reason}`);
+        return { status: 0, reason };
+      }
+    },
+  };
+}
+
+/** The alert body: a fallback that says nothing private, and the payload's own fields beside `aps` (RFC 0009). */
+function alertBody(payload: AlertPush["payload"]): string {
+  const quiet = payload.quiet === true;
+  const aps = {
+    alert: { title: "Pop's Radio", body: payload.event === "turn" ? "Someone is talking" : "Someone spoke" },
+    "mutable-content": 1,
+    "thread-id": payload.ref,
+    ...(quiet ? { "interruption-level": "passive" } : { sound: "default" }),
+  };
+  return JSON.stringify({ aps, ...payload });
+}
+
+/** A sender for ordinary notifications (RFC 0009), as apnsSender() is for Push to Talk. */
+export function apnsAlertSender(config: ApnsConfig, fetchFn: Fetch = (u, i) => fetch(u, i), now: () => number = Date.now): ApnsAlertSender {
+  const id = jwtKey(config);
+  const topic = config.APNS_ALERT_TOPIC || ALERT_TOPIC;
+
+  return {
+    async send(push) {
+      try {
+        const at = now();
+        const r = await fetchFn(`${HOSTS[push.env]}/3/device/${push.token}`, {
+          method: "POST",
+          headers: {
+            authorization: `bearer ${await providerToken(config, at)}`,
+            "apns-push-type": "alert",
+            "apns-topic": topic,
+            "apns-priority": push.payload.quiet ? "5" : "10",
+            "apns-expiration": String(Math.floor(at / 1000) + 3600),
+            "apns-collapse-id": push.payload.ref,
+            "content-type": "application/json",
+          },
+          body: alertBody(push.payload),
+        });
+        if (r.status === 200) return { status: 200 };
+        const reason = await reasonOf(r);
+        if (r.status === 403 && /ProviderToken/.test(reason ?? "")) jwts.delete(id);
+        return reason === undefined ? { status: r.status } : { status: r.status, reason };
+      } catch (e) {
         const reason = (e instanceof Error ? e.message : String(e)).split(push.token).join("<token>");
         console.error(`push: APNs unreachable (${push.env}): ${reason}`);
         return { status: 0, reason };
@@ -134,4 +202,15 @@ export function senderOf(env: Env): ApnsSender | null {
   if (e.APNS) return e.APNS;
   if (!e.APNS_KEY_P8 || !e.APNS_KEY_ID || !e.APPLE_TEAM_ID) return null;
   return apnsSender({ APNS_KEY_P8: e.APNS_KEY_P8, APNS_KEY_ID: e.APNS_KEY_ID, APPLE_TEAM_ID: e.APPLE_TEAM_ID, APNS_TOPIC: e.APNS_TOPIC });
+}
+
+/**
+ * The service's ordinary-notification sender: the APNS_ALERT stand-in if there is one
+ * (tests), otherwise one that sends with the APNs secrets; null while any is unset.
+ */
+export function alertSenderOf(env: Env): ApnsAlertSender | null {
+  const e = env as Env & Partial<ApnsConfig> & { APNS_ALERT?: ApnsAlertSender };
+  if (e.APNS_ALERT) return e.APNS_ALERT;
+  if (!e.APNS_KEY_P8 || !e.APNS_KEY_ID || !e.APPLE_TEAM_ID) return null;
+  return apnsAlertSender({ APNS_KEY_P8: e.APNS_KEY_P8, APNS_KEY_ID: e.APNS_KEY_ID, APPLE_TEAM_ID: e.APPLE_TEAM_ID, APNS_ALERT_TOPIC: e.APNS_ALERT_TOPIC });
 }

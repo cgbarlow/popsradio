@@ -55,7 +55,9 @@ import { DurableObject } from "cloudflare:workers";
 import { DELETE_MS } from "./clock.ts";
 import { EMAILS_A_DAY } from "./outbox.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
-import { Radios, type KeptPush, type PushToken, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
+import { familyOf, isQuiet, PUSH_LIMIT, startsQuietTimer, wants } from "./push-rules.ts";
+import type { PushEvent } from "./notifier.ts";
+import { Radios, type KeptPush, type PushKind, type PushToken, type WebPushSubscription, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
@@ -278,9 +280,8 @@ interface Row {
   [key: string]: SqlStorageValue;
 }
 
-/** RFC 0005's limits: 10 Push token registrations a minute from a key, and 20 pushes a minute to a Radio. */
+/** RFC 0005's limit: 10 Push token registrations a minute from a key. The pushes' own are in push-rules.ts. */
 const REGISTER_LIMIT = 10;
-const PUSH_LIMIT = 20;
 const MINUTE = 60_000;
 
 /**
@@ -309,6 +310,8 @@ export class Account extends DurableObject<Env> {
   private registrations = new Map<string, number[]>();
   /** When each Radio was pushed to, in the last minute (#312). */
   private pushes = new Map<string, number[]>();
+  /** When each Radio last had an alerting push for a Channel: RFC 0009's quiet rule, by `radio\nref`. In memory, as `pushes` is. */
+  private lastAlert = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -517,12 +520,12 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
-   * POST /radio/push from the paired Radio `radio`, signed with `key` (#312, RFC 0005): its
-   * Push token registered, replacing any it had, or cleared with null. "no channel" if the
-   * token's Channel isn't on its list; `retryAfter` (seconds) past 10 a minute from the key.
-   * The limit is kept in memory, as allowList()'s is.
+   * POST /radio/push from the paired Radio `radio`, signed with `key` (#312, RFC 0005; RFC
+   * 0009): its token registered for its family, replacing any it had of that family, or
+   * cleared with null. "no channel" if a Channel it names isn't on its list; `retryAfter`
+   * (seconds) past 10 a minute from the key. The limit is kept in memory, as allowList()'s is.
    */
-  registerPush(radio: string, key: string, push: PushToken | null): "registered" | "cleared" | "no channel" | "unknown" | { retryAfter: number } {
+  registerPush(radio: string, key: string, push: PushToken | { kind: PushKind; token: null }): "registered" | "cleared" | "no channel" | "unknown" | { retryAfter: number } {
     const wait = overLimit(this.registrations, key, REGISTER_LIMIT, Date.now());
     if (wait !== null) return { retryAfter: wait };
     return this.radios.setPush(radio, push);
@@ -534,20 +537,39 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
-   * The Push tokens to push to for a Turn granted on the Channel `channel` (#312): each one
-   * registered for it, but not those of the Radios `on` it now, nor of a Radio pushed to 20
-   * times in the last minute, whose push is dropped. `count`: false while there is no way to
-   * send, so pushes that never went don't use up a Radio's 20.
+   * The tokens to push to for `event` on the Channel `channel` (RFC 0009, push-rules.ts),
+   * each with whether it is a quiet update; none while the Account is closed. Never to a
+   * Radio `on` the Channel now or to the `talker`'s Radio. Only kinds this deployment can
+   * send (`ready`) are chosen, counted against a Radio's 20 a minute, and start its quiet
+   * timer; the others are only counted in `unready`, by kind, for the log. Past 20 a minute
+   * to a Radio, its push is dropped.
    */
-  toWake(channel: string, on: string[], count = true): KeptPush[] {
-    if (this.closed()) return []; // no push while the Account is closed (#447)
+  pushTargets(event: PushEvent, channel: string, on: string[], talker: string | null, ready: PushKind[]): { targets: { target: KeptPush; quiet: boolean }[]; unready: Partial<Record<PushKind, number>> } {
+    const targets: { target: KeptPush; quiet: boolean }[] = [];
+    const unready: Partial<Record<PushKind, number>> = {};
+    if (this.closed()) return { targets, unready }; // no push while the Account is closed (#447)
     const now = Date.now();
-    const all = this.radios.pushFor(channel, on);
-    return count ? all.filter((t) => overLimit(this.pushes, t.radio, PUSH_LIMIT, now) === null) : all;
+    const all = this.radios.pushForChannel(channel);
+    const skip = new Set(on);
+    if (talker !== null) skip.add(talker);
+    const woken = new Set(all.filter((t) => familyOf(t.kind) === "wake" && t.ref === channel).map((t) => t.radio));
+    for (const target of all) {
+      if (skip.has(target.radio) || !wants(target, event, channel, woken)) continue;
+      if (!ready.includes(target.kind)) {
+        unready[target.kind] = (unready[target.kind] ?? 0) + 1;
+        continue;
+      }
+      if (overLimit(this.pushes, target.radio, PUSH_LIMIT, now) !== null) continue;
+      const key = `${target.radio}\n${channel}`;
+      const quiet = isQuiet(target.kind, this.lastAlert.get(key), now);
+      if (startsQuietTimer(target.kind, quiet)) this.lastAlert.set(key, now);
+      targets.push({ target, quiet });
+    }
+    return { targets, unready };
   }
 
-  /** Forgets the Radio `radio`'s Push token if it is still `token`: APNs said it is no good. */
-  forgetPush(radio: string, token: string): void {
+  /** Forgets the Radio `radio`'s Push token if it is still `token`: the kind said it is gone. */
+  forgetPush(radio: string, token: string | WebPushSubscription): void {
     this.radios.forgetPush(radio, token);
   }
 
@@ -1124,6 +1146,7 @@ export class Account extends DurableObject<Env> {
     this.lastList.clear();
     this.registrations.clear();
     this.pushes.clear();
+    this.lastAlert.clear();
     console.log("account erased");
     return true;
   }

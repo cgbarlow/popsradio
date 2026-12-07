@@ -113,6 +113,25 @@ const cleared = await radio.request("POST", "/radio/push", { kind: "apns-ptt", t
 check(cleared.status === 200 && cleared.body?.state === "cleared", "null clears it: 200 cleared");
 await radio.request("POST", "/radio/push", { kind: "apns-ptt", token: PTT, env: "sandbox", ref: kitchen.ref });
 
+// A notify token beside it (#479, RFC 0009): one per family, for its whole Channel list.
+const kinds = await radio.request("GET", "/radio/push");
+check(kinds.status === 200 && Array.isArray(kinds.body?.kinds) && !kinds.body.kinds.includes("fcm"), "GET /radio/push lists the kinds it sends to: 200, and no fcm without its adapter");
+const notifyReg = await radio.request("POST", "/radio/push", { kind: "fcm", token: `fcm-${RUN}`, refs: [kitchen.ref], notify: "words" });
+check(notifyReg.status === 200 && notifyReg.body?.state === "registered", "the Radio registers a notify token for its Channels beside its wake token: 200 registered");
+const wrongField = await radio.request("POST", "/radio/push", { kind: "fcm", token: `fcm-${RUN}`, refs: [kitchen.ref], ref: kitchen.ref });
+check(wrongField.status === 400 && wrongField.body?.error === "Bad push", "apns-ptt's ref with fcm is 400 Bad push");
+const notifyTalker = testMember(kitchen.name, `Talker ${RUN}`);
+if (await notifyTalker.opened) {
+  await notifyTalker.waitFor((m) => m.t === "joined");
+  notifyTalker.send({ t: "floor" });
+  check(!!(await notifyTalker.waitFor((m) => m.t === "granted")), "a Turn is still granted at once with both tokens registered");
+  notifyTalker.send({ t: "end" });
+  check(!!(await notifyTalker.waitFor((m) => m.t === "end")), "and ends at once, its transcript push waiting on the words");
+  await notifyTalker.close();
+} else check(false, "a Member joins the kitchen to take a second Turn");
+const notifyCleared = await radio.request("POST", "/radio/push", { kind: "webpush", token: null });
+check(notifyCleared.status === 200 && notifyCleared.body?.state === "cleared", "null with any notify kind clears the notify token: 200 cleared");
+
 // Removed: refused for good.
 check((await admin(`/radios/${added.body?.ref}`, "DELETE")).status === 204, "the Admin removes the Radio: 204");
 const pushGone = await radio.request("POST", "/radio/push", { kind: "apns-ptt", token: null });

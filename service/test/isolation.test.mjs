@@ -326,8 +326,17 @@ export const CASES = {
   // talk.html lists from the site (#284): the preflight names nothing.
   "OPTIONS /radio/channels": { implicit: () => [{ path: "/radio/channels", method: "OPTIONS" }] },
   // A Push token for B's Channel (#312): the ref is checked against A's Radio's own list, so it is as one in no Account.
-  "POST /radio/push": { aimed: (t) => [{ path: "/radio/push", method: "POST", body: { kind: "apns-ptt", token: "ab".repeat(32), env: "production", ref: t.ref } }], refused: byReference },
+  // A notify token (#479) naming B's Channel in `refs`, alone or among A's own, is as one naming a Channel in no Account.
+  "POST /radio/push": {
+    aimed: (t) => [
+      { path: "/radio/push", method: "POST", body: { kind: "apns-ptt", token: "ab".repeat(32), env: "production", ref: t.ref } },
+      { path: "/radio/push", method: "POST", body: { kind: "fcm", token: "fcm-token", refs: [t.ref], notify: "words" } },
+    ],
+    refused: byReference,
+  },
   "OPTIONS /radio/push": { implicit: () => [{ path: "/radio/push", method: "OPTIONS" }] },
+  // The kinds the service takes (#479) name nothing.
+  "GET /radio/push": { implicit: () => [{ path: "/radio/push" }] },
   // Signing in (#321) naming B, with no sign-in token: none of A's credentials is one (a
   // Portal token is refused for the sign-in app's audience), so B and an Account that doesn't
   // exist answer alike. Unsigned is 400 before the token is looked at. The sign-in token's own
@@ -707,6 +716,7 @@ test("with B closed, A's Radios and connections are unchanged, and B's 423 says 
   t.after(() => void (Date.now = real));
   /** Every aimed case's answer to every credential, at B's things and at things in no Account. */
   const aimedAnswers = async () => {
+    ahead += 60_001; // a minute on, so each run's push registrations start under the 10 a minute
     const got = {};
     for (const [route, c] of Object.entries(CASES)) {
       if (!c.aimed) continue;

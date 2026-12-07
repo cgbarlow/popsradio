@@ -1,0 +1,56 @@
+// The rules for who is pushed to, and when a push is quiet (#479, RFC 0009, protocol "When
+// the Service Pushes"). Pure functions and constants, so each rule sits in one place; the
+// Account (src/account.ts, pushTargets()) keeps the state they need and applies them.
+//
+// Where the spec leaves a choice open (#526's open questions, listed on #479), the choice is
+// made here, named, and tested in test/notifier.test.mjs.
+
+import { familyOf, type KeptPush, type PushKind } from "./radios.ts";
+
+export { familyOf };
+
+/** At most this many pushes to one Radio in any minute, across both families. Past it, dropped. */
+export const PUSH_LIMIT = 20;
+export const PUSH_WINDOW_MS = 60_000;
+
+/** A Turn's `transcript` push goes this long after its `end` at the latest, Transcript or not. */
+export const TRANSCRIPT_WAIT_MS = 30_000;
+
+/** A push for the same Radio and Channel within this of its last alerting one is a quiet update. */
+export const QUIET_MS = 60_000;
+
+/**
+ * Whether a `wake` push starts the 60-second quiet timer for its Radio and Channel (#526,
+ * open question 3). Chosen: yes. A wake push is alerting (it is never quiet), so a Radio
+ * woken for a Channel and set to `words` gets that Turn's `transcript` push as a quiet
+ * update: one alert for the Turn, not two. The narrower of the two readings.
+ */
+export const WAKE_STARTS_QUIET_TIMER = true;
+
+/**
+ * Whether the token `t` is one `event` on the Channel `channel` goes to, before the limits:
+ * a `turn` to a wake token for the Channel, and to a notify token set to `turns` whose
+ * `refs` hold it, unless its Radio is `woken` for this Channel; a `transcript` only to a
+ * notify token set to `words` whose `refs` hold it. `off` gets nothing.
+ */
+export function wants(t: KeptPush, event: "turn" | "transcript", channel: string, woken: ReadonlySet<string>): boolean {
+  if (familyOf(t.kind) === "wake") return event === "turn" && t.ref === channel;
+  if (!t.refs?.includes(channel)) return false;
+  if (event === "turn") return t.notify === "turns" && !woken.has(t.radio);
+  return t.notify === "words";
+}
+
+/**
+ * Whether a push of `kind` sent `now` is a quiet update, given when its Radio last had an
+ * alerting push for the Channel (`last`, or undefined). A wake push is never quiet.
+ */
+export function isQuiet(kind: PushKind, last: number | undefined, now: number): boolean {
+  if (familyOf(kind) === "wake") return false;
+  return last !== undefined && now - last < QUIET_MS;
+}
+
+/** Whether a push sent now restarts its Radio and Channel's quiet timer. */
+export function startsQuietTimer(kind: PushKind, quiet: boolean): boolean {
+  if (quiet) return false;
+  return familyOf(kind) === "wake" ? WAKE_STARTS_QUIET_TIMER : true;
+}

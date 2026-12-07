@@ -105,7 +105,8 @@ test("only a paired Radio's own key registers: unsigned, a Person, and a removed
   assert.equal((await w.call("/radio/push", { method: "POST", rawBody: body, as: OWNER })).status, 401);
   assert.equal((await w.call(`/portal/api/radios/${radio.ref}`, { method: "DELETE", as: OWNER })).status, 204);
   assert.equal(await answer(await register(radio, ptt(k.ref))), '410 {"error":"Removed"}');
-  assert.equal((await w.call("/radio/push", { token: TOKEN })).status, 405);
+  assert.equal((await w.call("/radio/push", { token: TOKEN })).status, 400, "GET needs the Radio's signature too (#479)");
+  assert.equal((await w.call("/radio/push", { method: "PUT", token: TOKEN })).status, 405);
 });
 
 test("more than 10 a minute from one key is 429 Too many, with Retry-After", async () => {
@@ -136,11 +137,14 @@ test("a Turn's start pushes once to each registered Radio off the Channel, and t
 
   const pop = await turn(w);
   assert.deepEqual(pop.sent.at(-1), { t: "granted" });
+  // RFC 0009 adds the event and the Turn's id to the wake push's payload; never `quiet`.
+  const id = apns.sent[0]?.payload.turn;
+  assert.match(id ?? "", /^[0-9a-f]{16}$/, "the Turn's id: 16 lowercase hex");
   assert.deepEqual(
     apns.sent.map((p) => [p.token, p.env, p.payload]).sort(),
     [
-      [TOKEN_A, "production", { ref: k.ref }],
-      [TOKEN_B, "sandbox", { ref: k.ref }],
+      [TOKEN_A, "production", { ref: k.ref, event: "turn", turn: id }],
+      [TOKEN_B, "sandbox", { ref: k.ref, event: "turn", turn: id }],
     ],
   );
 

@@ -104,12 +104,32 @@ export interface MemberEntry {
   person: string | null; // the Person whose Channels it follows (#340), or null
 }
 
-/** A Radio's Push token (#312, RFC 0005): an APNs Push to Talk token, its APNs environment, and the Channel it is to be woken for. */
+/** The push kinds RFC 0009 takes: one to wake a Radio, three to notify it. */
+export type PushKind = "apns-ptt" | "apns-alert" | "fcm" | "webpush";
+
+/** A kind's family: a Radio holds at most one token of each. */
+export type PushFamily = "wake" | "notify";
+
+/** What a notify token is for: each Turn, its words, or nothing (the token is kept). */
+export type NotifySetting = "turns" | "words" | "off";
+
+/** A Web Push subscription, as `PushSubscription.toJSON()` gives it (RFC 0009). */
+export interface WebPushSubscription {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+/**
+ * A Radio's Push token (#312, RFC 0005; RFC 0009): an `apns-ptt` token for the one Channel it
+ * is woken for, or a notify kind's token for the Channels in `refs`, with its `notify` setting.
+ */
 export interface PushToken {
-  kind: "apns-ptt";
-  token: string;
-  env: ApnsEnv;
-  ref: string;
+  kind: PushKind;
+  token: string | WebPushSubscription;
+  env?: ApnsEnv; // apns-ptt and apns-alert only
+  ref?: string; // apns-ptt only
+  refs?: string[]; // notify kinds only
+  notify?: NotifySetting; // notify kinds only
 }
 
 /** A Push token as the Account keeps it: with its Radio's reference. */
@@ -117,16 +137,34 @@ export interface KeptPush extends PushToken {
   radio: string;
 }
 
+/** Which family a kind belongs to. */
+export const familyOf = (kind: PushKind): PushFamily => (kind === "apns-ptt" ? "wake" : "notify");
+
 interface PushRow {
   radio: string;
+  family: string;
   kind: string;
   token: string;
-  env: string;
-  ref: string;
+  env: string | null;
+  ref: string | null;
+  refs: string | null;
+  notify: string | null;
   [k: string]: SqlStorageValue;
 }
 
-const asPush = (r: PushRow): KeptPush => ({ radio: r.radio, kind: r.kind as "apns-ptt", token: r.token, env: r.env as ApnsEnv, ref: r.ref });
+/** A kept token as the routes and the notifier see it: no `undefined` members, so tests can compare it. */
+function asPush(r: PushRow): KeptPush {
+  const token = r.kind === "webpush" ? (JSON.parse(r.token) as WebPushSubscription) : r.token;
+  return {
+    radio: r.radio,
+    kind: r.kind as PushKind,
+    token,
+    ...(r.env !== null && { env: r.env as ApnsEnv }),
+    ...(r.ref !== null && { ref: r.ref }),
+    ...(r.refs !== null && { refs: JSON.parse(r.refs) as string[] }),
+    ...(r.notify !== null && { notify: r.notify as NotifySetting }),
+  };
+}
 
 interface Row {
   ref: string;
@@ -185,8 +223,27 @@ export class Radios {
     // The Person a Radio is linked to (#339): added to a store made before it.
     if (!sql.exec<{ name: string }>("PRAGMA table_info(radios)").toArray().some((c) => c.name === "person")) sql.exec("ALTER TABLE radios ADD COLUMN person TEXT");
     sql.exec("CREATE TABLE IF NOT EXISTS nonces (key TEXT NOT NULL, nonce TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (key, nonce))");
-    // Each paired Radio's Push token (#312, RFC 0005): at most one, for one of its Channels.
-    sql.exec("CREATE TABLE IF NOT EXISTS push_tokens (radio TEXT PRIMARY KEY, kind TEXT NOT NULL, token TEXT NOT NULL, env TEXT NOT NULL, ref TEXT NOT NULL)");
+    // Each paired Radio's Push tokens (#312, RFC 0005; RFC 0009): at most one of each
+    // family, a wake token for one Channel or a notify token for a list of them.
+    const pushColumns = sql.exec<{ name: string }>("PRAGMA table_info(push_tokens)").toArray();
+    const createPush = () =>
+      sql.exec(`CREATE TABLE IF NOT EXISTS push_tokens (
+        radio TEXT NOT NULL,
+        family TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        token TEXT NOT NULL,
+        env TEXT,
+        ref TEXT,
+        refs TEXT,
+        notify TEXT,
+        PRIMARY KEY (radio, family))`);
+    if (pushColumns.length > 0 && !pushColumns.some((c) => c.name === "family")) {
+      // An Account from before RFC 0009: its one token per Radio is a wake token. Keep it.
+      const old = sql.exec<{ radio: string; kind: string; token: string; env: string; ref: string }>("SELECT * FROM push_tokens").toArray();
+      sql.exec("DROP TABLE push_tokens");
+      createPush();
+      for (const t of old) sql.exec("INSERT OR REPLACE INTO push_tokens (radio, family, kind, token, env, ref) VALUES (?, 'wake', ?, ?, ?, ?)", t.radio, t.kind, t.token, t.env, t.ref);
+    } else createPush();
     // A hash of the address, not the address, and only for the hour the limit needs.
     sql.exec("CREATE TABLE IF NOT EXISTS registrations (ip TEXT NOT NULL, at INTEGER NOT NULL)");
   }
@@ -567,50 +624,81 @@ export class Radios {
   }
 
   /**
-   * The paired Radio `ref` registers its Push token (#312, RFC 0005), replacing any it had,
-   * whatever its kind, env or Channel; or, with null, clears it. "no channel" if the
-   * token's `ref` isn't on the Radio's list now; "unknown" for no such paired Radio.
+   * The paired Radio `ref` registers a Push token (RFC 0009): one of each family, so a new
+   * token replaces the Radio's token of its family whatever its kind, env, Channels or
+   * setting, and leaves the other family alone. With `token: null` only the kind's family is
+   * cleared. "no channel" if any Channel it names isn't on the Radio's list now; "unknown"
+   * for no such paired Radio.
    */
-  setPush(ref: string, push: PushToken | null): "registered" | "cleared" | "no channel" | "unknown" {
+  setPush(ref: string, push: PushToken | { kind: PushKind; token: null }): "registered" | "cleared" | "no channel" | "unknown" {
     const row = this.byRef(ref);
     if (!row || row.state !== PAIRED) return "unknown";
-    if (push === null) {
-      this.sql.exec("DELETE FROM push_tokens WHERE radio = ?", ref);
+    const family = familyOf(push.kind);
+    if (push.token === null) {
+      this.sql.exec("DELETE FROM push_tokens WHERE radio = ? AND family = ?", ref, family);
       return "cleared";
     }
-    if (!this.liveChannels(row).some((c) => c.ref === push.ref)) return "no channel";
-    this.sql.exec("INSERT OR REPLACE INTO push_tokens (radio, kind, token, env, ref) VALUES (?, ?, ?, ?, ?)", ref, push.kind, push.token, push.env, push.ref);
+    const live = new Set(this.liveChannels(row).map((c) => c.ref));
+    if (push.kind === "apns-ptt" ? !live.has(push.ref!) : !push.refs!.every((r) => live.has(r))) return "no channel";
+    const token = typeof push.token === "string" ? push.token : JSON.stringify(push.token);
+    this.sql.exec(
+      "INSERT OR REPLACE INTO push_tokens (radio, family, kind, token, env, ref, refs, notify) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ref,
+      family,
+      push.kind,
+      token,
+      push.env ?? null,
+      push.ref ?? null,
+      push.refs ? JSON.stringify(push.refs) : null,
+      push.notify ?? null,
+    );
     return "registered";
   }
 
-  /** Every Push token kept, by Radio. */
+  /** Every Push token kept, by Radio: a wake token as it always was, a notify token with its `refs` and setting. */
   pushTokens(): KeptPush[] {
     this.prunePush();
-    return this.sql.exec<PushRow>("SELECT * FROM push_tokens ORDER BY radio").toArray().map(asPush);
+    return this.sql.exec<PushRow>("SELECT * FROM push_tokens ORDER BY radio, family DESC").toArray().map(asPush); // wake, then notify
   }
 
-  /** The Push tokens registered for the Channel `channelRef`, but not those of the Radios `except` (on it now). */
-  pushFor(channelRef: string, except: string[]): KeptPush[] {
+  /** Every token that could be pushed to for the Channel `channelRef`: wake tokens for it, and notify tokens whose `refs` hold it. */
+  pushForChannel(channelRef: string): KeptPush[] {
     this.prunePush();
-    const on = new Set(except);
-    return this.sql.exec<PushRow>("SELECT * FROM push_tokens WHERE ref = ? ORDER BY radio", channelRef).toArray().filter((r) => !on.has(r.radio)).map(asPush);
+    return this.sql
+      .exec<PushRow>("SELECT * FROM push_tokens ORDER BY radio")
+      .toArray()
+      .map(asPush)
+      .filter((t) => (t.kind === "apns-ptt" ? t.ref === channelRef : t.refs?.includes(channelRef) === true));
   }
 
-  /** Forgets the Radio `ref`'s Push token if it is still `token`: APNs refused it, and a new one registered since is kept. */
-  forgetPush(ref: string, token: string): void {
-    this.sql.exec("DELETE FROM push_tokens WHERE radio = ? AND token = ?", ref, token);
+  /** Forgets the Radio `ref`'s token if it is still `token`: the kind said it is gone, and a new one registered since is kept. */
+  forgetPush(ref: string, token: string | WebPushSubscription): void {
+    this.sql.exec("DELETE FROM push_tokens WHERE radio = ? AND token = ?", ref, typeof token === "string" ? token : JSON.stringify(token));
   }
 
   /**
    * Forgets every Push token whose Channel has left its Radio's list (taken off it,
-   * unlinked, archived or deleted), or whose Radio is no longer paired (RFC 0005). The
-   * Account calls it after each change an Admin makes, so a Channel that comes back
-   * doesn't bring the token back with it.
+   * unlinked, archived or deleted), or whose Radio is no longer paired (RFC 0009). A
+   * notify token loses only the Channel, and is forgotten when none is left. The Account
+   * calls it after each change an Admin makes, so a Channel that comes back doesn't bring
+   * the token back with it.
    */
   prunePush(): void {
     for (const t of this.sql.exec<PushRow>("SELECT * FROM push_tokens").toArray()) {
       const row = this.byRef(t.radio);
-      if (!row || row.state !== PAIRED || !this.liveChannels(row).some((c) => c.ref === t.ref)) this.sql.exec("DELETE FROM push_tokens WHERE radio = ?", t.radio);
+      if (!row || row.state !== PAIRED) {
+        this.sql.exec("DELETE FROM push_tokens WHERE radio = ?", t.radio);
+        continue;
+      }
+      const live = new Set(this.liveChannels(row).map((c) => c.ref));
+      if (t.family === "wake") {
+        if (t.ref === null || !live.has(t.ref)) this.sql.exec("DELETE FROM push_tokens WHERE radio = ? AND family = 'wake'", t.radio);
+        continue;
+      }
+      const refs = t.refs === null ? [] : (JSON.parse(t.refs) as string[]);
+      const kept = refs.filter((r) => live.has(r));
+      if (kept.length === 0) this.sql.exec("DELETE FROM push_tokens WHERE radio = ? AND family = 'notify'", t.radio);
+      else if (kept.length !== refs.length) this.sql.exec("UPDATE push_tokens SET refs = ? WHERE radio = ? AND family = 'notify'", JSON.stringify(kept), t.radio);
     }
   }
 
@@ -619,9 +707,16 @@ export class Radios {
     return this.sql.exec("DELETE FROM radios WHERE state = ? RETURNING ref", WAITING).toArray().length;
   }
 
-  /** Takes a deleted Channel off every Radio, and forgets the Push tokens for it. */
+  /** Takes a deleted Channel off every Radio, and forgets it from their Push tokens. */
   dropChannel(channelRef: string): void {
-    this.sql.exec("DELETE FROM push_tokens WHERE ref = ?", channelRef);
+    this.sql.exec("DELETE FROM push_tokens WHERE family = 'wake' AND ref = ?", channelRef);
+    for (const t of this.sql.exec<PushRow>("SELECT * FROM push_tokens WHERE family = 'notify'").toArray()) {
+      const refs = t.refs === null ? [] : (JSON.parse(t.refs) as string[]);
+      if (!refs.includes(channelRef)) continue;
+      const kept = refs.filter((r) => r !== channelRef);
+      if (kept.length === 0) this.sql.exec("DELETE FROM push_tokens WHERE radio = ? AND family = 'notify'", t.radio);
+      else this.sql.exec("UPDATE push_tokens SET refs = ? WHERE radio = ? AND family = 'notify'", JSON.stringify(kept), t.radio);
+    }
     for (const r of this.sql.exec<Row>("SELECT * FROM radios WHERE channels LIKE ?", `%${channelRef}%`).toArray()) {
       const kept = (JSON.parse(r.channels) as string[]).filter((c) => c !== channelRef);
       this.sql.exec("UPDATE radios SET channels = ? WHERE ref = ?", JSON.stringify(kept), r.ref);

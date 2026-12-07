@@ -24,6 +24,12 @@
 // It keeps one Turn's Frames, in memory only, so a Radio that joins with `replay=1`
 // hears that Turn from its start (#314, protocol "Hearing a Turn from Its Start").
 //
+// It tells the notifier (src/notifier.ts, #479) when to push: `turn` once `granted` and
+// `talking` have gone, with the Turn's id made then; and `transcript` once per Turn, at the
+// first of the Transcript going out, the Turn's `end` on a Private Channel or while the
+// Account's Transcripts are paused, or TRANSCRIPT_WAIT_MS after `end`. The Turns still
+// waiting for that are kept in storage (WORDS_KEY), so the alarm finds them after hibernation.
+//
 // A Channel moved to another region (#415) gets a new object there: the old one hands
 // over what it keeps (keptForMove, then moveOut, which closes its Members so they join
 // again, now at the new one), the new one takes it over, and the old one is erased.
@@ -32,7 +38,10 @@ import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
 import { agree, NO_VERSION } from "./subprotocol";
 import { pausedMessage } from "./quota";
-import { wake } from "./push";
+import { notify, type PushEvent } from "./notifier";
+import { TRANSCRIPT_WAIT_MS } from "./push-rules";
+import { newTurnId } from "./random";
+import { registerOf } from "./which-account";
 import { CLOSE_REASON, closedJoin } from "./closed";
 
 const MAX_MEMBERS = 10;
@@ -59,14 +68,27 @@ interface Member {
 interface Attachment extends Member {
   radio?: string;
   seen?: number;
-  ended?: { spurt: number; at: number };
+  ended?: { spurt: number; at: number; turn?: string };
 }
 
 interface Floor {
   who: number;
   grantedAt: number;
   spurt?: number; // from the Turn's Frames; not stored
+  turn?: string; // the Turn's id (RFC 0009), for its pushes
+  radio?: string; // the Talker's paired Radio, never pushed to for its own Turn
 }
+
+// The Turns whose `transcript` push hasn't gone yet (#479), each with its Talker's Radio and
+// when it goes at the latest: TRANSCRIPT_WAIT_MS after `end`.
+const WORDS_KEY = "words-due";
+interface WordsDue {
+  turn: string;
+  radio: string | null;
+  due: number;
+}
+// A cap, so the record stays small: past it, the oldest waiting Turn is let go without its push.
+const WORDS_KEPT = 20;
 
 /** A kept Transcript: a `transcript` message without its `t`. */
 export interface Transcript {
@@ -134,6 +156,7 @@ export class Channel extends DurableObject<Env> {
   private home: Home | undefined; // the Account and reference, once a join has said (#312)
   private staleMs: number;
   private kept: KeptTurn | null = null;
+  private wordsQueue: Promise<unknown> = Promise.resolve(); // changes to WORDS_KEY, in turn
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -255,6 +278,8 @@ export class Channel extends DurableObject<Env> {
     const kept: Transcript = { who, name: a.name, spurt, text, at };
     await this.ctx.storage.put(transcriptKey(at), kept);
     this.broadcast({ t: "transcript", ...kept });
+    // Only now the `transcript` push (#479): it never holds up the message.
+    if (a.ended?.spurt === spurt && a.ended.turn) this.ctx.waitUntil(this.wordsReady(a.ended.turn));
     return "sent";
   }
 
@@ -448,18 +473,20 @@ export class Channel extends DurableObject<Env> {
     if (this.floor && Date.now() - this.floor.grantedAt >= LIMIT_MS - 100) await this.endTurn("limit");
     await this.dropSilent();
     this.dropKeptIfOld();
+    await this.wordsOverdue();
     await this.schedule();
   }
 
   private async onFloor(ws: WebSocket, me: Member): Promise<void> {
     if (this.floor === null) {
-      this.floor = { who: me.id, grantedAt: Date.now() };
+      const radio = attachmentOf(ws)?.radio;
+      this.floor = { who: me.id, grantedAt: Date.now(), turn: newTurnId(), ...(radio && { radio }) };
       // granted goes out before any of the turn's frames are accepted
       this.kept = { who: me.id, name: me.name, frames: [] }; // the last Turn's are dropped at once
       send(ws, { t: "granted" });
       this.broadcast({ t: "talking", who: me.id }, ws);
-      // Only now the pushes (#312): they never hold up granted or talking.
-      this.ctx.waitUntil(this.wake());
+      // Only now the pushes (#312, #479): they never hold up granted or talking.
+      this.ctx.waitUntil(this.push("turn", this.floor.turn!, radio ?? null));
       this.armSilence(); // silence is counted from the grant
       await this.ctx.storage.put("floor", this.floor);
       await this.schedule();
@@ -478,17 +505,72 @@ export class Channel extends DurableObject<Env> {
   }
 
   /**
-   * Wakes the Radios registered for this Channel that aren't on it now (#312, RFC 0005):
-   * one push each, for the Turn just granted. A failure is logged and the Turn goes on.
+   * Hands `event` for the Turn `turn` to the notifier (#312, #479), which pushes to the
+   * Radios that want it and aren't on the Channel now, nor the `talker`'s. A failure is
+   * logged and the Channel goes on.
    */
-  private async wake(): Promise<void> {
+  private async push(event: PushEvent, turn: string, talker: string | null): Promise<void> {
     try {
       const home = this.home ?? (await this.ctx.storage.get<Home>(HOME_KEY));
       if (!home) return;
-      await wake(this.env, home.account, home.ref, await this.radiosOn());
+      await notify(this.env, home.account, { ref: home.ref, event, turn, on: await this.radiosOn(), talker });
     } catch (e) {
       console.error("push: not sent", e);
     }
+  }
+
+  /**
+   * A Turn ended (#479): its `transcript` push waits for the Transcript, at most
+   * TRANSCRIPT_WAIT_MS, or goes now if none will come, the Channel being Private or the
+   * Account's Transcripts paused.
+   */
+  private async turnEnded(turn: string, radio: string | null, at: number): Promise<void> {
+    await this.words((waiting) => [[...waiting, { turn, radio, due: at + TRANSCRIPT_WAIT_MS }], null]);
+    this.ctx.waitUntil(this.unlessWordsWillCome(turn));
+  }
+
+  /** Sends a Turn's `transcript` push now if no Transcript will come for it. */
+  private async unlessWordsWillCome(turn: string): Promise<void> {
+    try {
+      let none = await this.isPrivate();
+      if (!none) {
+        const home = this.home ?? (await this.ctx.storage.get<Home>(HOME_KEY));
+        none = home !== undefined && (await registerOf(this.env, home.account).pausedUntil(Date.now())) !== null;
+      }
+      if (none) await this.wordsReady(turn);
+    } catch (e) {
+      console.error("push: not sent", e);
+    }
+  }
+
+  /** The `transcript` push for the Turn `turn`, if it hasn't gone: once per Turn, whichever moment comes first. */
+  private async wordsReady(turn: string): Promise<void> {
+    const due = await this.words((waiting) => {
+      const found = waiting.find((w) => w.turn === turn);
+      return [waiting.filter((w) => w !== found), found];
+    });
+    if (due) this.ctx.waitUntil(this.push("transcript", turn, due.radio)); // not found: it went already
+  }
+
+  /**
+   * Changes WORDS_KEY with `change`, one change at a time, so two moments for one Turn can't
+   * both find it, and a Turn ending meanwhile isn't lost. Returns what `change` returns.
+   */
+  private words<T>(change: (waiting: WordsDue[]) => [WordsDue[], T]): Promise<T> {
+    const run = this.wordsQueue.then(async () => {
+      const [next, out] = change((await this.ctx.storage.get<WordsDue[]>(WORDS_KEY)) ?? []);
+      await this.ctx.storage.put(WORDS_KEY, next.slice(-WORDS_KEPT));
+      return out;
+    });
+    this.wordsQueue = run.catch(() => {});
+    return run;
+  }
+
+  /** The `transcript` pushes whose TRANSCRIPT_WAIT_MS has passed with no Transcript. */
+  private async wordsOverdue(): Promise<void> {
+    const now = Date.now();
+    const waiting = (await this.ctx.storage.get<WordsDue[]>(WORDS_KEY)) ?? [];
+    for (const w of waiting) if (w.due <= now + 100) await this.wordsReady(w.turn);
   }
 
   /** A Member flips the mode: kept, then told to every Member, the one who flipped it included. */
@@ -546,22 +628,25 @@ export class Channel extends DurableObject<Env> {
     const deadlines = this.openSockets().map((ws) => this.lastHeard(ws) + this.staleMs);
     if (this.floor) deadlines.push(this.floor.grantedAt + LIMIT_MS);
     if (this.kept?.ended) deadlines.push(this.kept.ended.at + KEEP_AFTER_END_MS);
+    for (const w of (await this.ctx.storage.get<WordsDue[]>(WORDS_KEY)) ?? []) deadlines.push(w.due);
     if (deadlines.length === 0) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.min(...deadlines));
   }
 
   private async endTurn(reason: EndReason): Promise<void> {
     if (!this.floor) return;
-    const { who, spurt } = this.floor;
+    const { who, spurt, turn, radio } = this.floor;
     this.floor = null;
+    const now = Date.now();
     const talker = this.socketOf(who);
     if (talker && spurt !== undefined) {
-      talker.serializeAttachment({ ...attachmentOf(talker)!, ended: { spurt, at: Date.now() } } satisfies Attachment);
+      talker.serializeAttachment({ ...attachmentOf(talker)!, ended: { spurt, at: now, ...(turn && { turn }) } } satisfies Attachment);
     }
     this.clearSilence();
-    if (this.kept?.who === who && !this.kept.ended) this.kept.ended = { reason, at: Date.now() };
+    if (this.kept?.who === who && !this.kept.ended) this.kept.ended = { reason, at: now };
     this.broadcast({ t: "end", who, reason }); // everyone, the talker included
     await this.ctx.storage.delete("floor");
+    if (turn) await this.turnEnded(turn, radio ?? null, now);
     await this.schedule();
   }
 

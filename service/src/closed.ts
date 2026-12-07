@@ -6,7 +6,7 @@
 //   - every request for it is answered 423 `Account closed` with Retry-After: 60, JSON on
 //     /radio/ and the Transcript endpoints, plain text on the WebSocket joins. The check
 //     sits after the signature, clock and key, and before the Channel is resolved
-//   - no push goes out (account.ts toWake())
+//   - no push goes out (account.ts pushTargets())
 //
 // /radio/pair and /radio/sign-out answer as before.
 
