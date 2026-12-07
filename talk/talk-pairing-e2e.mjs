@@ -9,7 +9,8 @@
 //   (cd service && npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on)
 //   python3 -m http.server 8091 --bind 127.0.0.1
 //   node talk/talk-pairing-e2e.mjs        (BASE=http://127.0.0.1:<port> for another port)
-// It prints each step; screenshots go to $SHOTS (default: the system temp folder).
+// It prints each step; screenshots go to $SHOTS (default: the system temp folder). Chrome or
+// Chromium is $CHROME, or chromium on the PATH.
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +28,7 @@ const ref = await makeChannel(name);
 log("Channel", name, ref);
 
 const profile = mkdtempSync(join(tmpdir(), "talk-e2e-"));
-const chrome = spawn("chromium", [
+const chrome = spawn(process.env.CHROME ?? "chromium", [
   "--headless=new", "--remote-debugging-port=9333", `--user-data-dir=${profile}`, "--no-first-run",
   "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--mute-audio",
   "--autoplay-policy=no-user-gesture-required", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "about:blank",
@@ -62,6 +63,22 @@ const shot = (file) => cdp("Page.captureScreenshot", { format: "png" }).then((r)
 
 await cdp("Runtime.enable");
 await cdp("Page.enable");
+// The microphone's permission, not yet answered (#527): while localStorage e2e-mic-held is
+// "1", getUserMedia waits for __mic.answer(), as a browser's prompt does. And every WebSocket
+// the page makes is counted, so a second connection for one Radio shows.
+await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+  const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  window.__mic = { calls: 0, waiting: false, answer: () => {} };
+  navigator.mediaDevices.getUserMedia = (c) => {
+    __mic.calls++;
+    if (localStorage.getItem("e2e-mic-held") !== "1") return real(c);
+    __mic.waiting = true;
+    return new Promise((ok, no) => { __mic.answer = () => { __mic.waiting = false; real(c).then(ok, no); }; });
+  };
+  const WS = window.WebSocket;
+  window.__sockets = 0;
+  window.WebSocket = class extends WS { constructor(...a) { super(...a); window.__sockets++; } };
+})();` });
 await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
 await cdp("Emulation.setDeviceMetricsOverride", { width: 400, height: 820, deviceScaleFactor: 2, mobile: false });
 await cdp("Page.navigate", { url: PAGE });
@@ -93,12 +110,21 @@ log("4. joined:", await evaluate(`document.getElementById("where").textContent`)
 const joinLine = (await evaluate(`talkDebug.radio().ws.url`)).replace(/token=[^&]*/, "token=…");
 log("   join URL:", joinLine.replace(/sig=.*/, "sig=…"));
 
-// 4b. A Channel link a paired browser is a Member of joins it at once, with no Join tap (#521).
+// 4b. A Channel link a paired browser is a Member of joins it at once, with no Join tap (#521),
+// and before the microphone: its permission isn't answered yet, and the page doesn't ask for
+// it on the link (#527). One connection, and a Join tap meanwhile makes no second one.
+await evaluate(`localStorage.setItem("e2e-mic-held", "1"); true`);
 await cdp("Page.navigate", { url: `${PAGE}&channel=${name}` });
 await until(`document.getElementById("word").textContent === "READY"`, 12000);
 const linkJoined = await evaluate(`document.getElementById("where").textContent`);
 if (!linkJoined.includes(`#${name}`)) throw new Error(`the Channel link did not join: ${linkJoined}`);
-log("4b. Channel link joined at once:", linkJoined);
+const asked = await evaluate(`__mic.calls`);
+if (asked !== 0) throw new Error(`the Channel link asked for the microphone ${asked} times before a press`);
+await evaluate(`document.getElementById("setup").requestSubmit(); true`);
+await sleep(1000);
+const sockets = await evaluate(`__sockets`);
+if (sockets !== 1) throw new Error(`the Channel link made ${sockets} connections`);
+log("4b. Channel link joined at once, microphone not asked for:", linkJoined, "| connections:", sockets, "(a Join tap meanwhile made none)");
 await shot("talk-e2e-link-joined.png");
 
 // A second Member, by name, on the same Channel.
@@ -107,16 +133,24 @@ await other.opened;
 const joined = await other.waitFor((m) => m.t === "joined");
 log("   second Member by name sees:", joined.members.map((m) => m.name).join(", "));
 
-// 5. The browser talks: hold the space bar for 1.5 s.
+// 5. The browser talks: hold the space bar for 1.5 s. The first press asks for the
+// microphone (#521, #527); once answered, it opens and the Turn goes.
 await cdp("Input.dispatchKeyEvent", { type: "keyDown", code: "Space", key: " ", windowsVirtualKeyCode: 32 });
+const asking = await until(`__mic.waiting && document.getElementById("detail").textContent`, 5000);
+await cdp("Input.dispatchKeyEvent", { type: "keyDown", code: "Space", key: " ", windowsVirtualKeyCode: 32 }); // a second press meanwhile
+await sleep(300);
+log("5. the first press:", JSON.stringify(asking), "| asked", await evaluate(`__mic.calls`), "time(s), with two presses");
+await shot("talk-e2e-asking.png");
+await evaluate(`localStorage.removeItem("e2e-mic-held"); __mic.answer(); true`);
 await until(`document.getElementById("word").textContent === "TALKING"`, 5000);
+if ((await evaluate(`__mic.calls`)) !== 1) throw new Error("the microphone was asked for more than once");
 await sleep(1500);
 await cdp("Input.dispatchKeyEvent", { type: "keyUp", code: "Space", key: " ", windowsVirtualKeyCode: 32 });
 const heardTalking = await other.waitFor((m) => m.t === "talking", 3000);
 await other.waitFor((m) => m.t === "end", 5000);
 const browserFrames = other.frames.length;
 const tr = await other.waitFor((m) => m.t === "transcript", 10000);
-log("5. browser's Turn: second Member heard", browserFrames, "Frames from", heardTalking && joined.members.find((m) => m.id === heardTalking.who)?.name, "| transcript:", tr && JSON.stringify(tr.text));
+log("   browser's Turn: second Member heard", browserFrames, "Frames from", heardTalking && joined.members.find((m) => m.id === heardTalking.who)?.name, "| transcript:", tr && JSON.stringify(tr.text));
 const pageTranscript = await until(`document.querySelector("#transcripts li .said")?.textContent`, 8000);
 log("   the page shows its own Transcript:", JSON.stringify(pageTranscript));
 await shot("talk-e2e-joined.png");
@@ -134,6 +168,25 @@ other.send({ t: "end" });
 await sleep(500);
 const stats = await evaluate(`JSON.stringify(talkDebug.stats())`);
 log("6. browser while the other talked:", listening, "| player stats:", stats);
+
+// 6b. A paired Radio on the Portal's link to a Channel it isn't a Member of (#527): the
+// picker, and Join joins the Channel picked, with no sign-in. Two Join taps make one connection.
+const other2 = `e2e-${Math.random().toString(36).slice(2, 7)}`;
+await makeChannel(other2);
+await cdp("Page.navigate", { url: `${PAGE}&channel=${other2}&from=portal` });
+const picker = await until(`!document.getElementById("setup").hidden && !document.getElementById("pick-label").hidden && [...document.getElementById("pick").options].map((o) => o.text).join(",")`, 10000);
+if ((await evaluate(`document.getElementById("join").textContent`)) !== "Join") throw new Error("a paired Radio got the Portal's Radio setup");
+log("6b. paired, the Portal's link to", other2, "(not a Member): the picker,", picker);
+await shot("talk-e2e-link-picker.png");
+await evaluate(`const f = document.getElementById("setup"); f.requestSubmit(); f.requestSubmit(); true`);
+await until(`document.getElementById("word").textContent === "READY"`, 10000);
+await sleep(1000);
+const at = await evaluate(`location.pathname`);
+if (at !== "/talk.html") throw new Error(`Join went to ${at}, not the Channel`);
+const joins2 = await evaluate(`__sockets`);
+if (joins2 !== 1) throw new Error(`two Join taps made ${joins2} connections`);
+if (!(await evaluate(`document.getElementById("where").textContent`)).includes(`#${name} `)) throw new Error("Join didn't join the Channel picked");
+log("   Join: on", await evaluate(`document.getElementById("where").textContent`), "with no sign-in | connections:", joins2);
 
 // 7. A rename only relabels; the channels message reaches the page.
 await admin(`channels/${ref}`, { method: "PATCH", body: JSON.stringify({ name: `${name}-x` }) });

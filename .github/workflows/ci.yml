@@ -129,6 +129,29 @@ jobs:
         working-directory: .
         run: node --test talk/*.test.mjs portal/*.test.mjs beta/*.test.mjs android-page/*.test.mjs
 
+      # talk.html end to end in the runner's Google Chrome, headless (#527): paired by Pairing
+      # code (#284), a Channel link joining at once before the microphone is answered and the
+      # first press opening it (#521), a paired Radio's Join on the Portal's link (#522), and
+      # signed in for a Person (#324), with the Portal's link signing in and joining. Before the
+      # CLOSED check, which suspends the Account these use. About three minutes.
+      - name: talk.html end to end (pairing, sign-in, Channel links)
+        working-directory: .
+        env:
+          SHOTS: talk-e2e
+        run: |
+          mkdir -p talk-e2e
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          python3 -m http.server 8091 --bind 127.0.0.1 > /dev/null 2>&1 &
+          node talk/talk-pairing-e2e.mjs
+          node talk/talk-sign-in-e2e.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: talk-e2e
+          path: talk-e2e/
+          if-no-files-found: warn
+
       # talk.html with its Account closed (#449, #450): a Steward suspends the first Account
       # through the local Steward API, and talk.html, by name and paired by reference, shows
       # CLOSED with the line; restored, it rejoins by itself. It suspends the Account every
