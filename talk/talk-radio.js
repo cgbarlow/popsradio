@@ -432,7 +432,7 @@ export class Radio {
         if (t === this.turn && this.buttonDown) {
           this.#stopSource();
           this.waiting = true;
-          this.note = `${this.#nameOf(m.who)} is talking`;
+          this.note = [{ name: this.#nameOf(m.who) }, " is talking"]; // the name in a <bdi> (#559)
         }
         this.#pump();
         break;
@@ -562,15 +562,16 @@ const WHY = { silence: "1.5 s of quiet", limit: "60 s is the most" };
  * The note when a Turn ends: "R1 B finished" for a let-go, "R1 B's Turn ended: 1.5 s of
  * quiet" when the service ended it, "R1 B dropped off" when the Talker's connection
  * closed. With { yours: true }, our own Turn the service ended while we still held it.
+ * Words and names (talk-names.js), so the page draws the Talker's name in a <bdi> (#559).
  */
 export function endNote(name, reason, { yours = false } = {}) {
   const why = WHY[reason];
   if (yours) return `Your Turn ended${why ? `: ${why}` : ""}. Let go and press again`;
-  const who = name ?? "Turn";
   if (name == null && reason === "end") return "Turn finished";
-  if (reason === "end") return `${who} finished`;
-  if (reason === "left") return `${who} dropped off`;
-  return `${who}'s Turn ended${why ? `: ${why}` : ""}`;
+  const who = name == null ? ["Turn"] : [{ name }];
+  if (reason === "end") return [...who, " finished"];
+  if (reason === "left") return [...who, " dropped off"];
+  return [...who, `'s Turn ended${why ? `: ${why}` : ""}`];
 }
 
 /**

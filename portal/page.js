@@ -1,20 +1,21 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=491-sign-in";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=491-sign-in";
-import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=491-sign-in";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=491-sign-in";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=491-sign-in";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=491-sign-in";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=491-sign-in";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=491-sign-in";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=491-sign-in";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=491-sign-in";
-import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=491-sign-in";
-import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=491-sign-in";
-import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=491-sign-in";
-import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=491-sign-in";
-import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=491-sign-in";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=559-names";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=559-names";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=559-names";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=559-names";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=559-names";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=559-names";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=559-names";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=559-names";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=559-names";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=559-names";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=559-names";
+import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=559-names";
+import { named, drawn, fill } from "../talk/talk-names.js?v=559-names";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=559-names";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=559-names";
+import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=559-names";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -42,7 +43,7 @@ let accountRegion = null; // the open Account's region (#344): new Channels' def
 
 function say(text, error = false) {
   const s = $("status");
-  s.textContent = text;
+  fill(s, text); // words, or words and names (#559)
   s.classList.toggle("error", error);
   s.hidden = !text;
 }
@@ -124,8 +125,8 @@ function changeItem(e) {
   const what = changeParts(e).map((p) => {
     if (typeof p === "string") return p;
     if (p.person !== undefined) return el("span", { className: "person", textContent: p.person });
-    if (p.radio !== undefined) return el("span", { className: "radio-name", textContent: p.radio });
-    return el("span", { className: "name", textContent: p.name });
+    if (p.radio !== undefined) return el("bdi", { className: "radio-name", textContent: p.radio });
+    return el("bdi", { className: "name", textContent: p.name });
   });
   const when = el("time", { dateTime: e.at, textContent: whenText(e.at) });
   when.title = new Date(e.at).toLocaleString();
@@ -144,7 +145,7 @@ $("more-changes").onclick = () => {
 function liveItem(c, i, count) {
   const head = el("div", { className: "head" },
     el("span", { className: "pos", textContent: `${i + 1}.` }),
-    el("span", { className: "name", textContent: c.name }));
+    el("bdi", { className: "name", textContent: c.name }));
   const link = talkLink(c.name);
   const where = channelRegionLine(c.region); // where its Channel object was made (#414)
   const li = el("li", {},
@@ -152,11 +153,11 @@ function liveItem(c, i, count) {
     ...(where ? [el("p", { className: "small muted channel-region", textContent: where })] : []),
     el("a", { className: "link", href: link, textContent: link }),
     el("div", { className: "actions" },
-      Object.assign(button("↑", () => act(() => api.reorder(moved(channels, c.ref, -1)), `Moved ${c.name} up.`), "btn small icon-only", `Move ${c.name} up`), { disabled: busy || i === 0 }),
-      Object.assign(button("↓", () => act(() => api.reorder(moved(channels, c.ref, +1)), `Moved ${c.name} down.`), "btn small icon-only", `Move ${c.name} down`), { disabled: busy || i === count - 1 }),
+      Object.assign(button("↑", () => act(() => api.reorder(moved(channels, c.ref, -1)), named`Moved ${c.name} up.`), "btn small icon-only", `Move ${c.name} up`), { disabled: busy || i === 0 }),
+      Object.assign(button("↓", () => act(() => api.reorder(moved(channels, c.ref, +1)), named`Moved ${c.name} down.`), "btn small icon-only", `Move ${c.name} down`), { disabled: busy || i === count - 1 }),
       button("Rename", () => startRename(li, c)),
       ...(c.region ? [button("Move…", () => startMove(li, c), "btn small", `Move ${c.name} to another region`)] : []),
-      button("Archive", () => act(() => api.archive(c.ref, true), `Archived ${c.name}. It's off every Radio and keeps its Transcripts.`))),
+      button("Archive", () => act(() => api.archive(c.ref, true), named`Archived ${c.name}. It's off every Radio and keeps its Transcripts.`))),
     membersBlock(c));
   return li;
 }
@@ -174,7 +175,7 @@ function startMove(li, c) {
     e.preventDefault();
     const to = select.value;
     confirm(moveWarning(c.name, c.region, to), "Move", () =>
-      act(() => api.move(c.ref, to), `Moved ${c.name} to ${regionText(to)}. Its Radios are back on it within a few seconds.`));
+      act(() => api.move(c.ref, to), [...named`Moved ${c.name} to `, `${regionText(to)}. Its Radios are back on it within a few seconds.`]));
   };
   li.querySelector(".actions").replaceWith(form);
   select.focus();
@@ -187,12 +188,12 @@ function membersBlock(c) {
   if (list.length) {
     const ul = el("ul", { className: "member-list" },
       ...list.map((m) => el("li", {},
-        el("span", { className: "radio-name", textContent: m.name }),
+        el("bdi", { className: "radio-name", textContent: m.name }),
         el("span", { className: `presence${m.on ? " on" : ""}`, textContent: m.on ? "on now" : "not on now" }),
         // A linked Radio (#340) has its Person's Channels: changed on the People tab, not here.
         m.person
           ? el("span", { className: "small muted", textContent: `Follows ${m.person}'s Channels` })
-          : button("Take off", () => act(() => api.takeOff(c.ref, m.ref), `Took ${m.name} off ${c.name}. It hears about it at once.`), "btn small", `Take ${m.name} off ${c.name}`))));
+          : button("Take off", () => act(() => api.takeOff(c.ref, m.ref), named`Took ${m.name} off ${c.name}. It hears about it at once.`), "btn small", `Take ${m.name} off ${c.name}`))));
     ul.setAttribute("aria-label", `Radios with ${c.name}`);
     block.append(ul);
   }
@@ -202,7 +203,7 @@ function membersBlock(c) {
     select.setAttribute("aria-label", `Radio to add to ${c.name}`);
     const add = button("Add to Channel", () => {
       const r = radios.find((x) => x.ref === select.value);
-      if (r) act(() => api.addMember(c.ref, r.ref), `Added ${r.name} to ${c.name}. It hears about it at once.`);
+      if (r) act(() => api.addMember(c.ref, r.ref), named`Added ${r.name} to ${c.name}. It hears about it at once.`);
     });
     block.append(el("div", { className: "row add-member" }, select, add));
   }
@@ -211,9 +212,9 @@ function membersBlock(c) {
 
 function archivedItem(c) {
   return el("li", {},
-    el("div", { className: "head" }, el("span", { className: "name", textContent: c.name })),
+    el("div", { className: "head" }, el("bdi", { className: "name", textContent: c.name })),
     el("div", { className: "actions" },
-      button("Bring back", () => act(() => api.archive(c.ref, false), `Brought back ${c.name}.`)),
+      button("Bring back", () => act(() => api.archive(c.ref, false), named`Brought back ${c.name}.`)),
       button("Delete…", () => confirmDelete(c), "btn small danger")));
 }
 
@@ -235,7 +236,7 @@ function startRename(li, c) {
     const problem = nameProblem(name);
     fieldProblem(input, problemEl, problem);
     if (problem) return input.focus();
-    act(() => api.rename(c.ref, name), `Renamed ${c.name} to ${name}. Its Transcripts and Radios stay with it.`);
+    act(() => api.rename(c.ref, name), named`Renamed ${c.name} to ${name}. Its Transcripts and Radios stay with it.`);
   };
   li.querySelector(".head").replaceWith(form);
   input.focus();
@@ -246,7 +247,7 @@ function startRename(li, c) {
 function confirm(text, yes, then) {
   say("");
   const d = $("confirm");
-  $("confirm-text").textContent = text;
+  fill($("confirm-text"), text);
   $("confirm-yes").textContent = yes;
   d.returnValue = "";
   d.onclose = () => {
@@ -256,7 +257,7 @@ function confirm(text, yes, then) {
 }
 
 function confirmDelete(c) {
-  confirm(deleteWarning(c.name), "Delete", () => act(() => api.remove(c.ref), `Deleted ${c.name} and its Transcripts.`));
+  confirm(deleteWarning(c.name), "Delete", () => act(() => api.remove(c.ref), named`Deleted ${c.name} and its Transcripts.`));
 }
 
 // The People tab (#338).
@@ -355,7 +356,7 @@ function drawBring() {
   const ticked = new Set([...$("person-channel-list").querySelectorAll("input:checked")].map((i) => i.value));
   const live = inOrder(channels).live;
   $("person-channel-list").replaceChildren(...live.map((c) =>
-    el("label", { className: "choice" }, el("input", { type: "checkbox", value: c.ref, checked: ticked.has(c.ref), disabled: busy }), " ", el("span", { className: "name", textContent: c.name }))));
+    el("label", { className: "choice" }, el("input", { type: "checkbox", value: c.ref, checked: ticked.has(c.ref), disabled: busy }), " ", el("bdi", { className: "name", textContent: c.name }))));
   $("person-no-channels").hidden = live.length > 0;
   $("person-channels").hidden = chosenRole() !== "none"; // Owners and Admins have every Channel
   for (const b of $("bring").querySelectorAll("button")) b.disabled = busy;
@@ -404,7 +405,7 @@ function personChannelsEditor(p) {
     ...inOrder(channels).live.map((c) => {
       const box = el("input", { type: "checkbox", value: c.ref, checked: editingPerson.ticked.has(c.ref) });
       box.onchange = () => (box.checked ? editingPerson.ticked.add(c.ref) : editingPerson.ticked.delete(c.ref));
-      return el("label", {}, box, c.name);
+      return el("label", {}, box, el("bdi", { textContent: c.name }));
     }));
   const form = el("form", { className: "channels-editor" },
     el("fieldset", {}, el("legend", { textContent: `${p.who}'s Channels` }), ticks),
@@ -520,9 +521,9 @@ function radioItem(r) {
   const when = el("time", { dateTime: r.addedAt, textContent: whenText(r.addedAt) });
   const li = el("li", {},
     el("div", { className: "head" },
-      el("span", { className: "radio-name", textContent: r.name }),
+      el("bdi", { className: "radio-name", textContent: r.name }),
       el("span", { className: "model", textContent: r.model ?? "" })),
-    el("p", { className: "on" }, el("span", { className: "muted", textContent: `${linkedText(r) ?? "Channels"}: ` }), radioChannelsText(r)),
+    el("p", { className: "on" }, el("span", { className: "muted", textContent: `${linkedText(r) ?? "Channels"}: ` }), ...drawn(radioChannelsText(r))),
     el("p", { className: "small muted" }, "Added by ", adminText(r.addedBy), ", ", when));
   if (editing?.ref === r.ref) {
     li.append(channelsEditor(r));
@@ -532,7 +533,7 @@ function radioItem(r) {
   li.append(el("div", { className: "actions" },
     ...(editsOwnChannels(r) ? [button("Channels…", () => { say(""); editing = { ref: r.ref, ticked: new Set(r.channels.map((c) => c.ref)) }; draw(); }, "btn small", `Change ${r.name}'s Channels`)] : []),
     button("Rename", () => startRadioRename(li, r), "btn small", `Rename ${r.name}`),
-    ...(r.person ? [button("Unlink", () => act(() => api.unlinkRadio(r.ref), `Unlinked ${r.name} from ${r.person}. It keeps the Channels it has.`), "btn small", `Unlink ${r.name} from ${r.person}`)] : []),
+    ...(r.person ? [button("Unlink", () => act(() => api.unlinkRadio(r.ref), named`Unlinked ${r.name} from ${r.person}. It keeps the Channels it has.`), "btn small", `Unlink ${r.name} from ${r.person}`)] : []),
     button("Remove…", () => confirmRemove(r), "btn small danger", `Remove ${r.name}`)));
   li.append(linking?.ref === r.ref ? linkConfirm(r) : linkRow(r));
   return li;
@@ -568,7 +569,7 @@ async function linkTo(r, person, confirmed = false) {
     linking = { ref: r.ref, who: person, extra };
     draw();
   } else if (linked) {
-    say(`Linked ${r.name} to ${person}. It has their Channels now, and hears about it at once.`);
+    say(named`Linked ${r.name} to ${person}. It has their Channels now, and hears about it at once.`);
     loadPeople(); // the Person may have been given Channels
   }
 }
@@ -576,7 +577,7 @@ async function linkTo(r, person, confirmed = false) {
 /** The confirm a link that gives the Person Channels waits on. */
 function linkConfirm(r) {
   return el("div", { className: "note link-confirm" },
-    el("p", { textContent: linkConfirmText(r.name, linking.who, linking.extra) }),
+    el("p", {}, ...drawn(linkConfirmText(r.name, linking.who, linking.extra))),
     el("div", { className: "row" },
       button("Give them and link", () => linkTo(r, linking.who, true), "btn small primary"),
       button("Cancel", () => { linking = null; say(""); draw(); })));
@@ -593,10 +594,10 @@ function channelsEditor(r) {
         else editing.ticked.delete(c.ref);
         note.textContent = channelsEditorNote(editing.ticked);
       };
-      return el("label", {}, box, c.name);
+      return el("label", {}, box, el("bdi", { textContent: c.name }));
     }));
   const form = el("form", { className: "channels-editor" },
-    el("fieldset", {}, el("legend", { textContent: `${r.name}'s Channels` }), ticks),
+    el("fieldset", {}, el("legend", {}, ...drawn(named`${r.name}'s Channels`)), ticks),
     note,
     el("div", { className: "row" },
       el("button", { type: "submit", className: "btn small primary", textContent: "Save", disabled: busy }),
@@ -605,7 +606,7 @@ function channelsEditor(r) {
     e.preventDefault();
     const chosen = tickedInOrder(channels, editing.ticked);
     editing = null;
-    act(() => api.setRadioChannels(r.ref, chosen), `Saved ${r.name}'s Channels. It hears about it at once.`);
+    act(() => api.setRadioChannels(r.ref, chosen), named`Saved ${r.name}'s Channels. It hears about it at once.`);
   };
   return form;
 }
@@ -628,7 +629,7 @@ function startRadioRename(li, r) {
     const problem = radioNameProblem(name);
     fieldProblem(input, problemEl, problem);
     if (problem) return input.focus();
-    act(() => api.renameRadio(r.ref, name), `Renamed ${r.name} to ${name}. It joins its Channels by that name now.`);
+    act(() => api.renameRadio(r.ref, name), named`Renamed ${r.name} to ${name}. It joins its Channels by that name now.`);
   };
   li.querySelector(".head").replaceWith(form);
   input.focus();
@@ -642,7 +643,7 @@ function drawRadios() {
 }
 
 function confirmRemove(r) {
-  confirm(removeWarning(r.name), "Remove", () => act(() => api.removeRadio(r.ref), `Removed ${r.name}. It's back on its pairing screen.`));
+  confirm(removeWarning(r.name), "Remove", () => act(() => api.removeRadio(r.ref), named`Removed ${r.name}. It's back on its pairing screen.`));
 }
 
 /** Looks a code up, then asks for the Radio's name and Channels. */
@@ -656,10 +657,10 @@ async function lookUp(typed) {
   try {
     const found = await api.peekCode(code);
     pairing = code;
-    $("pair-found").textContent = foundText(found);
+    fill($("pair-found"), foundText(found));
     $("radio-name").value = found.name ?? "";
     const live = inOrder(channels).live;
-    $("radio-channels").replaceChildren(...live.map((c) => el("label", {}, el("input", { type: "checkbox", value: c.ref }), c.name)));
+    $("radio-channels").replaceChildren(...live.map((c) => el("label", {}, el("input", { type: "checkbox", value: c.ref }), el("bdi", { textContent: c.name }))));
     if (!live.length) $("radio-channels").append(el("p", { className: "muted", textContent: "There are no Channels yet. Add one on the Channels tab first." }));
     for (const id of ["radio-name-problem", "radio-channels-problem"]) $(id).hidden = true;
     $("pair-details").hidden = false;
@@ -701,7 +702,7 @@ $("pair-details").onsubmit = (e) => {
   act(async () => {
     await api.addRadio(code, name, chosen);
     endPairing();
-  }, `Added ${name}. It goes to its first Channel within a few seconds.`);
+  }, named`Added ${name}. It goes to its first Channel within a few seconds.`);
 };
 
 $("add").onsubmit = (e) => {
@@ -717,7 +718,7 @@ $("add").onsubmit = (e) => {
     await api.create(name, chosen);
     input.value = "";
     drawNewRegion();
-  }, chosen && chosen !== accountRegion ? `Added ${name}, in ${regionText(chosen)}.` : `Added ${name}.`);
+  }, chosen && chosen !== accountRegion ? [...named`Added ${name}, in `, `${regionText(chosen)}.`] : named`Added ${name}.`);
 };
 
 /** Making a Channel (#414): its region menu, the Account's chosen, and what the choice means. */
@@ -796,7 +797,7 @@ async function loadMine() {
 
 function drawMine() {
   $("my-accounts").replaceChildren(...myAccounts(accounts, current).map((a) => {
-    const li = el("li", {}, el("span", { className: "account-name", textContent: a.label }), " ", roleBadge(a.role));
+    const li = el("li", {}, el("bdi", { className: "account-name", textContent: a.label }), " ", roleBadge(a.role));
     if (a.open) li.append(el("span", { className: "small muted", textContent: " (open)" }));
     else li.append(" ", button("Open", () => { current = a.account; $("account").value = a.account; say(""); openAccount(); }, "btn small", `Open ${a.label}`));
     return li;
@@ -804,15 +805,15 @@ function drawMine() {
   const chans = mine?.channels ?? [];
   $("my-channels").replaceChildren(...chans.map((c) => {
     const link = talkLink(c.name);
-    return el("li", {}, el("div", { className: "head" }, el("span", { className: "name", textContent: c.name })), el("a", { className: "link", href: link, textContent: link }));
+    return el("li", {}, el("div", { className: "head" }, el("bdi", { className: "name", textContent: c.name })), el("a", { className: "link", href: link, textContent: link }));
   }));
   setNote("my-channels-note", mine ? myChannelsNote(chans) : "");
   const rads = mine?.radios ?? [];
   $("my-radios").replaceChildren(...rads.map((r) => el("li", {},
-    el("div", { className: "head" }, el("span", { className: "radio-name", textContent: r.name }), el("span", { className: "model", textContent: r.model ?? "" })),
-    el("p", { className: "on" }, el("span", { className: "muted", textContent: "Channels: " }), radioChannelsText(r)),
+    el("div", { className: "head" }, el("bdi", { className: "radio-name", textContent: r.name }), el("span", { className: "model", textContent: r.model ?? "" })),
+    el("p", { className: "on" }, el("span", { className: "muted", textContent: "Channels: " }), ...drawn(radioChannelsText(r))),
     el("div", { className: "actions" },
-      button("Sign out…", () => confirm(signOutWarning(r.name), "Sign out", () => actMine(() => api.signOut(r.ref), `Signed out ${r.name}. It's back on its pairing screen.`)), "btn small danger", `Sign out ${r.name}`)))));
+      button("Sign out…", () => confirm(signOutWarning(r.name), "Sign out", () => actMine(() => api.signOut(r.ref), named`Signed out ${r.name}. It's back on its pairing screen.`)), "btn small danger", `Sign out ${r.name}`)))));
   setNote("my-radios-note", mine ? myRadiosNote(rads) : "");
 }
 

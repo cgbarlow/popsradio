@@ -106,6 +106,10 @@ if (!(await evaluate(`document.getElementById("token-label").hidden`))) throw ne
 await evaluate(`document.getElementById("token").value = ""; document.getElementById("setup").requestSubmit(); true`);
 await until(`document.getElementById("word").textContent === "READY"`);
 log("4. joined:", await evaluate(`document.getElementById("where").textContent`));
+// Names in <bdi> (#559): the Channel's name and the Radio's, each isolated from the line.
+const isolated = await evaluate(`[...document.querySelectorAll("#where bdi, #members bdi")].map((b) => b.textContent)`);
+if (!isolated.includes(name)) throw new Error(`the Channel's name isn't in a <bdi>: ${JSON.stringify(isolated)}`);
+log("   names in <bdi>:", isolated.join(" | "));
 const joinLine = (await evaluate(`talkDebug.radio().ws.url`)).replace(/token=[^&]*/, "token=…");
 log("   join URL:", joinLine.replace(/sig=.*/, "sig=…"));
 

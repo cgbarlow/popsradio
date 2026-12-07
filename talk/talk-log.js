@@ -9,9 +9,9 @@ export function mergeLines(lines, more) {
   return [...byAt.values()].sort((a, b) => b.at - a.at);
 }
 
-/** The Talker's name, marked when it's you. */
+/** The Talker's name, marked when it's you: words and a name (talk-names.js), the name drawn in a <bdi> (#559). */
 export function who({ name, you }) {
-  return you ? `${name} (you)` : name;
+  return you ? [{ name }, " (you)"] : [{ name }];
 }
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
