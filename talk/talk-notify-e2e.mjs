@@ -38,6 +38,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const SITE = `http://127.0.0.1:${process.env.SITE_PORT ?? 8091}`;
 const CDP_PORT = Number(process.env.CDP_PORT ?? 9335);
 const REAL_WAIT_MS = Number(process.env.REAL_WAIT_MS ?? 20000);
+const SUBSCRIBE_WAIT_MS = Number(process.env.SUBSCRIBE_WAIT_MS ?? 15000);
 const SHOTS = process.env.SHOTS ?? tmpdir();
 const PAGE = `${SITE}/talk.html?base=${BASE}&debug`;
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
@@ -125,6 +126,27 @@ await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
     if (u.hostname === "jmt17.google.com") { window.__endpointHost = u.hostname; u.hostname = "fcm.googleapis.com"; j.endpoint = u.href; }
     return j;
   };
+  // If the browser's own subscribe doesn't answer within SUBSCRIBE_WAIT_MS, or fails (a browser
+  // that can't reach its push service), the page gets a stand-in: an fcm.googleapis.com endpoint
+  // no browser holds, with keys made here, which the service takes and registers as any other.
+  // Its pushes go nowhere, so the DevTools path delivers the payload.
+  const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+  let standIn = null;
+  const subscribe = PushManager.prototype.subscribe;
+  const getSubscription = PushManager.prototype.getSubscription;
+  PushManager.prototype.getSubscription = function () { return standIn ? Promise.resolve(standIn) : getSubscription.call(this); };
+  PushManager.prototype.subscribe = async function (options) {
+    const wait = new Promise((ok) => setTimeout(() => ok("no answer within ${SUBSCRIBE_WAIT_MS / 1000} s"), ${SUBSCRIBE_WAIT_MS}));
+    const got = await Promise.race([subscribe.call(this, options).catch((e) => String(e)), wait]);
+    if (typeof got !== "string") return got;
+    window.__standIn = got;
+    const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    const keys = { p256dh: b64(await crypto.subtle.exportKey("raw", pair.publicKey)), auth: b64(crypto.getRandomValues(new Uint8Array(16))) };
+    const endpoint = "https://fcm.googleapis.com/fcm/send/e2e-stand-in-" + b64(crypto.getRandomValues(new Uint8Array(12)));
+    const key = options.applicationServerKey;
+    standIn = { endpoint, options: { applicationServerKey: key.buffer ?? key }, toJSON: () => ({ endpoint, expirationTime: null, keys }), unsubscribe: async () => ((standIn = null), true) };
+    return standIn;
+  };
 })();` });
 await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
 await cdp("Emulation.setDeviceMetricsOverride", { width: 400, height: 820, deviceScaleFactor: 2, mobile: false });
@@ -145,10 +167,16 @@ await shot("talk-notify-off.png");
 
 // 2. "Notify me of: what was said": permission (asked on the choice), subscribe, register.
 await evaluate(`(() => { const s = document.getElementById("notify"); s.value = "words"; s.dispatchEvent(new Event("change")); return true; })()`);
-const reg = await until(`new Promise((ok) => { const q = indexedDB.open("popsradio-talk", 1); q.onsuccess = () => { const g = q.result.transaction("keys").objectStore("keys").get("notify"); g.onsuccess = () => ok(g.result?.registered ?? null); }; })`, 20000);
+const reg = await until(`new Promise((ok) => { const q = indexedDB.open("popsradio-talk", 1); q.onsuccess = () => { const g = q.result.transaction("keys").objectStore("keys").get("notify"); g.onsuccess = () => ok(g.result?.registered ?? null); }; })`, SUBSCRIBE_WAIT_MS + 20000).catch(async (e) => {
+  // Where it stuck: the worker's registration, its state, and the note beside the setting.
+  const where = await evaluate(`navigator.serviceWorker.getRegistrations().then((l) => JSON.stringify({ registrations: l.map((r) => ({ scope: r.scope, installing: r.installing?.state, waiting: r.waiting?.state, active: r.active?.state })), note: document.getElementById("notify-note").textContent, permission: Notification.permission, standIn: window.__standIn ?? null }))`).catch((x) => String(x));
+  throw new Error(`${e.message}\nstate: ${where}`);
+});
 const scope = await evaluate(`navigator.serviceWorker.getRegistration("talk.html").then((r) => r && r.scope + " " + (r.active?.scriptURL ?? ""))`);
 const host = await evaluate(`window.__endpointHost ?? null`);
+const standIn = await evaluate(`window.__standIn ?? null`);
 log("2. registered webpush, notify", reg.notify, "for", reg.refs.split(",").length, "Channels | endpoint", new URL(reg.endpoint).hostname + (host ? ` (the browser's was ${host}: sent as Chrome's host, which the service takes)` : ""), "| worker", scope);
+if (standIn) log(`   the browser's own subscribe: ${standIn}. A stand-in subscription was registered in its place, so no push can arrive, and DevTools delivers it`);
 if (reg.notify !== "words") throw new Error(`registered ${reg.notify}`);
 if ((await evaluate(`Notification.permission`)) !== "granted") throw new Error("no permission");
 await shot("talk-notify-on.png");
@@ -191,7 +219,7 @@ log("   the second Radio, with no notify token, heard:", JSON.stringify(elsewher
 const shown = `navigator.serviceWorker.getRegistration("talk.html").then((r) => r.getNotifications()).then((l) => l.length && l.map((x) => ({ title: x.title, body: x.body, tag: x.tag, renotify: x.renotify, silent: x.silent, url: x.data?.url })))`;
 let how = "the push service, for real";
 let notes = null;
-for (const end = Date.now() + REAL_WAIT_MS; Date.now() < end && !notes; await sleep(500)) notes = await evaluate(shown);
+for (const end = Date.now() + (standIn ? 0 : REAL_WAIT_MS); Date.now() < end && !notes; await sleep(500)) notes = await evaluate(shown);
 if (!notes) {
   how = "DevTools' ServiceWorker.deliverPushMessage, with the payload the service sent";
   await cdp("ServiceWorker.enable");
@@ -202,7 +230,7 @@ if (!notes) {
   const payload = { ref: elsewhere.ref, event: elsewhere.event, turn: elsewhere.turn };
   // A real push that came meanwhile is closed, so the one checked below is this one's.
   await evaluate(`navigator.serviceWorker.getRegistration("talk.html").then((r) => r.getNotifications()).then((l) => (l.forEach((x) => x.close()), true))`);
-  log(`4. no push within ${REAL_WAIT_MS / 1000} s; delivering`, JSON.stringify(payload), "to", regEvent.scopeURL);
+  log(`4. ${standIn ? "a stand-in subscription" : `no push within ${REAL_WAIT_MS / 1000} s`}; delivering`, JSON.stringify(payload), "to", regEvent.scopeURL);
   await cdp("ServiceWorker.deliverPushMessage", { origin: SITE, registrationId: regEvent.registrationId, data: JSON.stringify(payload) });
   notes = await until(shown, 10000);
 }
