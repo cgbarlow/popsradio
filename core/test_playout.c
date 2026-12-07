@@ -199,6 +199,50 @@ static void test_seq_already_gone_by_is_ignored(void) {
     assert(p.dropped == 0);
 }
 
+static void test_big_seq_jump_plays_on_as_a_new_start(void) {
+    /* A Talker sends seq 0, then 32767, then ends. Filling the gap with silence would keep the
+     * Turn playing for 32,771 asks, nearly 11 minutes, before the roger beep. */
+    start();
+    push(0);
+    push(32767);
+    pr_playout_end(&p);
+    int asks = 0;
+    while (pr_playout_ask(&p, out) != PR_PLAYOUT_FINISHED) assert(++asks < 10);
+    assert(asks == 5); /* the wait, seq 0, then seq 32767 */
+    assert(p.jumps == 1);
+    assert(p.dropped == 0);
+}
+
+static void test_big_seq_jump_plays_held_frames_then_the_new_seq(void) {
+    const uint16_t after = 2 + PR_PLAYOUT_JUMP_FRAMES + 1; /* one more lost than the silence limit */
+    start();
+    push(0);
+    push(1);
+    push(after);
+    push(after + 1);
+    silence();
+    silence();
+    silence();
+    plays(0);
+    plays(1);
+    plays(after); /* straight on: no silence for the jump */
+    plays(after + 1);
+    assert(p.jumps == 1);
+}
+
+static void test_gap_up_to_the_jump_limit_is_still_filled_with_silence(void) {
+    start();
+    push(0);
+    push(1 + PR_PLAYOUT_JUMP_FRAMES); /* 1 to PR_PLAYOUT_JUMP_FRAMES were lost */
+    silence();
+    silence();
+    silence();
+    plays(0);
+    for (int i = 0; i < PR_PLAYOUT_JUMP_FRAMES; i++) silence();
+    plays(1 + PR_PLAYOUT_JUMP_FRAMES);
+    assert(p.jumps == 0);
+}
+
 int main(void) {
     test_idle_is_silence();
     test_on_time_frames_play_in_order_after_the_wait();
@@ -209,6 +253,9 @@ int main(void) {
     test_turn_starting_partway_plays_from_first_seq_heard();
     test_ended_turn_plays_out_then_reports_finished();
     test_seq_already_gone_by_is_ignored();
+    test_big_seq_jump_plays_on_as_a_new_start();
+    test_big_seq_jump_plays_held_frames_then_the_new_seq();
+    test_gap_up_to_the_jump_limit_is_still_filled_with_silence();
     puts("playout: all tests passed");
     return 0;
 }
