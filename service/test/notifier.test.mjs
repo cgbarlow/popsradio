@@ -669,5 +669,7 @@ test("a notify kind with no adapter yet is kept, never sent to, and logged witho
   assert.deepEqual(push.sent, []);
   assert.deepEqual(w.register(FIRST).pushTokens().map((t) => t.kind), ["fcm"], "kept");
   const lines = logged.filter((l) => l.includes("push"));
-  assert.deepEqual(lines, ["push: skipped 1, fcm not configured"]);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^push: skipped 1, fcm not configured: turn [0-9a-f]{16}$/, "with the event and Turn id it would have carried (#533)");
+  assert.ok(!lines[0].includes(FCM), "never the token");
 });

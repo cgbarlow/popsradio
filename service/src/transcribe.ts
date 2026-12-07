@@ -46,12 +46,18 @@
 // missing or bad channel or before, 405 not GET. `ref=` as for /transcribe, signed
 // with no body. The same CORS.
 //
+// GET /transcripts?ref=<ref>&turn=<id>, signed (protocol, "Looking Up a Turn", #533): who
+// spoke in the Turn a push named, and what they said: {"turn":{name,state,at?,text?}}, or
+// {"turn":null} for a Turn the Channel doesn't know or has forgotten (src/channel.ts, turn()).
+// `turn` with `channel` or `before`, without `ref`, or not 16 lowercase hex characters is 400
+// with the same body as every other bad parameter (src/params.ts, transcriptsQuery()).
+//
 // FAKE_TRANSCRIPT, a var for `wrangler dev --local` only (which has no Workers AI):
 // when set, it is the words of every Turn and Whisper isn't called. Never set it in
 // wrangler.jsonc or on the deployed service.
 
 import { byKey, identify, type Identity } from "./identity.ts";
-import { transcriptTarget, transcriptsQuery, type Where } from "./params.ts";
+import { BAD_TRANSCRIPTS_QUERY, transcriptTarget, transcriptsQuery, type Where } from "./params.ts";
 import { accountOf, registerOf } from "./which-account.ts";
 import { MODEL, turnWords } from "./words.ts";
 import { now } from "./clock.ts";
@@ -191,10 +197,11 @@ export async function transcripts(request: Request, env: Env, url: URL): Promise
   if (request.method !== "GET") return json({ error: "GET only" }, 405, request);
   const who = await identify(request, env);
   const query = transcriptsQuery(url.searchParams);
-  if (query === "bad") return who.kind === "radio" ? closedOr(who, env, request, json({ error: "Bad channel, ref or before" }, 400, request)) : json({ error: "Unauthorised" }, 401, request);
+  if (query === "bad") return who.kind === "radio" ? closedOr(who, env, request, json({ error: BAD_TRANSCRIPTS_QUERY }, 400, request)) : json({ error: "Unauthorised" }, 401, request);
   const found = await channelOf(who, query, env, request);
   if (found instanceof Response) return found;
   const channel = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));
+  if (query.turn !== undefined) return json({ turn: await channel.turn(query.turn) }, 200, request);
   return json({ list: await channel.transcripts(query.before) }, 200, request);
 }
 

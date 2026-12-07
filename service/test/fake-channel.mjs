@@ -46,10 +46,10 @@ function socket() {
 /**
  * A Channel instance over `stored`, with nobody on it yet. `env`: the service's, for a
  * Channel that reaches its Account (#312's pushes); none by default. `settle()` waits for
- * what it handed to waitUntil, such as a Turn's pushes.
+ * what it handed to waitUntil, such as a Turn's pushes. `sockets`: the connections it wakes
+ * with, for an instance made fresh over another's storage, as after hibernation.
  */
-export async function channel(stored, env = {}) {
-  const sockets = [];
+export async function channel(stored, env = {}, sockets = []) {
   const pending = [];
   const ctx = {
     storage: {
