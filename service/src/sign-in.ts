@@ -38,6 +38,7 @@ import { cors, ipHash, modelOf } from "./radio.ts";
 import { validName } from "./params.ts";
 import type { RadioEntry } from "./radios.ts";
 import { ACCOUNT_CLOSED, CLOSED_STATUS, RETRY_AFTER } from "./closed.ts";
+import { notFromSite } from "./from-site.ts";
 
 /** What signing a key in asks for: the Radio's key, the Person who signed in and the Account, and a Member name for it. */
 export interface SignIn {
@@ -103,16 +104,6 @@ export async function signOut(env: Env, key: string): Promise<true | "unknown"> 
   return true;
 }
 
-/** The web Radio's own origin: the only one /radio/sign-in takes a request from, besides none (a phone app). */
-const SITE = "https://popsradio.chrisbarlow.nz";
-
-/** The origins /radio/sign-in takes: the site's; and, local only (ADMIN_PLACEHOLDER on, never deployed), a page on this machine. */
-function goodOrigin(origin: string | null, env: Env): boolean {
-  if (origin === null || origin === SITE) return true;
-  const local = (env as Env & { ADMIN_PLACEHOLDER?: string }).ADMIN_PLACEHOLDER === "on";
-  return local && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
-}
-
 /** A /radio/sign-in answer: JSON, with Date, and no CORS. */
 const answer = (body: object, status = 200, more: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", Date: new Date().toUTCString(), ...more } });
@@ -130,8 +121,9 @@ export async function radioSignIn(request: Request, env: Env): Promise<Response>
   // which then signs in same-origin. Always there: never a place the request names.
   if (request.method === "GET" || request.method === "HEAD") return new Response(null, { status: 303, headers: { Location: "/talk.html", Date: new Date().toUTCString() } });
   if (request.method !== "POST") return answer({ error: "Only POST" }, 405, { Allow: "GET, HEAD, POST" });
-  if (!goodOrigin(request.headers.get("Origin"), env)) return answer({ error: "Bad origin" }, 403);
-  if (!/^application\/json\s*(;|$)/i.test(request.headers.get("Content-Type") ?? "")) return answer({ error: "The body is application/json" }, 415);
+  // The web Radio's own page, or no Origin (a phone app); and JSON (src/from-site.ts).
+  const notOurs = notFromSite(request, env);
+  if (notOurs) return answer({ error: notOurs[1] }, notOurs[0]);
 
   const body = new Uint8Array(await request.arrayBuffer());
   const s = await signingIn(request, env, body);

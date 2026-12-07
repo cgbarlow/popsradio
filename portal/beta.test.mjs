@@ -288,3 +288,16 @@ test("an erased Account is all the directory keeps: its id, when it began, was d
   const e = { account: ACCOUNT.account, created: "2026-11-29T01:00:00.000Z", deletionStarted: "2026-12-05T21:14:00.000Z", erased: "2027-01-04T21:14:00.000Z" };
   assert.equal(erasedText(e, "en-NZ", "UTC"), "Account 9f2c4e1a: began 29 November 2026, deleted 5 December 2026, erased 4 January 2027.");
 });
+
+test("every Steward change says its body is JSON, with a body or without, as the service asks", async () => {
+  const { f } = fake(() => ({ status: 204 }));
+  const types = [];
+  const api = betaApi(async (url, init) => (types.push(init.headers["Content-Type"]), f(url, init)));
+  await api.invite(A.id);
+  await api.resend(A.id);
+  await api.revokeInvite(A.id);
+  await api.suspend("acct");
+  await api.restore("acct");
+  await api.note(A.id, "hi");
+  assert.deepEqual(types, Array(6).fill("application/json"));
+});

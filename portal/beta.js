@@ -28,7 +28,8 @@ export function betaApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
       res = await fetchImpl(API + path, {
         method,
         credentials: "same-origin",
-        headers: body === undefined ? {} : { "Content-Type": "application/json" },
+        // Every change says JSON, with a body or without: the service takes a change no other way.
+        headers: method === "GET" ? {} : { "Content-Type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch {
