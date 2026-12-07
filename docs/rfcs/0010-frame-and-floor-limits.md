@@ -6,7 +6,7 @@ Authors: Chris Barlow (drafted by Chris's agent, for #564)
 
 ## Summary
 
-The December 2026 security review (#532) found that a Member can send Frames with no rate limit, send text messages of any size, jump `seq` far ahead within a Turn, and take the Floor again straight after its own `end`, ahead of anyone else (W9, and D6's service side). Each is something `docs/protocol.md` tells the Channel service to allow, so #545 left them for an RFC. This RFC gives the service four limits. It drops a Talker's Frames beyond a burst of 100 plus 100 a second. It closes a connection that sends a text message over 4 KB. It drops a Frame whose `seq` is more than 50 ahead of the Frames the Talker has sent in the Turn. And for 500 ms after a Turn ends, the last Talker's `floor` waits, so another Member's request wins. Every Radio in the repository already stays well inside each limit, so none is cut off. All of this stays `overline.v1`.
+The December 2026 security review (#532) found that a Member can send Frames with no rate limit, send text messages of any size, jump `seq` far ahead within a Turn, and take the Floor again straight after its own `end`, ahead of anyone else (W9, and D6's service side). Each is something `docs/protocol.md` tells the Channel service to allow, so #545 left them for an RFC. This RFC gives the service four limits. It drops a Talker's Frames beyond a burst of 100 plus 100 a second. It closes a connection that sends a text message over 4 KB. It drops a Frame whose `seq` is more than 50 ahead of the Frames it has forwarded in the Turn. And for 500 ms after a Turn ends, the last Talker's `floor` waits, so another Member's request wins. Every Radio in the repository already stays well inside each limit, so none is cut off. All of this stays `overline.v1`.
 
 ## Motivation
 
@@ -53,9 +53,9 @@ What a Radio sees: the Talker, nothing. Listeners hear a gap, filled as for any 
 
 #### seq runs ahead
 
-> A Frame's `seq` runs ahead when it is more than **50** greater than the number of Frames the Talker has sent in the Turn before it, forwarded or dropped. So the first Frame of a Turn may carry `seq` 0 to 50, and the nth may carry up to n + 49. Every Radio numbers its Frames from 0, one per Frame sent, so a Radio's own Frames never run ahead.
+> A Frame's `seq` runs ahead when it is more than **50** greater than the number of Frames the service has forwarded in the Turn before it. So the first Frame of a Turn may carry `seq` 0 to 50, and after n Frames are forwarded the next may carry up to n + 50. Every Radio numbers its Frames from 0, one per Frame sent, and the service forwards all of them, so a Radio's own Frames never run ahead.
 
-This bounds the silence any listener fills in for a Turn: however a Talker numbers its Frames, the Frames the service forwards skip at most 50 `seq` values in all, one second. A Talker that runs ahead loses the rest of its Turn, since each later Frame is compared with the same count, and the silence rule ends it 1.5 s later. `seq` never wraps within a Turn: a 60 s Turn plus its Pre-roll is at most 3,050 Frames.
+This bounds the silence any listener fills in for a Turn: however a Talker numbers its Frames, the Frames the service forwards skip at most 50 `seq` values in all, one second. The count is of Frames forwarded, not sent, so a Talker cannot raise it by flooding Frames that the Frame rate drops. A Talker that keeps numbering on from a jump has every later Frame dropped too, and the silence rule ends its Turn 1.5 s later. `seq` never wraps within a Turn: a 60 s Turn plus its Pre-roll is at most 3,050 Frames.
 
 The service does not treat a jump as a new Turn. A Turn starts only at `granted`, and receivers mark a new Turn by a change of `sender` or `spurt`, not of `seq`. The service drops nothing for a `seq` that goes back or repeats.
 
@@ -98,7 +98,7 @@ An example: Pat's Turn ends; 120 ms later Pat's `floor` arrives and waits; at 40
 All in the service lane, beside the existing Floor and Frame tests:
 
 - **Frame rate:** 50 Pre-roll Frames at once then 50 a second for 60 s are all forwarded; 2,000 Frames in 1.5 s forward about 250 (100, plus 100 a second); the budget is full again at each `granted`.
-- **seq:** Frames numbered 0, 1, 2 … are forwarded; a first Frame with `seq` 51, or a jump from 0 to 32,767, is dropped and so are the Turn's later Frames, until `silence` ends it; Pre-roll at `seq` 0 to 49 is forwarded.
+- **seq:** Frames numbered 0, 1, 2 … are forwarded; a first Frame with `seq` 51, or a jump from 0 to 32,767, is dropped, and so are later Frames numbered on from it, until `silence` ends the Turn; Pre-roll at `seq` 0 to 49 is forwarded; a flood the Frame rate drops does not let later Frames jump further.
 - **Text messages:** 4,096 bytes is read; 4,097 closes with 1009 `too big` and ends the sender's Turn with `left`; a 4 KB message from one Member closes no one else.
 - **Hold-off:** a re-take with no one else waiting is granted at 500 ms; another Member's `floor` inside the 500 ms is granted and the re-taker denied; a re-take after 500 ms is granted at once.
 
@@ -114,7 +114,7 @@ All in the service lane, beside the existing Floor and Frame tests:
 - **Rate-limit by time since `granted`,** rather than a bucket. It forgives a Talker that sent too little early on, so it allows bigger bursts later.
 - **Ignore an oversized text message** rather than close. Simpler, and a Radio sees nothing. But a flood costs the service the whole message each time, and nothing stops the next one. Closing makes a hostile Member join again each time. Open question 4.
 - **Treat a `seq` jump as a new Turn.** A Turn begins at `granted`, so the service has no way to start one mid-hold, and receivers would still see the same `sender` and `spurt`. Dropping is the only honest choice. Open question 5.
-- **Compare `seq` with the last one forwarded,** not with the count of Frames sent. A Talker could then jump 50 on every Frame, and a listener would fill in 50 silences a Frame: the D6 problem again, 50 times slower.
+- **Compare `seq` with the last one forwarded,** not with the count of Frames forwarded. A Talker could then jump 50 on every Frame, and a listener would fill in 50 silences a Frame: the D6 problem again, 50 times slower.
 - **Deny the re-taker during the hold-off,** rather than make it wait. `denied` must carry the Floor holder's id, and during the hold-off there is none. A Radio would play its busy tone for a free Floor.
 - **A queue, so that a waiting Member is granted on `end`.** No Radio keeps asking after `denied`, so the service would need to know who wants the Floor. That is a new message and a bigger change to the Floor than the review asked for.
 - **No hold-off.** A Member who waited would get the Floor only if they press before the Talker presses again. Open question 6.
@@ -125,7 +125,7 @@ All in the service lane, beside the existing Floor and Frame tests:
 2. **A byte budget as well?** *Recommendation:* not now. The Frame budget cuts a flood about thirteenfold, and a byte budget can follow in its own RFC if the logs show floods.
 3. **4 KB for a text message?** *Recommendation:* yes, the service's `JSON_BODY_MOST`. A Radio's largest message is 26 bytes.
 4. **Close on an oversized text message, or ignore it?** *Recommendation:* close, with 1009 `too big`. Ignoring leaves the connection open for the next one.
-5. **Drop a Frame whose `seq` runs ahead, and is 50 right?** *Recommendation:* drop, with 50 measured against the count of Frames sent. No Radio skips a `seq`, and 50 bounds a listener's filled silence at one second a Turn. Should the service also drop a `seq` that goes back or repeats? *Recommendation:* not in this RFC. It doesn't cause D6, and #565 hardens receivers.
+5. **Drop a Frame whose `seq` runs ahead, and is 50 right?** *Recommendation:* drop, with 50 measured against the count of Frames forwarded. No Radio skips a `seq`, and 50 bounds a listener's filled silence at one second a Turn. Should the service also drop a `seq` that goes back or repeats? *Recommendation:* not in this RFC. It doesn't cause D6, and #565 hardens receivers.
 6. **The re-take hold-off: 500 ms, 300 ms, or none?** This is a judgement call. A Radio asks again only when its person presses. So another Member's `floor` reaches the service no sooner than it takes for the Talker's `end` to reach them, the roger beep to play, the person to press, and the `floor` to come back. That is often more than 300 ms. 500 ms gives that person a fairer chance, and still leaves the re-taker's 1 s Pre-roll room for its round trip. Anything near 1 s would clip the re-taker's first words. *Recommendation:* 500 ms, for any end reason.
 7. **`overline.v1`, with `too big` under the first Versioning exception?** *Recommendation:* yes. No byte that a conforming Radio sends or receives changes.
 
