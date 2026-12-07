@@ -21,6 +21,10 @@
     // sign-in" Access app (#319) on /radio/sign-in. The site has nothing under /radio/.
     { "pattern": "popsradio.chrisbarlow.nz/radio/*", "zone_name": "chrisbarlow.nz" }
   ],
+  // Under `wrangler dev` only: the Worker sees every request as for localhost, whatever host
+  // it came to, not for the first route's host. With a dev-only switch set (ADMIN_PLACEHOLDER,
+  // ACCESS_CERTS_URL, FAKE_TRANSCRIPT), the Worker serves localhost only (#572, src/dev-only.ts).
+  "dev": { "host": "localhost" },
   "workers_dev": false,
   "preview_urls": false,
   "durable_objects": {

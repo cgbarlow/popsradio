@@ -169,8 +169,11 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     },
   };
 
-  /** The Worker's answer to `path`, as the test token, a Person (`as` an email) or a service token (`as` `service:<id>`). */
-  async function call(path, { method = "GET", body, rawBody, as, token, headers = {}, cf } = {}) {
+  /**
+   * The Worker's answer to `path`, as the test token, a Person (`as` an email) or a service token (`as` `service:<id>`).
+   * Sent to `host`, localhost unless given, as under `wrangler dev`: this world has the dev-only switches on (#572).
+   */
+  async function call(path, { method = "GET", body, rawBody, as, token, headers = {}, cf, host = "https://localhost" } = {}) {
     const h = { ...headers };
     if (as) h["Cf-Access-Jwt-Assertion"] = await accessToken(as.startsWith("service:") ? { common_name: as.slice(8) } : { email: as });
     if (body !== undefined) h["Content-Type"] = "application/json";
@@ -178,7 +181,7 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     // that means to send none gives "Content-Type": undefined.
     if (as && !["GET", "HEAD", "OPTIONS"].includes(method) && !("Content-Type" in headers)) h["Content-Type"] = "application/json";
     for (const k of Object.keys(h)) if (h[k] === undefined) delete h[k];
-    const url = new URL(`https://pops-api.chrisbarlow.nz${path}`);
+    const url = new URL(`${host}${path}`);
     if (token) url.searchParams.set("token", token);
     const sent = rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined);
     const request = new Request(url, { method, headers: h, ...(sent !== undefined && { body: sent }), ...(sent instanceof ReadableStream && { duplex: "half" }) });
