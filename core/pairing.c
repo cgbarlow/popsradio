@@ -132,7 +132,8 @@ int pr_retry_after(const char *value, int64_t now_ms, unsigned *ms) {
     } else {
         int64_t at;
         if (pr_http_date(value, &at) != 0) return -1;
-        wait = at - now_ms;
+        /* Compared before subtracting, so no now_ms can overflow the difference. */
+        wait = now_ms >= at ? 0 : now_ms < at - (int64_t)PR_TOO_MANY_MAX_MS ? (int64_t)PR_TOO_MANY_MAX_MS : at - now_ms;
     }
     *ms = wait <= 0 ? 0 : wait > (int64_t)PR_TOO_MANY_MAX_MS ? PR_TOO_MANY_MAX_MS : (unsigned)wait;
     return 0;

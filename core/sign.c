@@ -148,16 +148,49 @@ static int64_t days_from_civil(int64_t y, int m, int d) {
     return era * 146097 + doe - 719468;
 }
 
+/* Reads n_min to n_max digits at *p. A field has at most four, so it can't overflow an int. */
+static bool read_digits(const char **p, int n_min, int n_max, int *out) {
+    int v = 0, n = 0;
+    for (; n < n_max && **p >= '0' && **p <= '9'; n++, (*p)++) v = v * 10 + (**p - '0');
+    *out = v;
+    return n >= n_min;
+}
+
+static bool read_char(const char **p, char c) {
+    if (**p != c) return false;
+    (*p)++;
+    return true;
+}
+
+static bool read_letters(const char **p, char out[4]) {
+    for (int i = 0; i < 3; i++, (*p)++) {
+        char c = **p;
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))) return false;
+        out[i] = c;
+    }
+    out[3] = '\0';
+    return true;
+}
+
 int pr_http_date(const char *text, int64_t *ms) {
     static const char MONTHS[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-    char wday[4], mon[4], zone[4];
+    /* Every field has a fixed width and the year has four digits, so a far-off year is refused
+     * here and the sum below stays well inside int64_t. */
+    char wday[4], mon[4];
     int d, y, hh, mm, ss;
-    if (!text || sscanf(text, "%3[A-Za-z], %d %3[A-Za-z] %d %d:%d:%d %3s", wday, &d, mon, &y, &hh, &mm, &ss, zone) != 8) return -1;
-    if (strlen(wday) != 3 || strcmp(zone, "GMT") != 0) return -1;
+    if (!text) return -1;
+    const char *p = text;
+    if (!read_letters(&p, wday) || !read_char(&p, ',') || !read_char(&p, ' ') || !read_digits(&p, 1, 2, &d) ||
+        !read_char(&p, ' ') || !read_letters(&p, mon) || !read_char(&p, ' ') || !read_digits(&p, 4, 4, &y) ||
+        !read_char(&p, ' ') || !read_digits(&p, 2, 2, &hh) || !read_char(&p, ':') || !read_digits(&p, 2, 2, &mm) ||
+        !read_char(&p, ':') || !read_digits(&p, 2, 2, &ss) || strncmp(p, " GMT", 4) != 0)
+        return -1;
+    for (p += 4; *p; p++)
+        if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') return -1;
     const char *found = strstr(MONTHS, mon);
-    if (strlen(mon) != 3 || !found || (found - MONTHS) % 3) return -1;
+    if (!found || (found - MONTHS) % 3) return -1;
     int m = (int)(found - MONTHS) / 3 + 1;
-    if (d < 1 || d > 31 || y < 1970 || hh > 23 || mm > 59 || ss > 60 || hh < 0 || mm < 0 || ss < 0) return -1;
+    if (d < 1 || d > 31 || y < 1970 || hh > 23 || mm > 59 || ss > 60) return -1;
     *ms = ((days_from_civil(y, m, d) * 24 + hh) * 60 + mm) * 60000 + (int64_t)ss * 1000;
     return 0;
 }

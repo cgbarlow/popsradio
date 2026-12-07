@@ -211,7 +211,10 @@ static void test_retry_after(void) {
     assert(pr_retry_after("Sun, 06 Nov 1994 08:49:30 GMT", 784111777000LL, &ms) == 0 && ms == 0); /* passed */
     /* A day at most: a wild answer doesn't silence the Radio for good. */
     assert(pr_retry_after("99999999999", 0, &ms) == 0 && ms == 24u * 60 * 60 * 1000);
-    const char *bad[] = {"", "-1", "1.5", "soon", "1 2", NULL};
+    assert(pr_retry_after("Fri, 31 Dec 9999 23:59:59 GMT", 0, &ms) == 0 && ms == 24u * 60 * 60 * 1000);
+    assert(pr_retry_after("Fri, 31 Dec 9999 23:59:59 GMT", INT64_MIN, &ms) == 0 && ms == 24u * 60 * 60 * 1000);
+    assert(pr_retry_after("Sun, 06 Nov 1994 08:49:40 GMT", INT64_MAX, &ms) == 0 && ms == 0);
+    const char *bad[] = {"", "-1", "1.5", "soon", "1 2", "Sun, 06 Nov 2147483647 08:49:37 GMT", NULL};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) assert(pr_retry_after(bad[i], 0, &ms) == -1);
 }
 
@@ -253,6 +256,19 @@ static void test_clock(void) {
     assert(pr_http_date("Sun, 06 Nov 1994 08:49:37 PST", &ms) == -1);
     assert(pr_http_date("Sun, 06 Xyz 1994 08:49:37 GMT", &ms) == -1);
     assert(pr_http_date("", &ms) == -1 && pr_http_date(NULL, &ms) == -1);
+    /* A header line's trailing whitespace is fine; anything else after GMT isn't. */
+    assert(pr_http_date("Sun, 06 Nov 1994 08:49:37 GMT\r\n", &ms) == 0 && ms == 784111777000LL);
+    assert(pr_http_date("Sun, 06 Nov 1994 08:49:37 GMTX", &ms) == -1);
+    /* The year has four digits: the last one there is, and nothing longer (it would overflow). */
+    assert(pr_http_date("Fri, 31 Dec 9999 23:59:59 GMT", &ms) == 0 && ms == 253402300799000LL);
+    const char *far[] = {
+        "Sun, 06 Nov 2147483647 08:49:37 GMT", "Sun, 06 Nov 99999999999999999999 08:49:37 GMT",
+        "Sun, 06 Nov 10000 08:49:37 GMT", "Sun, 999999999999 Nov 1994 08:49:37 GMT",
+        "Sun, 06 Nov 1994 2147483647:49:37 GMT", "Sun, 06 Nov 1994 08:49:-1 GMT", "Sun, 06 Nov -1994 08:49:37 GMT",
+        "Sun, 06 Nov 1969 23:59:59 GMT", "Sun, 32 Nov 1994 08:49:37 GMT", "Sun, 06 Nov 1994 24:00:00 GMT",
+        "Sun, 06 Nov 199 08:49:37 GMT", "Sun, 06 Nov 1994 8:49:37 GMT", "Sun, 06 Nov 1994 08:49:37", "Sun, 06 Nov",
+    };
+    for (size_t i = 0; i < sizeof far / sizeof far[0]; i++) assert(pr_http_date(far[i], &ms) == -1);
 
     pr_clock c = {0};
     assert(pr_clock_set(&c, "nonsense", 1000) == -1 && !c.set);
