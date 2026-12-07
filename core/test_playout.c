@@ -214,18 +214,19 @@ static void test_big_seq_jump_plays_on_as_a_new_start(void) {
 }
 
 static void test_big_seq_jump_plays_held_frames_then_the_new_seq(void) {
+    const uint16_t after = 2 + PR_PLAYOUT_JUMP_FRAMES + 1; /* one more lost than the silence limit */
     start();
     push(0);
     push(1);
-    push(1 + PR_PLAYOUT_JUMP_FRAMES + 1); /* one more than the most silence filled in */
-    push(1 + PR_PLAYOUT_JUMP_FRAMES + 2);
+    push(after);
+    push(after + 1);
     silence();
     silence();
     silence();
     plays(0);
     plays(1);
-    plays(1 + PR_PLAYOUT_JUMP_FRAMES + 1); /* straight on: no silence for the jump */
-    plays(1 + PR_PLAYOUT_JUMP_FRAMES + 2);
+    plays(after); /* straight on: no silence for the jump */
+    plays(after + 1);
     assert(p.jumps == 1);
 }
 

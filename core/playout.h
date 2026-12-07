@@ -13,6 +13,11 @@
  * value for Wi-Fi, to be changed from measurements. */
 #define PR_PLAYOUT_WAIT_FRAMES 4
 
+/* The most missing Frames in a row that playout fills with silence: 1 s. A bigger seq jump is
+ * played as a new start, straight on from the new seq, so a Talker that skips thousands of seqs
+ * cannot hold the Turn open for minutes. */
+#define PR_PLAYOUT_JUMP_FRAMES 50
+
 typedef struct {
     uint16_t seq;
     uint8_t pcm[PR_PCM16_BYTES];
@@ -35,6 +40,7 @@ typedef struct {
     uint8_t wait;      /* asks left before playback starts */
     uint8_t active, ended;
     uint32_t dropped;  /* Frames dropped by bursts over the limit, since init */
+    uint32_t jumps;    /* seq jumps over PR_PLAYOUT_JUMP_FRAMES played as a new start, since init */
 } pr_playout;
 
 /* limit_frames is both the size of the storage and the most Frames the buffer holds. */
@@ -55,7 +61,9 @@ void pr_playout_push(pr_playout *p, const pr_header *h, const uint8_t *pcm);
  * was heard gives no PR_PLAYOUT_FINISHED. */
 void pr_playout_end(pr_playout *p);
 
-/* Call once every 20 ms. Always fills out with PR_PCM16_BYTES: the next Frame's audio or silence. */
+/* Call once every 20 ms. Always fills out with PR_PCM16_BYTES: the next Frame's audio or silence.
+ * A missing seq is one ask of silence, unless more than PR_PLAYOUT_JUMP_FRAMES are missing in a
+ * row: then the next Frame held plays straight on, and the jump adds one to p->jumps. */
 pr_playout_state pr_playout_ask(pr_playout *p, uint8_t *out);
 
 #endif
