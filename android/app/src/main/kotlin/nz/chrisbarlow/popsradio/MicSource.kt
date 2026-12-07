@@ -39,7 +39,9 @@ class MicSource(
     /**
      * A test aid (#55): each kept Frame is a 440 Hz tone in place of what the microphone
      * heard, so a Turn can be sent from the laptop (`tools/r1/hold-talk.sh`) without
-     * recording the room. `--es mic tone`; `--es mic voice` puts the microphone back.
+     * recording the room. On the R1, `adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver
+     * --es mic tone`, and `--es mic voice` puts the microphone back (#557); the phone flavour
+     * still takes `--es mic tone` on its launch intent, as a debug build's TestExtras.
      */
     private val testTone: Boolean = false,
 ) : FrameSource {

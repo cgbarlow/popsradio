@@ -178,6 +178,11 @@ class RadioLinkTest {
         assertTrue(url.contains("&sig="))
     }
 
+    @Test fun aJoinAsksForTheKeptTurnInsideTheSignedQuery() {
+        val url = link(Service()).joinUrl("aaa", "t", replay = true)
+        assertTrue(url, url.startsWith("wss://h/ref/aaa/ws?token=t&replay=1&key="))
+    }
+
     @Test fun aTurnIsSentByReferenceSignedOverTheWav() {
         val url = link(Service()).transcribeUrl("t", "aaa", 3, 12, byteArrayOf(1, 2, 3))
         assertTrue(url, url.startsWith("https://h/transcribe?token=t&ref=aaa&who=3&spurt=12&key="))

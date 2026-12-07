@@ -124,6 +124,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         RadioService.button = null
         AdbSettingsReceiver.changed = null
         cues.release()
+        notice?.release()
         super.onDestroy()
     }
 
@@ -258,10 +259,15 @@ class MainActivity : Activity(), ChannelClient.Events {
         else -> MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION", { sendCodec })
     }
 
-    /** Joins the Channel [to], by its reference (#208), leaving the one it was on. */
-    private fun join(to: String) {
+    /**
+     * Joins the Channel [to], by its reference (#208), leaving the one it was on. [replay] asks for
+     * its kept Turn from the start, as a tap on the line for a Turn elsewhere does (#507).
+     */
+    private fun join(to: String, replay: Boolean = false) {
         client?.stop()
+        if (to != ref) elsewhere.clear() // the line goes on a change of Channel
         ref = to
+        showElsewhere()
         hidePairing()
         // RadioService runs while the radio is on a Channel. Started while the radio screen is in
         // front, because Android only lets a service keep the microphone if it began that way.
@@ -277,7 +283,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         val source: FrameSource = micSource().also { micIn = it }
         val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
-        client = ChannelClient(link, BuildConfig.TEST_TOKEN, to, channel, this, source, sink)
+        client = ChannelClient(link, BuildConfig.TEST_TOKEN, to, channel, this, source, sink, replay)
             .also { it.start() }
         refresh()
     }
@@ -551,6 +557,18 @@ class MainActivity : Activity(), ChannelClient.Events {
             addView(panel, FrameLayout.LayoutParams(full, full))
         }
         root.addView(centre, LinearLayout.LayoutParams(full, 0, 1f))
+        // A Turn on another Channel (#507): one line below the Channel's screen, above the talk
+        // button, where the newest Transcript would otherwise be the last thing. A tap goes there.
+        elsewhereView = TextView(this).apply {
+            textSize = 16f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(12, 14, 12, 14) // a thumb-sized target
+            visibility = View.GONE
+            setOnClickListener { goElsewhere() }
+        }
+        root.addView(elsewhereView, LinearLayout.LayoutParams(full, wrap).apply { bottomMargin = 8 })
         root.addView(talk, LinearLayout.LayoutParams(full, TALK_HEIGHT_PX))
         pairing = PairingScreen(this).apply { visibility = View.GONE }
         setContentView(FrameLayout(this).apply {
@@ -732,7 +750,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private var dimmed = false
     private val tick = object : Runnable {
         override fun run() {
-            applyDim(); showPanel(); showMode()
+            applyDim(); showPanel(); showMode(); showElsewhere()
             // Past midnight ("Yesterday 7:51"), or the paused line came or went (at `resumes`, #371).
             if (drawnOn != LocalDate.now() || steadyLine() != lineShows) showTranscripts()
             ticker.postDelayed(this, 1_000)
@@ -917,6 +935,53 @@ class MainActivity : Activity(), ChannelClient.Events {
     // The Account is closed (RFC 0008): closed with `closed`, or a 423 on the join or a Transcript.
     override fun onAccountClosed(retryMs: Long, why: String) = accountClosed(retryMs, why)
 
+    // A Turn on another of the R1's Channels (#507, RFC 0009, docs/client-behaviour.md
+    // "Notifications"): one line below the Channel's screen, the newest. One that isn't quiet
+    // brightens a dimmed screen, and plays the notice tone if this Channel is READY. A sleeping
+    // R1 is not woken: only the line changes.
+
+    private val elsewhere = ElsewhereLine()
+    private lateinit var elsewhereView: TextView
+    private var notice: NoticeTone? = null // made at the first tone
+
+    override fun onElsewhere(m: org.json.JSONObject) {
+        val msg = Elsewhere.from(m)
+        if (msg == null) { Log.w(TAG, "Ignored an elsewhere without the fields it needs: $m"); return }
+        val name = ChannelPlan.nameOf(channels, msg.ref)
+        // A ref not on the list shows nothing: the list is out of date, so fetch it (client-behaviour.md).
+        if (name == null) return fetchList("elsewhere named a Channel not on the list")
+        // The R1 doesn't know whether another Channel is Private; the service never sends a Private Turn's words.
+        val act = elsewhere.apply(msg, name, false, ref ?: "", SystemClock.elapsedRealtime())
+        if (act == ElsewhereLine.Act.NOTHING) return
+        val ready = RadioState.of(onChannel.shows(SystemClock.elapsedRealtime()), buttonDown, waiting, talker, you) == RadioState.READY
+        val tone = act == ElsewhereLine.Act.ALERT && ready
+        Log.i(TAG, "Elsewhere: ${elsewhere.show(ref ?: "", SystemClock.elapsedRealtime())}" +
+            when { tone -> " (notice tone)"; act == ElsewhereLine.Act.ALERT -> " (no tone: not READY)"; else -> " (quiet)" })
+        if (act == ElsewhereLine.Act.ALERT) wake() // brightens a dimmed screen; a sleeping one stays asleep
+        if (tone) (notice ?: NoticeTone().also { notice = it }).play()
+        showElsewhere()
+    }
+
+    /** The line, or nothing: it goes on a change of Channel, or after 10 minutes. Called on each change and each second. */
+    private fun showElsewhere() {
+        val line = elsewhere.show(ref ?: "", SystemClock.elapsedRealtime())
+        if (line == null) { elsewhereView.visibility = View.GONE; return }
+        if (elsewhereView.text.toString() != line) elsewhereView.text = line
+        elsewhereView.visibility = View.VISIBLE
+    }
+
+    /** A tap on the line: go to that Channel, hearing its kept Turn from the start (`replay=1`). */
+    private fun goElsewhere() {
+        if (buttonDown || closed.isClosed) return
+        val to = elsewhere.to
+        if (elsewhere.show(ref ?: "", SystemClock.elapsedRealtime()) == null || ChannelPlan.nameOf(channels, to) == null) return
+        Log.i(TAG, "Elsewhere line tapped: #$channel -> #${ChannelPlan.nameOf(channels, to)}, with replay=1")
+        cues.play(CuePlayer.Cue.TICK) // as the wheel's change of Channel
+        join(to, replay = true)
+        dropNote = "Channel #$channel"
+        refresh()
+    }
+
     private val closePanel = Runnable { showPanel() }
 
     /** The who's-on panel, open or not, with who's on now. Called on every change and each second. */
@@ -949,6 +1014,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         modeLine.setTextColor(ink())
         strip.setTextColor(ink(0xDD))
         note.setTextColor(ink(0xDD))
+        elsewhereView.setTextColor(ink())
+        elsewhereView.background = GradientDrawable().apply { cornerRadius = 12f; setStroke(2, ink(0x66)) } // reads as something to tap
         chipShows = null; showMode()
         showTranscripts()
     }

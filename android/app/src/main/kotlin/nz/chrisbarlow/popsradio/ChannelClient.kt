@@ -34,6 +34,12 @@ class ChannelClient(
     private val events: Events,
     private val source: FrameSource,
     private val sink: FrameSink,
+    /**
+     * Ask for the Channel's kept Turn from its start on the first join (`replay=1`, docs/protocol.md
+     * "Hearing a Turn from Its Start"), as when the R1's line for a Turn elsewhere is tapped (#507).
+     * A rejoin after a drop doesn't ask again, so nothing is heard twice.
+     */
+    private var replay: Boolean = false,
 ) {
     interface Events {
         fun onConnecting()
@@ -66,6 +72,11 @@ class ChannelClient(
          * Transcript. Check again in [retryMs], never sooner. The join's and the close's stop the client.
          */
         fun onAccountClosed(retryMs: Long, why: String)
+        /**
+         * A Turn on another of the Radio's Channels (`elsewhere`, RFC 0009, #507). Only the R1 shows
+         * it; any other Radio ignores it, as it would an unknown message.
+         */
+        fun onElsewhere(m: JSONObject) {}
     }
 
     /** The Channel's Transcribe / Private mode, from `joined` and `private` (#124). Main thread only. */
@@ -200,7 +211,8 @@ class ChannelClient(
         events.onConnecting()
         // Signed afresh for every try: a new nonce, by the service's clock as last seen.
         // TEMPORARY(hack day): the shared test token, inside the signed query.
-        val url = link.joinUrl(ref, token)
+        val url = link.joinUrl(ref, token, replay)
+        replay = false // the first join only
         // RFC 0001: offer overline.v1. OkHttp sends the header but doesn't check the answer, so onOpen does.
         val request = Request.Builder().url(url).header(Subprotocol.HEADER, Subprotocol.OFFER).build()
         socket = http.newWebSocket(request, Listener())
@@ -267,15 +279,23 @@ class ChannelClient(
             when (m.optString("t")) {
                 "talking" -> Members.who(m)?.let(sink::talking) // without a `who`, handle ignores it too
                 "end" -> Members.who(m)?.let(sink::ended)
+                "joined" -> replayLeft = 0
+                // A kept Turn that has already ended gets no `end`: its last kept Frame is the end (docs/protocol.md "replay").
+                "replay" -> if (m.has("ended")) Members.who(m)?.let { replayLeft = m.optInt("frames"); replayWho = it }
             }
             main.post { if (webSocket === socket) handle(m) }
         }
+
+        /** The kept Frames still to come of a replayed Turn that has ended, and its Talker. Network thread only. */
+        private var replayLeft = 0
+        private var replayWho = 0
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
             if (webSocket !== socket) return
             val frame = bytes.toByteArray()
             val header = FrameHeader.read(frame) ?: return
             sink.frame(header, frame.copyOfRange(FrameHeader.BYTES, frame.size))
+            if (replayLeft > 0 && --replayLeft == 0) sink.ended(replayWho)
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -383,6 +403,8 @@ class ChannelClient(
                 events.onPaused()
             }
             "channels" -> events.onListChanged("the Channel list changed") // RFC 0004: fetch it again
+            "elsewhere" -> events.onElsewhere(m)
+            "replay" -> Log.i(TAG, "Replay: ${m.optInt("frames")} kept Frames" + if (m.has("name")) " of ${m.optString("name")}'s Turn" else "")
             "end" -> {
                 val who = Members.who(m) ?: return ignored(m, "without an integer who")
                 if (who == you) {
