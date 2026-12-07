@@ -15,14 +15,16 @@
 // Adapters: `apns-ptt` and `apns-alert` are real (src/apns.ts). `fcm` (#481) and
 // `webpush` (#480) are placeholders that are never ready, so GET /radio/push leaves them
 // out and nothing is sent to them; each of those tickets replaces its placeholder with an
-// adapter of the same shape. `elsewhere` (#505) is not an adapter: it goes on a Radio's own
-// connection, but it shares the Account's limits and quiet rule.
+// adapter of the same shape. `elsewhere` (#505, src/elsewhere.ts) is not an adapter: it goes
+// on a Radio's own connection, but notify() hands it every event, and it shares the
+// Account's limits and quiet rule. It alone reads the event's `name`, `at` and `text`.
 //
 // A test stands in for every kind with PUSH_TEST, a recorder that answers as the test says,
 // so the rules are tested with neither Apple nor Google. The older APNS stand-in still
 // stands in for `apns-ptt` alone (test/push.test.mjs).
 
 import { alertSenderOf, senderOf } from "./apns.ts";
+import { tellElsewhere } from "./elsewhere.ts";
 import type { KeptPush, PushKind } from "./radios.ts";
 import { registerOf } from "./which-account.ts";
 
@@ -142,6 +144,10 @@ export interface TurnEvent {
   turn: string; // the Turn's id, made at `granted`
   on: string[]; // the paired Radios on the Channel now
   talker: string | null; // the Talker's Radio, if it is a paired Radio
+  // For `elsewhere` only (#505), never the push payload, which payloadOf() makes without them:
+  name?: string; // the Talker's name, as in `talking`
+  at?: number; // `transcript`: when the Turn ended, or the Transcript's own `at`
+  text?: string; // `transcript`: the Transcript's words, when it has one
 }
 
 /** The payload for one push: made only from these, so it can carry nothing else. */
@@ -154,6 +160,8 @@ export const payloadOf = (ref: string, event: PushEvent, turn: string, quiet: bo
 export async function notify(env: Env, account: string, e: TurnEvent): Promise<void> {
   const reg = registerOf(env, account);
   const { targets, unready } = await reg.pushTargets(e.event, e.ref, e.on, e.talker, pushKinds(env));
+  // After the pushes are chosen, so a wake push's quiet timer is started first (#505).
+  const elsewhere = tellElsewhere(env, account, e);
   // As RFC 0005's service always said: a line for the pushes a missing key held back.
   for (const [kind, n] of Object.entries(unready)) console.log(`push: skipped ${n}, ${kind} not configured${kind.startsWith("apns") ? " (APNS_KEY_P8, APNS_KEY_ID, APPLE_TEAM_ID unset)" : ""}`);
   await Promise.all(
@@ -169,4 +177,5 @@ export async function notify(env: Env, account: string, e: TurnEvent): Promise<v
       }
     }),
   );
+  await elsewhere;
 }
