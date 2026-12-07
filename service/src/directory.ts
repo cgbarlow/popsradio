@@ -79,7 +79,8 @@ import { Radios, newRef, type CodeEntry, type PairAnswer, type Waiting } from ".
 import { INVITE_MS, ERASE_MS, DELETE_MS, FORGET_MS, now } from "./clock.ts";
 import { hashOf, newToken } from "./random.ts";
 import type { Answers, Application, ApplicationAction, Note, RecordEntry, Status, Summary } from "./beta.ts";
-import { accessGroupOf, stewardEmails } from "./access-group.ts";
+import { accessGroupOf, stewardEmails, MOST_EMAILS } from "./access-group.ts";
+import { letter, outboxOf } from "./outbox.ts";
 import { MOST_INVITES } from "./limits.ts";
 
 /** A burst of changes within this long is one sync of the Access group (#490). */
@@ -100,7 +101,20 @@ export interface AccessStatus {
   last: { at: string; ok: boolean; error: string | null } | null;
   /** When the next try is, after a failure (or a pending change); null for none. */
   retry: string | null;
+  /** How many emails the directory wants in the group now (#573): past ACCESS_WARN_EMAILS it may soon be full. */
+  wanted: number;
+  /** More than ACCESS_WARN_EMAILS are wanted (#573): the Stewards are emailed once a day while it lasts. */
+  warning: boolean;
+  /** While `warning`, the Accounts with the most emails in the group, most first (#573); otherwise none. Ids and counts only. */
+  largest: { account: string; emails: number }[];
 }
+
+/** Past this many emails, the Access group is near its MOST_EMAILS (#573): /beta/access warns, and the Stewards are emailed. */
+export const ACCESS_WARN_EMAILS = 800;
+/** The Stewards are emailed about a nearly full group at most once in this long (#573). */
+const ACCESS_WARN_EVERY_MS = 24 * 60 * 60 * 1000;
+/** How many of the largest Accounts the warning names (#573). */
+const ACCESS_LARGEST = 5;
 
 /** Whether an Account's people can sign in yet, for its Owners and Admins (#491). */
 export interface SignInStatus {
@@ -122,6 +136,7 @@ interface AccessRow {
   at: number | null;
   ok: number | null;
   error: string | null;
+  warned: number | null;
   [key: string]: SqlStorageValue;
 }
 
@@ -328,6 +343,10 @@ export class Directory extends DurableObject<Env> {
       ok INTEGER,
       error TEXT)`);
     this.sql.exec("INSERT OR IGNORE INTO access_sync (one) VALUES (1)");
+    // When the Stewards were last emailed that the group is nearly full (#573).
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(access_sync)").toArray().some((c) => c.name === "warned")) {
+      this.sql.exec("ALTER TABLE access_sync ADD COLUMN warned INTEGER");
+    }
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_tries (sender TEXT NOT NULL, at INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_notes (application TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_salt (salt TEXT NOT NULL, made INTEGER NOT NULL)");
@@ -488,6 +507,7 @@ export class Directory extends DurableObject<Env> {
     this.sweep(t);
     await this.sweepAccounts(t, false);
     await this.syncAccess(t);
+    await this.warnStewards(t);
     await this.schedule();
   }
 
@@ -511,6 +531,9 @@ export class Directory extends DurableObject<Env> {
       // A sync due now is a moment on, not a minute: it's the debounce's.
       due.push(sync === null ? null : Math.max(sync, t + 1));
       due.push(this.sql.exec<{ at: number | null }>("SELECT MIN(expires) AS at FROM invites WHERE used IS NULL AND revoked IS NULL AND expires > ?", t).one().at);
+      // While the group is nearly full, the Stewards' next daily email (#573).
+      const warned = this.accessRow().warned;
+      if (warned !== null && this.accessEmails(t).length > ACCESS_WARN_EMAILS) due.push(warned + ACCESS_WARN_EVERY_MS);
     }
     // Each overdue one a minute on, so one stuck erasure doesn't hold back a sync due sooner.
     const times = due.filter((d): d is number => d !== null).map((d) => (d > t ? d : t + 60_000));
@@ -592,6 +615,8 @@ export class Directory extends DurableObject<Env> {
     // Cleared first: a change while the call is out makes a new sync due.
     this.sql.exec("UPDATE access_sync SET due = NULL WHERE one = 1");
     try {
+      // Past the group's limit (#573): a failure, as Cloudflare's would be, without asking it.
+      if (wanted.length > MOST_EMAILS) throw new Error(`${wanted.length} emails: an Access group holds ${MOST_EMAILS} at most`);
       const held = await group.emails();
       const added = wanted.filter((e) => !held.includes(e));
       const removed = held.filter((e) => !wanted.includes(e));
@@ -616,16 +641,74 @@ export class Directory extends DurableObject<Env> {
     }
   }
 
-  /** The Access group sync's status (#490), for the Portal (#491): counts and times only. */
+  /** The Access group sync's status (#490), for the Portal (#491): counts, times and Account ids only. */
   async accessStatus(): Promise<AccessStatus> {
     const row = this.accessRow();
     const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+    const on = accessGroupOf(this.env) !== null;
+    // While the sync is off, there is no group to fill.
+    const wanted = on ? this.accessEmails(now(this.env)).length : 0;
+    const warning = wanted > ACCESS_WARN_EMAILS;
     return {
-      on: accessGroupOf(this.env) !== null,
+      on,
       emails: row.synced === null ? 0 : (JSON.parse(row.synced) as string[]).length,
       last: row.at === null ? null : { at: iso(row.at)!, ok: row.ok === 1, error: row.error },
       retry: iso(row.due),
+      wanted,
+      warning,
+      largest: warning ? this.largestAccounts(now(this.env)) : [],
     };
+  }
+
+  /** The ACCESS_LARGEST Accounts with the most emails in the group at `t` (#573): each one's Persons and pending Invites, most first. */
+  private largestAccounts(t: number): { account: string; emails: number }[] {
+    const rows = this.sql
+      .exec<{ account: string; email: string }>(
+        `SELECT account, who AS email FROM persons
+         UNION SELECT account, email FROM invites WHERE account IS NOT NULL AND used IS NULL AND revoked IS NULL AND expires > ?`,
+        t,
+      )
+      .toArray();
+    const counts = new Map<string, Set<string>>();
+    for (const { account, email } of rows) {
+      const e = email.toLowerCase();
+      if (!signsInByEmail(e)) continue;
+      if (!counts.has(account)) counts.set(account, new Set());
+      counts.get(account)!.add(e);
+    }
+    return [...counts]
+      .map(([account, emails]) => ({ account, emails: emails.size }))
+      .sort((a, b) => b.emails - a.emails || a.account.localeCompare(b.account))
+      .slice(0, ACCESS_LARGEST);
+  }
+
+  /**
+   * While the group is nearly full (more than ACCESS_WARN_EMAILS wanted) at `t`, emails each
+   * Steward through the outbox, at most once in ACCESS_WARN_EVERY_MS (#573): how many, and
+   * the largest Accounts. Kept as sent whether or not the outbox could send it, so a missing
+   * Mailjet key doesn't make every alarm try again; /beta/access shows the same either way.
+   */
+  private async warnStewards(t: number): Promise<void> {
+    if (accessGroupOf(this.env) === null) return;
+    const wanted = this.accessEmails(t).length;
+    if (wanted <= ACCESS_WARN_EMAILS) return;
+    const warned = this.accessRow().warned;
+    if (warned !== null && t - warned < ACCESS_WARN_EVERY_MS) return;
+    this.sql.exec("UPDATE access_sync SET warned = ? WHERE one = 1", t);
+    const n = (x: number) => x.toLocaleString("en-NZ");
+    const full = wanted > MOST_EMAILS;
+    const paragraphs = [
+      full
+        ? `The "Pop's Radio people" Access group can't take them all: ${n(wanted)} emails are wanted, and it holds ${n(MOST_EMAILS)} at most. Its sync is failing, so people added since can't sign in.`
+        : `The "Pop's Radio people" Access group now holds ${n(wanted)} of the ${n(MOST_EMAILS)} emails it can. At ${n(MOST_EMAILS)} its sync fails, and people added after that can't sign in.`,
+      "The largest Accounts, by emails in the group:",
+      ...this.largestAccounts(t).map((a) => `${a.account}: ${a.emails}`),
+      "This is sent once a day while the group holds more than 800. The Stewards' page, /beta/access, shows the same.",
+    ];
+    const outbox = outboxOf(this.env);
+    for (const steward of stewardEmails(this.env)) {
+      await outbox.send(letter(steward, `Pop's Radio: the Access group has ${n(wanted)} of ${n(MOST_EMAILS)} emails`, paragraphs));
+    }
   }
 
   /**
