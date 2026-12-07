@@ -7,7 +7,7 @@
 // recorded.
 //
 // Needs the Channel service under `wrangler dev` with ADMIN_PLACEHOLDER on and this
-// script's Access key, and chromium:
+// script's Access key, and chromium ($CHROME, or chromium on the PATH):
 //   (cd service && npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on --var ACCESS_CERTS_URL:http://127.0.0.1:8798/certs)
 //   node talk/talk-sign-in-e2e.mjs      (BASE, CERTS_PORT, SITE_PORT and DEBUG_PORT for other ports)
 // It serves the site itself on SITE_PORT (8094), with Access in front of /radio/sign-in
@@ -64,7 +64,7 @@ const started = await portal(PAT, "/invites/accept", "POST", { token: new URL(in
 log("0. Pat added to the first Account with no Channels:", added.status, "| and started", JSON.stringify(started.body?.name), started.status, "| Channel", name);
 
 const profile = mkdtempSync(join(tmpdir(), "talk-sign-in-e2e-"));
-const chrome = spawn("chromium", [
+const chrome = spawn(process.env.CHROME ?? "chromium", [
   "--headless=new", `--remote-debugging-port=${DEBUG_PORT}`, `--user-data-dir=${profile}`, "--no-first-run",
   "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--mute-audio",
   "--autoplay-policy=no-user-gesture-required", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "about:blank",
@@ -192,7 +192,7 @@ const setupLine = await until(`!document.getElementById("setup").hidden && docum
 const setupButton = await evaluate(`document.getElementById("join").textContent`);
 if (!setupLine.includes(`#${name}`)) throw new Error(`the Radio setup names the wrong Channel: ${setupLine}`);
 log("8. not a Radio, ?from=portal:", setupLine, "|", setupButton);
-await evaluate(`document.getElementById("name").value = "Pat's tablet"; document.getElementById("setup").requestSubmit(); true`);
+await evaluate(`document.getElementById("name").value = ${JSON.stringify(`Pat's tablet ${RUN}`)}; document.getElementById("setup").requestSubmit(); true`);
 await until(`location.pathname.endsWith("/talk.html") && (document.getElementById("word").textContent === "READY" || !document.getElementById("pairing").hidden) || /access\\/login/.test(location.pathname)`, 25000);
 // Pat is in two Accounts, so the sign-in asks which. One Account would go straight on.
 if (await evaluate(`!document.getElementById("choose").hidden`)) {
@@ -202,8 +202,21 @@ if (await evaluate(`!document.getElementById("choose").hidden`)) {
 await until(`document.getElementById("word").textContent === "READY" && document.getElementById("where").textContent`, 25000);
 const backAt = await text("where");
 if (!backAt.includes(`#${name}`)) throw new Error(`the Portal's link landed on the wrong Channel: ${backAt}`);
-log("8. one button, no PIN → signed in and on the Channel:", backAt, "|", await text("signed-in-line"));
+// The Portal's mark is used up (#527): the link back has none, so it can't send the page round again.
+const backSearch = await evaluate("location.search");
+if (/from=portal/.test(backSearch)) throw new Error(`back from the sign-in with the Portal's mark still on: ${backSearch}`);
+log("8. one button, no PIN → signed in and on the Channel:", backAt, "|", await text("signed-in-line"), "| back at", backSearch);
 await shot("talk-sign-in-8-portal-link.png");
+
+// The Radio now, on the Portal's link again (#527): its Join joins the Channel picked, with no
+// sign-in, however many times.
+await evaluate(`document.getElementById("change").click(); true`);
+await until(showing("setup"));
+await evaluate(`document.getElementById("setup").requestSubmit(); true`);
+await until(`document.getElementById("word").textContent === "READY"`, 10000);
+const stayed = await evaluate("location.pathname");
+if (stayed !== "/talk.html") throw new Error(`a Radio's Join went to ${stayed}`);
+log("   left and joined again with Join: on", await text("where"), "| no sign-in");
 
 console.log("--- page console ---\n" + consoleLines.join("\n"));
 await other.close();

@@ -45,6 +45,7 @@ import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-
 import { idbStore } from "./talk-key.js";
 import { qrSvg } from "./talk-qr.js";
 import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark } from "./talk-press.js";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -86,8 +87,9 @@ const sending = () => (sendCodec() === CODEC_OPUS && opus.makeEncoder ? CODEC_OP
 let radio = null;
 let audio = null; // { ctx, player }, made on the Join tap: browsers need a tap before audio
 let stats = null;
-let mic = null; // the microphone, opened on the Join tap; null means listen only
-let micProblem = "";
+// The microphone, opened once: on the Join tap, or on the first press of HOLD TO TALK after a
+// Channel link joined with no tap (#521, #527). Its source is null until then, or with none.
+const microphone = new Microphone(async () => codecSource(await openMic(audio.ctx, { raw: params.has("rawmic") }), { codec: sendCodec, makeEncoder: opus.makeEncoder }));
 
 /** The Radio's sink: heard audio goes to the player. */
 const sink = {
@@ -256,22 +258,21 @@ function startAudio() {
       },
     });
     audio = { ctx, player };
-    if (debug) window.talkDebug = { ...audio, stats: () => stats, radio: () => radio, mic: () => mic };
+    if (debug) window.talkDebug = { ...audio, stats: () => stats, radio: () => radio, mic: () => microphone.source };
   }
   audio.ctx.resume();
 }
 
-/** Opens the microphone once, asking the browser's permission on the Join tap. */
-async function startMic() {
-  if (mic) return;
-  try {
-    mic = codecSource(await openMic(audio.ctx, { raw: params.has("rawmic") }), { codec: sendCodec, makeEncoder: opus.makeEncoder });
-    micProblem = "";
-  } catch (e) {
-    mic = null;
-    micProblem = `No microphone (${e.name || e.message}), so you can only listen`;
-    console.warn("talk:", micProblem);
-  }
+/**
+ * Opens the microphone, asking the browser's permission on the Join tap, and gives it to the
+ * Radio on the Channel once open. Never awaited before joining (#527): the Radio joins at once.
+ */
+function startMic() {
+  microphone.start().then((source) => {
+    if (!radio) return;
+    if (source) radio.source = source;
+    else if (!closedShown) $("detail").textContent = microphone.problem;
+  });
 }
 
 // The screens: one of #starting, #pairing, #empty, #setup and #radio shows at a time.
@@ -379,7 +380,7 @@ async function signIn({ account, back = false } = {}) {
   $("sign-in-note").textContent = "Signing in…";
   const step = await signInStep(service, { account, name, back });
   if (step.go === "provider") {
-    holdSignIn(session, { search: location.search, name });
+    holdSignIn(session, { search: withoutPortalMark(location.search), name });
     location.assign(new URL(SIGN_IN_PATH, location.href).href);
     return;
   }
@@ -526,17 +527,13 @@ function showPairedSetup({ radio: name, list }, { join = false } = {}) {
 }
 
 /**
- * Joins the Channel a Channel link names (#521), with no Join tap. The audio and the
- * microphone wait for the browser's own tap: the first press of HOLD TO TALK opens them
- * (startMic's failure is retried there, and the AudioContext resumes on the tap).
+ * Joins the Channel a Channel link names (#521), with no Join tap, and without waiting for the
+ * microphone (#527). The audio and the microphone wait for the browser's own tap: the first
+ * press of HOLD TO TALK opens the microphone (TalkButton), and the AudioContext resumes on the tap.
  */
-async function joinAtOnce() {
-  const me = paired;
+function joinAtOnce() {
   startAudio(); // the browser may keep it suspended until the first tap
-  await startMic();
-  if (paired !== me) return; // left the setup meanwhile
   join();
-  if (radio && mic) radio.source = mic; // joined before the microphone was open
 }
 
 /** The setup for a browser that isn't paired: join by name, as before (RFC 0004, the move). */
@@ -672,7 +669,7 @@ function join() {
   const c = sending();
   console.info(`talk: sending codec ${c} (${c === CODEC_OPUS ? "Opus" : "raw PCM"}); playing codec 0${opus.makeDecoder ? " and codec 1" : " only: this browser can't decode Opus"}`);
   $("flip").textContent = "";
-  const common = { base, token, gate, source: mic, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onPrivate: flipped };
+  const common = { base, token, gate, source: microphone.source, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onPrivate: flipped };
   if (paired) {
     const ref = paired.ref;
     store.set("ref", ref);
@@ -753,9 +750,10 @@ function act(got, why) {
 setInterval(() => { if (paired && radio) refreshList("hourly"); }, 60 * 60 * 1000);
 
 /**
- * Where a browser starts: back from the site's sign-in, signing in; else a Channel's link
- * from the Portal (#522) sets this browser up as a Radio; else its Channel list if it's
- * paired or signed in, else the pairing screen or, with ?channel=, by name.
+ * Where a browser starts: back from the site's sign-in, signing in; else its Channel list
+ * (toList), whose answer show() turns into a screen: the Channel list if it's paired or signed
+ * in, else the Radio setup for a Channel's link from the Portal (#522), else the pairing screen
+ * or, with ?by-name, by name.
  */
 async function begin() {
   if (held) {
@@ -768,8 +766,8 @@ async function begin() {
 
 /**
  * The Radio setup a Channel's link from the Portal shows (#522): the Channel it's for, the
- * Radio's name to choose (prefilled with the name this browser used last, else from its
- * model), and one button that signs in and joins. A browser that is a Radio already goes to
+ * Radio's name to choose (prefilled with the name this browser used last, by name or as a
+ * Radio), and one button that signs in and joins. A browser that is a Radio already goes to
  * its Channel list (toList), which joins a Channel it's a Member of at once (#521).
  */
 function showPortalSetup() {
@@ -784,7 +782,7 @@ function showPortalSetup() {
   $("channel-label").hidden = true;
   $("channel").required = false;
   $("pick-label").hidden = true;
-  $("name").value = store.get("name") || "";
+  $("name").value = store.get("name") || store.get("radio-name") || "";
   $("channel").value = params.get("channel");
   showToken(false);
   $("signed-in").hidden = true;
@@ -802,7 +800,7 @@ function render(v) {
   $("face").dataset.state = v.state;
   $("word").textContent = v.state;
   $("who").textContent = v.state === "LISTENING" ? v.talkerName : "";
-  let detail = v.closed ? "" : v.note || micProblem; // closed: never a reason
+  let detail = v.closed ? "" : v.note || microphone.problem; // closed: never a reason
   if (debug && v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
   $("detail").textContent = detail;
   $("where").textContent = (v.channel ? `#${v.channel}` : "") + (v.name ? ` as ${v.name}` : "") + (v.members.length ? ` · ${v.members.length} on` : "") + (sending() === CODEC_OPUS ? " · Opus" : "");
@@ -827,26 +825,21 @@ function render(v) {
   }));
 }
 
-// Hold to talk: mouse, touch or pen on the button, or the space bar.
-let asking = false; // a press is waiting for the microphone (a Channel link joined before it, #521)
-async function down() {
+// Hold to talk: mouse, touch or pen on the button, or the space bar. With the microphone not
+// open yet (a Channel link joined before it, or it failed), the press asks for it (#521, #527).
+const button = new TalkButton({
+  mic: microphone,
+  radio: () => radio,
+  isDown: () => $("talk").classList.contains("down"),
+  say: (words) => { $("detail").textContent = words; },
+});
+function down() {
   $("talk").classList.add("down");
   if (!radio && closedShown) { // the closed screen with no Radio: a press checks, at most once a minute
     if (gate.pressChecks()) checkClosed();
     return;
   }
-  if (!mic) { // a Channel link joined before the microphone was open, or it failed: ask again (#521)
-    if (asking) return;
-    asking = true;
-    $("detail").textContent = "Asking for the microphone…";
-    await startMic();
-    asking = false;
-    if (!radio) return; // left the Channel while it asked
-    if (radio && mic) radio.source = mic;
-    if (!mic) { $("detail").textContent = micProblem || "No microphone"; return; }
-    if (!$("talk").classList.contains("down")) return; // let go while it asked
-  }
-  radio?.press();
+  button.down();
 }
 function up() { $("talk").classList.remove("down"); radio?.release(); }
 
@@ -874,8 +867,9 @@ addEventListener("blur", up); // never stay on air because the window lost the k
 addEventListener("offline", () => radio?.networkDown());
 addEventListener("online", () => radio?.networkUp());
 
-$("setup").addEventListener("submit", async (e) => {
+$("setup").addEventListener("submit", (e) => {
   e.preventDefault();
+  if (radio) return; // joined already (a second tap): never a second connection (#527)
   if (paired) paired.ref = $("pick").value;
   else {
     store.set("name", $("name").value.trim());
@@ -885,15 +879,17 @@ $("setup").addEventListener("submit", async (e) => {
   // A Channel's link from the Portal (#522): the one button signs in and joins, not the
   // pairing screen. The sign-in goes to the site's sign-in top level holding the link, and
   // Cloudflare Access's global session issues the sign-in app's token without a PIN while the
-  // Person still passes its policy. The page comes back signed in, on the Channel.
-  if (fromPortal && params.get("channel")) {
-    holdSignIn(session, { search: location.search, name: $("name").value.trim() });
+  // Person still passes its policy. The page comes back signed in, on the Channel. Only a
+  // browser that isn't a Radio: a paired one joins the Channel it picked (#527). The mark is
+  // dropped from the link held, so coming back the page can't send it round again.
+  if (joinGoes({ paired: !!paired, byName, fromPortal, channel: params.get("channel") }) === "sign-in") {
+    holdSignIn(session, { search: withoutPortalMark(location.search), name: $("name").value.trim() });
     location.assign(new URL(SIGN_IN_PATH, location.href).href);
     return;
   }
   startAudio();
-  await startMic();
-  join();
+  join(); // at once: the microphone is asked for on this tap, and given to the Radio once open
+  startMic();
 });
 // If the browser suspended audio anyway (some phones do), the next tap resumes it.
 addEventListener("pointerdown", () => { if (audio?.ctx.state === "suspended") audio.ctx.resume(); });
