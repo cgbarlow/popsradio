@@ -185,18 +185,16 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     fun applyExtras(i: Intent?): Boolean {
         val prefs = app.getSharedPreferences("radio", Context.MODE_PRIVATE)
         val before = testTone
-        if (BuildConfig.DEBUG && i != null) {
-            i.getStringExtra("service")?.let {
-                if (it == "default") prefs.edit().remove("service").apply() else prefs.edit().putString("service", it.trimEnd('/')).apply()
-            }
-            i.getStringExtra("mic")?.let { prefs.edit().putString("mic", it).apply() }
-            i.getStringExtra("signin")?.let {
-                if (it == "default") prefs.edit().remove("signin").apply() else prefs.edit().putString("signin", it).apply()
-            }
+        if (i != null) {
+            val edits = TestExtras.edits(BuildConfig.DEBUG) { i.getStringExtra(it) }
+            if (edits.isNotEmpty()) prefs.edit().apply {
+                edits.forEach { (k, v) -> if (v == null) remove(k) else putString(k, v) }
+            }.apply()
         }
-        testTone = BuildConfig.DEBUG && prefs.getString("mic", null) == "tone"
-        signInUrl = (if (BuildConfig.DEBUG) prefs.getString("signin", null) else null) ?: BuildConfig.SIGN_IN_URL
-        val service = (if (BuildConfig.DEBUG) prefs.getString("service", null) else null) ?: BuildConfig.SERVICE_URL
+        val settings = TestExtras.settings(BuildConfig.DEBUG, { prefs.getString(it, null) }, BuildConfig.SIGN_IN_URL, BuildConfig.SERVICE_URL)
+        testTone = settings.testTone
+        signInUrl = settings.signInUrl
+        val service = settings.serviceUrl
         val changed = !::link.isInitialized || service != serviceUrl
         if (changed) {
             serviceUrl = service
