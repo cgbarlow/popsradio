@@ -46,8 +46,8 @@ final class ControlMessageTests: XCTestCase {
     func testFindsAnExampleUnderEveryServiceHeading() throws {
         let examples = try serviceExamples()
         let headings = Set(examples.map(\.heading))
-        XCTAssertEqual(headings.count, 13, "one heading per message: \(headings.sorted())")
-        XCTAssertEqual(examples.count, 16, "paused has two examples, and replay three")
+        XCTAssertEqual(headings.count, 14, "one heading per message: \(headings.sorted())")
+        XCTAssertEqual(examples.count, 18, "paused has two examples, replay three, and elsewhere two")
     }
 
     func testEveryServiceExampleDecodesAndEncodesBackTheSame() throws {
@@ -85,6 +85,11 @@ final class ControlMessageTests: XCTestCase {
             .replay(Replay(frames: 96, who: 1, name: "Pop", spurt: 7)),
             .replay(Replay(frames: 61, who: 1, name: "Pop", spurt: 7, ended: .end)),
             .replay(Replay(frames: 0)),
+            .elsewhere(Elsewhere(ref: "a01b6c2d8e9f40718293a4b5c6d7e8f9", event: "turn",
+                                 turn: "9b2e4c1d7a3f5e60", name: "Pat")),
+            .elsewhere(Elsewhere(ref: "a01b6c2d8e9f40718293a4b5c6d7e8f9", event: "transcript",
+                                 turn: "9b2e4c1d7a3f5e60", name: "Pat", at: 1764792000000,
+                                 text: "Dinner's ready", quiet: true)),
             .pong,
         ]
         XCTAssertEqual(Set(decoded.values), want)

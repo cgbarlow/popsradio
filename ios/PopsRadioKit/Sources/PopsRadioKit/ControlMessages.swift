@@ -89,6 +89,37 @@ public struct Replay: Hashable, Sendable {
     }
 }
 
+/// `elsewhere`: a Turn on another Channel of the Radio's list, told over the connection it
+/// already holds (docs/protocol.md, "elsewhere", RFC 0009). For the R1 and the puck.
+public struct Elsewhere: Hashable, Sendable {
+    /// The other Channel, as the Radio's Channel list gave it.
+    public var ref: String
+    /// `turn`: a Turn has started. `transcript`: the Turn's words are ready, or there will be none.
+    public var event: String
+    /// The Turn's id, as in the push payload.
+    public var turn: String
+    /// The Talker's name, as in `talking`.
+    public var name: String
+    /// `transcript` only: when the Turn ended, or the Transcript's own `at` when it has one.
+    public var at: Int64?
+    /// `transcript` only, and only when the Turn has a Transcript: its words. Never on a
+    /// Private Channel.
+    public var text: String?
+    /// Present, and `true`, only on a quiet update.
+    public var quiet: Bool?
+
+    public init(ref: String, event: String, turn: String, name: String, at: Int64? = nil,
+                text: String? = nil, quiet: Bool? = nil) {
+        self.ref = ref
+        self.event = event
+        self.turn = turn
+        self.name = name
+        self.at = at
+        self.text = text
+        self.quiet = quiet
+    }
+}
+
 /// Why a Turn ended (docs/protocol.md, "Turn-Taking"). A reason this Radio doesn't know
 /// still ends the Turn.
 public enum EndReason: Hashable, Sendable {
@@ -153,6 +184,8 @@ public enum ServiceMessage: Hashable, Sendable {
     case paused(resumes: Int64?)
     /// The kept Turn's Frames follow, after a join with `replay=1`.
     case replay(Replay)
+    /// A Turn on another Channel of the Radio's list, told over this connection (RFC 0009).
+    case elsewhere(Elsewhere)
     case pong
     /// Not a message this Radio acts on.
     case ignored(Ignored)
@@ -187,6 +220,7 @@ public enum ServiceMessage: Hashable, Sendable {
         case .channels: return "channels"
         case .paused: return "paused"
         case .replay: return "replay"
+        case .elsewhere: return "elsewhere"
         case .pong: return "pong"
         case .ignored: return nil
         }
@@ -241,7 +275,7 @@ private struct TypeOnly: Decodable {
 
 private enum Key: String, CodingKey {
     case t, v, you, members, talking, `private`, id, name, present, who, reason, spurt, text, at, list, on, resumes,
-         frames, ended
+         frames, ended, ref, event, turn, quiet
 }
 
 /// One array entry, or nil if it isn't a `T`: so one bad entry doesn't lose the rest.
@@ -295,6 +329,17 @@ extension ServiceMessage: Codable {
                 name: try? c.decode(String.self, forKey: .name),
                 spurt: try? c.decode(UInt16.self, forKey: .spurt),
                 ended: (try? c.decode(String.self, forKey: .ended)).map(EndReason.init(rawValue:))))
+        case "elsewhere":
+            // A Turn on another Channel: `ref`, `event`, `turn` and `name` are needed, as the
+            // spec says; `at`, `text` and `quiet` are for a `transcript` and a quiet update.
+            self = .elsewhere(Elsewhere(
+                ref: try c.decode(String.self, forKey: .ref),
+                event: try c.decode(String.self, forKey: .event),
+                turn: try c.decode(String.self, forKey: .turn),
+                name: try c.decode(String.self, forKey: .name),
+                at: try? c.decode(Int64.self, forKey: .at),
+                text: try? c.decode(String.self, forKey: .text),
+                quiet: try? c.decode(Bool.self, forKey: .quiet)))
         case "pong":
             self = .pong
         default:
@@ -340,6 +385,14 @@ extension ServiceMessage: Codable {
             try c.encodeIfPresent(r.name, forKey: .name)
             try c.encodeIfPresent(r.spurt, forKey: .spurt)
             try c.encodeIfPresent(r.ended?.rawValue, forKey: .ended)
+        case .elsewhere(let e):
+            try c.encode(e.ref, forKey: .ref)
+            try c.encode(e.event, forKey: .event)
+            try c.encode(e.turn, forKey: .turn)
+            try c.encode(e.name, forKey: .name)
+            try c.encodeIfPresent(e.at, forKey: .at)
+            try c.encodeIfPresent(e.text, forKey: .text)
+            try c.encodeIfPresent(e.quiet, forKey: .quiet)
         case .granted, .channels, .pong, .ignored:
             break
         }
