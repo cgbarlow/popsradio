@@ -60,7 +60,7 @@ test("with no group (no token or ids), the sync is off: nothing is set, no alarm
     assert.equal(r.status, 201);
   }
   assert.equal(w.alarms.directory, null, "no alarm for a sync that is off");
-  assert.deepEqual(await w.env.DIRECTORY.get().accessStatus(), { on: false, emails: 0, last: null, retry: null });
+  assert.deepEqual(await w.env.DIRECTORY.get().accessStatus(), { on: false, emails: 0, last: null, retry: null, wanted: 0, warning: false, largest: [] });
   assert.equal(logs.filter((l) => /Access group sync is off/.test(l)).length, 1, "said once");
 });
 
@@ -269,7 +269,7 @@ test("a failed call never blocks the Portal, is kept as the status, and is retri
   assert.equal(status.emails, group.held.length);
   // As a Steward reads it, for the Portal (#491).
   const shown = await w.call("/portal/api/beta/access", { as: STEWARD }).then(json);
-  assert.deepEqual({ ...shown, last: { ...shown.last, at: undefined } }, { status: 200, on: true, emails: group.held.length, last: { at: undefined, ok: true, error: null }, retry: null });
+  assert.deepEqual({ ...shown, last: { ...shown.last, at: undefined } }, { status: 200, on: true, emails: group.held.length, last: { at: undefined, ok: true, error: null }, retry: null, wanted: group.held.length, warning: false, largest: [] });
   void settle;
 });
 
@@ -375,4 +375,77 @@ test("sign-in status: a failed sync says so, without Cloudflare's words; an Owne
   await dir().alarm();
   assert.ok(group.held.includes("nan@example.com"));
   assert.deepEqual(await api("/sign-in"), { status: 200, on: true, failed: false, waiting: [] });
+});
+
+/** Puts `n` Persons in each named Account straight into the directory, as if they'd been added one by one. */
+function fill(w, counts) {
+  for (const [account, n] of Object.entries(counts)) {
+    for (let i = 0; i < n; i++) w.directorySql().exec("INSERT INTO persons (who, account, role) VALUES (?, ?, 'none')", `${account}-${i}@example.com`, account);
+  }
+}
+
+test("past 800 emails, /beta/access warns and the Stewards get one email a day while it lasts (#573)", async () => {
+  const { w, dir, settle, api } = syncWorld();
+  const toStewards = () => w.outbox.sent.filter((m) => m.to === STEWARD);
+  // chris, richard and the Steward, and 797 more: 800 is no warning yet.
+  await settle();
+  fill(w, { "big-a": 400, "big-b": 397 });
+  let status = await w.call("/portal/api/beta/access", { as: STEWARD }).then(json);
+  assert.equal(status.wanted, 800);
+  assert.equal(status.warning, false);
+  assert.deepEqual(status.largest, []);
+  // One more Person: 801.
+  assert.equal((await api("/people", { method: "POST", body: { who: "nan@example.com", role: "none", channels: [] } })).status, 201);
+  await settle();
+  status = await w.call("/portal/api/beta/access", { as: STEWARD }).then(json);
+  assert.equal(status.last.ok, true, "801 is still synced");
+  assert.equal(status.wanted, 801);
+  assert.equal(status.warning, true);
+  assert.deepEqual(status.largest.slice(0, 2), [{ account: "big-a", emails: 400 }, { account: "big-b", emails: 397 }]);
+  assert.equal(toStewards().length, 1, "one email to the Steward");
+  assert.match(toStewards()[0].subject, /801 of 1,000/);
+  assert.match(toStewards()[0].text, /big-a: 400/);
+  // A second sync the same day sends none.
+  assert.equal((await api("/people", { method: "POST", body: { who: "pop@example.com", role: "none", channels: [] } })).status, 201);
+  await settle();
+  assert.equal((await dir().accessStatus()).wanted, 802);
+  assert.equal(toStewards().length, 1, "none the same day");
+  // The next day, while it lasts, the alarm sends another, with no sync needed.
+  assert.ok(w.alarms.directory <= w.env.CLOCK() + DAY, "the alarm is set for the next day's warning");
+  w.clock.ahead += DAY;
+  await dir().alarm();
+  assert.equal(toStewards().length, 2, "one the next day");
+  // Back under 800: no warning, and no more emails.
+  w.directorySql().exec("DELETE FROM persons WHERE account = 'big-b'");
+  status = await dir().accessStatus();
+  assert.equal(status.warning, false);
+  w.clock.ahead += DAY;
+  await dir().alarm();
+  assert.equal(toStewards().length, 2);
+});
+
+test("over 1,000 emails, the sync fails without calling Cloudflare, and /beta/access names the largest Accounts (#573)", async (t) => {
+  const error = console.error;
+  console.error = () => {};
+  t.after(() => void (console.error = error));
+  const { w, group, settle, api } = syncWorld();
+  await settle();
+  fill(w, { "big-a": 600, "big-b": 300, "big-c": 100 });
+  assert.equal((await api("/people", { method: "POST", body: { who: "nan@example.com", role: "none", channels: [] } })).status, 201);
+  await settle();
+  const status = await w.call("/portal/api/beta/access", { as: STEWARD }).then(json);
+  assert.equal(status.wanted, 1004);
+  assert.equal(status.warning, true);
+  assert.equal(status.last.ok, false);
+  assert.match(status.last.error, /1004 emails: an Access group holds 1000 at most/);
+  assert.ok(status.retry, "tried again with backoff");
+  assert.equal(group.sets.length, 0, "nothing set");
+  assert.deepEqual(status.largest.slice(0, 3), [
+    { account: "big-a", emails: 600 },
+    { account: "big-b", emails: 300 },
+    { account: "big-c", emails: 100 },
+  ]);
+  assert.equal(status.largest[3].emails, 3, "the first Account: chris, richard and nan");
+  assert.ok(status.largest.length <= 5);
+  assert.match(w.outbox.sent.find((m) => m.to === STEWARD).text, /can't take them all/);
 });

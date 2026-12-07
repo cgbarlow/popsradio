@@ -66,11 +66,17 @@
 //                                     then neither (src/clock.ts FORGET_DAYS)
 //   PUT  /beta/accounts/<id>/quota    {"minutes"}: sets an Account's daily quota of transcribed
 //                                     minutes (#342; see src/quota.ts)
-//   GET  /beta/access                 {"on", "emails", "last", "retry"}: the Access group's sync
-//                                     (#490, src/access-group.ts). "on" is false with no token or
+//   GET  /beta/access                 {"on", "emails", "last", "retry", "wanted", "warning",
+//                                     "largest"}: the Access group's sync (#490,
+//                                     src/access-group.ts). "on" is false with no token or
 //                                     ids; "emails" how many the group took at the last good sync;
 //                                     "last" {"at", "ok", "error"} or null for none yet; "retry"
-//                                     when the next try is, after a failure, or null
+//                                     when the next try is, after a failure, or null. "wanted"
+//                                     how many emails the group should hold now; "warning" true
+//                                     past 800 of its 1,000 (#573), when the Stewards are also
+//                                     emailed once a day; "largest" then the 5 Accounts with the
+//                                     most, [{"account", "emails"}, …], most first, else []. Past
+//                                     1,000 the sync fails and "last" says so
 //
 // The Accounts view (#343, ADR 0002): every Account's usage counts, and nothing else of it.
 //
