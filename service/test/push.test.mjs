@@ -155,6 +155,7 @@ test("a Turn's start pushes once to each registered Radio off the Channel, and t
 
   // The next Turn pushes again.
   await w.object("kitchen").ch.webSocketMessage(pop, JSON.stringify({ t: "end" }));
+  w.object("kitchen").pastHoldOff();
   await w.object("kitchen").ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
   await w.object("kitchen").settle();
   assert.equal(apns.sent.length, 4);
@@ -266,6 +267,7 @@ test("no more than 20 pushes a minute to one Radio; past that they are dropped",
   const ch = w.object("kitchen");
   for (let i = 0; i < 24; i++) {
     await ch.ch.webSocketMessage(pop, JSON.stringify({ t: "end" }));
+    ch.pastHoldOff();
     await ch.ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
   }
   await ch.settle();

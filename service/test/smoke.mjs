@@ -98,7 +98,7 @@ const adminApi = (path, method = "GET", body, token = TOKEN) =>
     method,
     ...(body !== undefined && { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }),
   });
-const made = await Promise.all(["t", "s", "s2", "q", "x", "y", "h"].map((p) => adminApi("", "POST", { name: `${p}-${RUN}` }).then((r) => r.status)));
+const made = await Promise.all(["t", "s", "s2", "q", "x", "y", "h", "l"].map((p) => adminApi("", "POST", { name: `${p}-${RUN}` }).then((r) => r.status)));
 if (!made.every((s) => s === 201)) {
   console.log(`  FAIL making this run's Channels through the admin API (${made.join(", ")}): it answers only under wrangler dev, with the test token`);
   process.exit(1);
@@ -249,6 +249,64 @@ check(!(await radio(ch, "Eleventh").opened), "an eleventh member is refused (409
 
 for (const r of [chris, pop2, ...crowd]) await r.close();
 
+// RFC 0010 (#585): the re-take hold-off, seq running ahead, the Frame rate, and text messages over 4,096 bytes.
+console.log("\nRFC 0010's limits: the re-take hold-off, seq, the Frame rate and text size (#585)");
+const lch = `l-${RUN}`;
+const lee = radio(lch, "Lee");
+const leeId = (await lee.waitFor((m) => m.t === "joined"))?.you;
+const sam = radio(lch, "Sam");
+const samId = (await sam.waitFor((m) => m.t === "joined"))?.you;
+const leeClose = new Promise((ok) => lee.ws.addEventListener("close", (e) => ok([e.code, e.reason])));
+lee.send({ t: "floor" });
+await lee.waitFor((m) => m.t === "granted");
+lee.ws.send(frame(leeId, 1, 0));
+lee.send({ t: "end" });
+await lee.waitFor((m) => m.t === "end" && m.who === leeId);
+lee.got.length = 0;
+const asked = Date.now();
+lee.send({ t: "floor" });
+await sleep(250);
+check(!lee.got.some((m) => m.t === "granted" || m.t === "denied"), "a re-take straight after end waits: no answer at 250 ms");
+const retaken = await lee.waitFor((m) => m.t === "granted", 2000);
+const waited = Date.now() - asked;
+check(!!retaken && waited >= 300 && waited <= 1200, `and is granted when the 500 ms are up, with no one else asking (after ${waited} ms)`);
+lee.send({ t: "end" });
+await lee.waitFor((m) => m.t === "end" && m.who === leeId);
+lee.got.length = sam.got.length = 0;
+lee.send({ t: "floor" });
+await sleep(150);
+sam.send({ t: "floor" });
+check(!!(await sam.waitFor((m) => m.t === "granted")), "another Member asking within the 500 ms is granted");
+const leeDenied = await lee.waitFor((m) => m.t === "denied");
+const leeOrder = lee.got.map((m) => m.t).filter((t) => t !== "pong");
+check(leeDenied?.who === samId && leeOrder.join() === "talking,denied", `and the re-taker gets talking, then denied with their id (${JSON.stringify(lee.got)})`);
+await sleep(600);
+check(!lee.got.some((m) => m.t === "granted"), "and is not granted at 500 ms");
+sam.ws.send(frame(samId, 1, 0));
+sam.ws.send(frame(samId, 1, 32767)); // runs ahead
+sam.ws.send(frame(samId, 1, 32768));
+sam.ws.send(frame(samId, 1, 1));
+await sleep(300);
+const leeSeqs = lee.frames.map((b) => readHeader(b).seq).join();
+check(leeSeqs === "0,1", `a Frame whose seq runs more than 50 ahead is dropped, and the next in order goes (${leeSeqs})`);
+sam.send({ t: "end" });
+await sam.waitFor((m) => m.t === "end" && m.who === samId);
+lee.got.length = 0;
+lee.frames.length = sam.frames.length = 0;
+lee.send({ t: "floor" });
+check(!!(await lee.waitFor((m) => m.t === "granted")), "Lee takes the Floor at once: Sam's Turn was the last");
+for (let seq = 0; seq < 300; seq++) lee.ws.send(frame(leeId, 2, Math.min(seq, 100)));
+await sleep(500);
+check(sam.frames.length >= 100 && sam.frames.length <= 130, `300 Frames at once: the first 100, and what the budget refills meanwhile, are forwarded (${sam.frames.length})`);
+lee.send(`{"t":"ping","pad":"${"x".repeat(4096 - '{"t":"ping","pad":""}'.length)}"}`);
+check(!!(await lee.waitFor((m) => m.t === "pong")), "a 4,096-byte text message is read: its ping is answered");
+lee.send(`{"t":"ping","pad":"${"x".repeat(4097 - '{"t":"ping","pad":""}'.length)}"}`);
+const [leeCode, leeReason] = await Promise.race([leeClose, sleep(3000).then(() => [])]);
+check(leeCode === 1009 && leeReason === "too big", `4,097 bytes closes the connection with 1009 too big (${leeCode} ${leeReason})`);
+check(!!(await sam.waitFor((m) => m.t === "end" && m.who === leeId && m.reason === "left")), "and the Talker's Turn ends with reason left");
+check(sam.ws.readyState === 1, "no one else is closed");
+await sam.close();
+
 // Under `wrangler dev --local` there's no Workers AI: run it with --var FAKE_TRANSCRIPT:<words>
 // (CI does), so /transcribe answers those words instead of calling Whisper.
 console.log("\nTranscripts (POST /transcribe with channel, who and spurt)");
@@ -343,12 +401,7 @@ const walked = pages.toReversed().flat();
 check(pages.map((p) => p.length).join() === "20,20,5,0", `paging back with before gives 20, 20, 5, then an empty list (${pages.map((p) => p.length).join()})`);
 check(spurts(walked) === upTo(45), "and walks the whole history, oldest first, with no gaps or repeats");
 check(walked.length > 0 && walked.every((e, i) => i === 0 || e.at > walked[i - 1].at), "every at is later than the one before it");
-hal.send({ t: "floor" });
-await hal.waitFor((m) => m.t === "granted");
-hal.ws.send(frame(halJoined?.you, 50, 0));
-const endsBefore = hal.got.filter((m) => m.t === "end").length;
-hal.send({ t: "end" });
-for (const until = Date.now() + 3000; hal.got.filter((m) => m.t === "end").length === endsBefore && Date.now() < until; ) await sleep(10);
+await speak(hal, halJoined?.you, 50); // waits for this Turn's own granted: a re-take waits out the hold-off (RFC 0010)
 const ended50 = Date.now();
 await sleep(300);
 await transcribe(`channel=${hch}&who=${halJoined?.you}&spurt=99`); // no such Turn: answered, sent to nobody
