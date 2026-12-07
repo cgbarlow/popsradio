@@ -201,8 +201,8 @@ export async function radioSignIn(request: Request, env: Env): Promise<Response>
 /** POST /radio/sign-out: a Radio that follows a Person signs itself out, by its own key. */
 export async function radioSignOut(request: Request, env: Env): Promise<Response> {
   const json = (body: object, status = 200, more: Record<string, string> = {}) =>
-    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", Date: new Date().toUTCString(), ...cors(request), ...more } });
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", Date: new Date().toUTCString(), ...cors(request, env), ...more } });
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request, env) });
   if (request.method !== "POST") return json({ error: "Only POST" }, 405, { Allow: "POST, OPTIONS" });
   const body = await readCapped(request, JSON_BODY_MOST);
   if (body === null) return json({ error: `Bad body: over ${JSON_BODY_MOST} bytes` }, 400);

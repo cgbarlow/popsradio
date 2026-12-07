@@ -87,6 +87,25 @@ test("a body that breaks the rules is 400 Bad push, and keeps nothing", async ()
   assert.deepEqual(w.register(FIRST).pushTokens(), []);
 });
 
+test("a Web Push endpoint with a user or password in it is 400 Bad push; the push services' own are 200 (#571)", async () => {
+  const { w, kitchen: k, radio } = await kitchen();
+  const b64url = (bytes) => Buffer.from(bytes).toString("base64url");
+  const keys = { p256dh: b64url([4, ...new Array(64).fill(7)]), auth: b64url(new Array(16).fill(9)) };
+  const webpush = (endpoint) => ({ kind: "webpush", token: { endpoint, keys }, refs: [k.ref] });
+  for (const endpoint of [
+    "https://user@fcm.googleapis.com/fcm/send/abc",
+    "https://user:pw@fcm.googleapis.com/fcm/send/abc",
+    "https://:pw@updates.push.services.mozilla.com/wpush/v2/abc",
+    "https://user@wns2-par02p.notify.windows.com/w/?token=abc",
+  ]) assert.equal(await answer(await register(radio, webpush(endpoint))), '400 {"error":"Bad push"}', endpoint);
+  assert.deepEqual(w.register(FIRST).pushTokens(), []);
+  for (const endpoint of [
+    "https://fcm.googleapis.com/fcm/send/abc",
+    "https://updates.push.services.mozilla.com/wpush/v2/abc",
+    "https://wns2-par02p.notify.windows.com/w/?token=abc",
+  ]) assert.equal(await answer(await register(radio, webpush(endpoint))), '200 {"state":"registered"}', endpoint);
+});
+
 test("a ref not on the Radio's list is 404 No such Channel: another Account's, an unknown one, or one it isn't on", async () => {
   const { w, radio } = await kitchen();
   const garden = await w.make("garden"); // in the Account, not on the Radio

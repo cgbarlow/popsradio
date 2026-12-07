@@ -539,7 +539,7 @@ Until all three are set, a Turn that would push logs `push: skipped <n>, no APNs
 
 ### Web Push (#480)
 
-`src/webpush.ts` sends a `webpush` push as the protocol's "Each Kind's Request" sets out: a `POST` to the subscription's `endpoint` with `TTL: 3600`, `Urgency: high` (`normal` for a quiet update), `Topic` the Channel's `ref`, `Content-Encoding: aes128gcm`, and `Authorization: vapid t=<JWT>, k=<VAPID public key>`. The payload is encrypted to the subscription's `p256dh` and `auth` as one aes128gcm record (RFC 8291), with a fresh salt and server key for each push. The JWT is ES256, with `aud` the endpoint's origin, `exp` 12 hours ahead and `sub` the `VAPID_SUBJECT` var (`https://popsradio.chrisbarlow.nz` when unset); it is kept in the isolate for each push service and made again when it has under an hour left. Redirects aren't followed, so nothing goes to a host off the list `src/push.ts` checks at registration. A 404 or 410 forgets the subscription. Keys, JWTs and endpoints are never logged.
+`src/webpush.ts` sends a `webpush` push as the protocol's "Each Kind's Request" sets out: a `POST` to the subscription's `endpoint` with `TTL: 3600`, `Urgency: high` (`normal` for a quiet update), `Topic` the Channel's `ref`, `Content-Encoding: aes128gcm`, and `Authorization: vapid t=<JWT>, k=<VAPID public key>`. The payload is encrypted to the subscription's `p256dh` and `auth` as one aes128gcm record (RFC 8291), with a fresh salt and server key for each push. The JWT is ES256, with `aud` the endpoint's origin, `exp` 12 hours ahead and `sub` the `VAPID_SUBJECT` var (`https://popsradio.chrisbarlow.nz` when unset); it is kept in the isolate for each push service and made again when it has under an hour left. Redirects aren't followed, so nothing goes to a host off the list `src/push.ts` checks at registration, which also refuses an endpoint with a user or password in it (#571). A 404 or 410 forgets the subscription. Keys, JWTs and endpoints are never logged.
 
 The key pair is two Worker secrets, base64url as `npx web-push generate-vapid-keys` prints them (run it anywhere; the keys never go in the repo):
 
@@ -649,7 +649,7 @@ curl -X POST --data-binary @turn.wav -H 'Content-Type: audio/wav' "http://127.0.
 
 - **Token:** the same check as the Channel route, in `src/token.ts` (`TEMPORARY(hack day):`). A wrong token is 401.
 - **Other answers:** 400 if the body isn't a WAV or a parameter is bad, 409 while the Channel is Private (below), 413 over 60 s of audio, 405 for anything but POST and OPTIONS, and 502 if Whisper fails.
-- **CORS** allows `https://popsradio.chrisbarlow.nz`, and `localhost` or `127.0.0.1` on any port for testing.
+- **CORS** allows `https://popsradio.chrisbarlow.nz`; and, only with `ADMIN_PLACEHOLDER` on (`wrangler dev`, never deployed), `localhost` or `127.0.0.1` on any port for testing (#571). The same rule as `goodOrigin` in `src/from-site.ts`.
 - **Workers AI runs on Cloudflare even under `wrangler dev`,** so a local check makes real, small calls on the account. The binding is `"ai"` in `wrangler.jsonc`.
 - **The contract** is checked by `talk/talk-transcribe.test.mjs`: from the repo root, `BASE=http://127.0.0.1:8787 node --test talk/talk-transcribe.test.mjs`. Add `WAV=<file>` for one real Whisper call.
 
