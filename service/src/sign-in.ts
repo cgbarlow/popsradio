@@ -34,11 +34,12 @@
 import { directory, registerOf } from "./which-account.ts";
 import { closeIn } from "./admin.ts";
 import { byKey, identify, signingIn } from "./identity.ts";
-import { cors, ipHash, modelOf } from "./radio.ts";
+import { cors, ipHash, modelOf, paired } from "./radio.ts";
 import { validName } from "./params.ts";
 import type { RadioEntry } from "./radios.ts";
 import { ACCOUNT_CLOSED, CLOSED_STATUS, RETRY_AFTER } from "./closed.ts";
 import { notFromSite } from "./from-site.ts";
+import { JSON_BODY_MOST, readCapped } from "./limits.ts";
 
 /** What signing a key in asks for: the Radio's key, the Person who signed in and the Account, and a Member name for it. */
 export interface SignIn {
@@ -82,7 +83,10 @@ export async function signIn(env: Env, s: SignIn): Promise<RadioEntry | SignInRe
   }
   if (typeof w === "string" || "retryAfter" in w) return w;
   const done = await reg.signIn(w, s.who, s.name);
-  if (typeof done !== "string") return done;
+  if (typeof done !== "string") {
+    paired(s.key);
+    return done;
+  }
   await dir.unclaim(w);
   return done;
 }
@@ -125,7 +129,8 @@ export async function radioSignIn(request: Request, env: Env): Promise<Response>
   const notOurs = notFromSite(request, env);
   if (notOurs) return answer({ error: notOurs[1] }, notOurs[0]);
 
-  const body = new Uint8Array(await request.arrayBuffer());
+  const body = await readCapped(request, JSON_BODY_MOST);
+  if (body === null) return answer({ error: `Bad body: over ${JSON_BODY_MOST} bytes` }, 400);
   const s = await signingIn(request, env, body);
   if ("error" in s) return answer({ error: s.error }, s.status);
   const dir = directory(env);
@@ -199,7 +204,8 @@ export async function radioSignOut(request: Request, env: Env): Promise<Response
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", Date: new Date().toUTCString(), ...cors(request), ...more } });
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
   if (request.method !== "POST") return json({ error: "Only POST" }, 405, { Allow: "POST, OPTIONS" });
-  const body = new Uint8Array(await request.arrayBuffer());
+  const body = await readCapped(request, JSON_BODY_MOST);
+  if (body === null) return json({ error: `Bad body: over ${JSON_BODY_MOST} bytes` }, 400);
   const signed = byKey(await identify(request, env, { body }));
   if ("error" in signed) return json({ error: signed.error }, signed.status);
   if ((await signOut(env, signed.who.key)) === "unknown") return json({ error: "Not signed in" }, 409);

@@ -80,6 +80,7 @@ import { INVITE_MS, ERASE_MS, DELETE_MS, now } from "./clock.ts";
 import { hashOf, newToken } from "./random.ts";
 import type { Answers, Application, ApplicationAction, Note, RecordEntry, Status, Summary } from "./beta.ts";
 import { accessGroupOf, stewardEmails } from "./access-group.ts";
+import { MOST_INVITES } from "./limits.ts";
 
 /** A burst of changes within this long is one sync of the Access group (#490). */
 const ACCESS_DEBOUNCE_MS = 5000;
@@ -717,7 +718,7 @@ export class Directory extends DurableObject<Env> {
     if (!a) return "unknown";
     if (a.status !== "approved") return "not approved";
     const made = await this.makeInvite({ id: inviteId, hash, account: null, application: id, email: a.email, role: "owner", channels: [], by }, now);
-    if (made === "pending") return "pending";
+    if (made === "pending" || made === "full") return "pending"; // "full" is only for an Invite into an Account
     this.sql.exec("UPDATE applications SET status = 'invited', status_at = ? WHERE id = ?", now, id);
     this.record(now, by, "invited", id);
     return { application: this.application(id)!, invite: made };
@@ -986,12 +987,14 @@ export class Directory extends DurableObject<Env> {
    * Keeps a new Invite, made `now`, lasting 7 days (#338). Refused with "pending" if the
    * same Account has a pending Invite for the same email already.
    */
-  async makeInvite(i: NewInvite, now: number): Promise<Invite | "pending"> {
+  async makeInvite(i: NewInvite, now: number): Promise<Invite | "pending" | "full"> {
     const email = i.email.toLowerCase();
     const open = this.sql
       .exec("SELECT 1 FROM invites WHERE account IS ? AND email = ? AND used IS NULL AND revoked IS NULL AND expires > ?", i.account, email, now)
       .toArray();
     if (open.length > 0) return "pending";
+    // An Account's pending Invites are capped, as its Persons are: every one is in the Access group.
+    if (i.account !== null && (await this.invitesOf(i.account, now)).length >= MOST_INVITES) return "full";
     this.sql.exec(
       "INSERT INTO invites (id, hash, account, application, email, role, channels, by, made, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       i.id, i.hash, i.account, i.application ?? null, email, i.role, JSON.stringify(i.channels), i.by, now, now + INVITE_MS,

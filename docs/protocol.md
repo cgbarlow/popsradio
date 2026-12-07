@@ -289,7 +289,7 @@ Channel name is accepted only during the move to references
 |---|---|
 | `ref` | The Channel's reference, exactly as the Channel list gave it ({{the-channel-list}}) |
 | `channel` | The Channel name: 1 to 32 characters from `a-z`, `0-9` and `-`. The service resolves it within the one Account |
-| `name` | By name only: the name others see and hear, 1 to 32 characters, percent-encoded {{RFC3986}}. By reference it is not sent: the service takes the Member's name from the Radio's record, the `radio` of its Channel list, and ignores a `name` sent anyway |
+| `name` | By name only: the name others see and hear, 1 to 32 characters of plain text, percent-encoded {{RFC3986}}. Plain text has no control or format characters (Unicode's Cc and Cf, such as zero-width and bidi controls, except an emoji's own joiners) and no line or paragraph separators, so one Member cannot pass for another. By reference it is not sent: the service takes the Member's name from the Radio's record, the `radio` of its Channel list, and ignores a `name` sent anyway |
 | `token` | The shared test token ({{hack-day-shortcuts}}). Sent in the query because browsers cannot set headers on a WebSocket |
 | `replay` | By reference only, optional: `1` asks for the Channel's kept Turn from its start ({{hearing-a-turn-from-its-start}}). Inside the signed query like any other parameter. The join by name ignores it |
 | `key`, `ts`, `nonce`, `sig` | By reference only: the signature ({{signing-a-request}}), with method `GET`, path `/ref/<ref>/ws` and no body |
@@ -641,7 +641,7 @@ Over the limit on new keys or on requests per key, the service answers **429**
 with `Retry-After`.
 
 **Adding the Radio.** An Admin enters the code in the Portal, or scans the QR
-code, chooses the Radio's name (1 to 32 characters, no control characters) and
+code, chooses the Radio's name (1 to 32 characters of plain text, as a Member name ({{connecting}})) and
 its Channels in order. The service binds the key to the Admin's Account with that
 name and those Channels. For a paired Radio with no Channels it updates that
 Radio. How the Portal does this is not part of this protocol.
@@ -705,7 +705,7 @@ and the cookie.
 |---|---|---|
 | `alg` | string | `Ed25519`. Anything else gets **400** |
 | `model` | string, optional | What kind of Radio this is, 1 to 32 characters, such as `browser`, `iPhone` or `Android`, shown to the Person and their Admins. Not trusted for anything |
-| `name` | string, optional | The name the Radio asks for, which Members will see and hear: 1 to 32 characters, no control characters. Absent, the service chooses one (below) |
+| `name` | string, optional | The name the Radio asks for, which Members will see and hear: 1 to 32 characters of plain text, as a Member name ({{connecting}}). Absent, the service chooses one (below) |
 | `account` | string, optional | The Account to sign in to, as a `choose` answer gave it. Absent, the service uses the Person's only Account, or answers `choose` |
 {: title="/radio/sign-in request"}
 
@@ -762,7 +762,7 @@ from the Person's email, since every Member on a Channel sees and hears it.
 |---|---|---|---|
 | 200 | `signed-in` or `choose` | Above | Above |
 | 400 | | A bad body or `alg`, or a signature parameter missing or malformed | Its own fault: logs it |
-| 400 | `Bad name` | `name` is empty, too long or has control characters | Asks the person for another name |
+| 400 | `Bad name` | `name` is empty, too long or not plain text | Asks the person for another name |
 | 401 | `Bad signature`, `Clock`, `Replayed` | As in {{signing-a-request}} | As there |
 | 401 | `Not signed in` | No token, or one that fails: wrong issuer or audience, expired, not yet valid, a bad signature, or issued more than 10 minutes ago | Starts the provider's sign-in again |
 | 403 | `Not in an Account` | A good token, but the Person is in no Account | Asks the person to get an Admin to add them |

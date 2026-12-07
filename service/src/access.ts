@@ -16,6 +16,8 @@
 // tag is SIGN_IN_AUD, and its token must name an email and have been issued in the last
 // 10 minutes. A Portal token is refused there, and a sign-in token on the Portal.
 
+import { CERTS_REFETCH_MS } from "./limits.ts";
+
 export type Refusal =
   | "missing"
   | "malformed"
@@ -100,7 +102,8 @@ function adminOf(claims: Record<string, unknown>): string {
 
 // The team's public keys, fetched once and kept for ten minutes. Access rotates
 // them every few weeks and publishes the next one ahead of time; an unknown kid
-// fetches them again at once.
+// fetches them again, but no sooner than CERTS_REFETCH_MS after the last fetch, so
+// tokens with made-up kids can't make the service fetch them over and over.
 let cached: { url: string; keys: JsonWebKey[]; at: number } | null = null;
 const KEEP_MS = 10 * 60 * 1000;
 
@@ -116,7 +119,7 @@ function certsUrl(issuer: string, env: Env): string {
 }
 
 async function teamKeys(url: string, fresh: boolean): Promise<JsonWebKey[]> {
-  if (!fresh && cached && cached.url === url && Date.now() - cached.at < KEEP_MS) return cached.keys;
+  if (cached && cached.url === url && Date.now() - cached.at < (fresh ? CERTS_REFETCH_MS : KEEP_MS)) return cached.keys;
   const r = await fetch(url);
   if (!r.ok) throw new Error(`Access certs: ${r.status}`);
   const keys = ((await r.json()) as { keys?: JsonWebKey[] }).keys ?? [];

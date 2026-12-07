@@ -100,7 +100,7 @@ All storage is Durable Objects with SQLite (migrations `v1` Channel, `v2` Accoun
 - **One Account object for each Account,** its register: its Channels (reference, name, order, archived, and which Channel object holds each), its Persons and their roles (the truth; the Directory only indexes them), its Radios and their push tokens, its region, its daily quota and usage, whether it is suspended or being deleted, and its record of changes.
 - **One Channel object for each Channel:** the Members on it now, the Floor, the kept Transcripts (each with its Turn's id, #533), whether it is Private, and, in memory only, the last Turn's Frames and the id, Talker's name and end time of the last 20 Turns, for 10 minutes after each one's end, to answer a lookup of a Turn by its id.
 
-The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, the FCM service account's JSON key (`FCM_SERVICE_ACCOUNT`), the VAPID key pair, Turnstile's secret, Mailjet's key pair, the Access API token, the scripts' service-token ids) are Worker secrets, never in the repo. Each Account's register also counts the emails it sent in the last 24 hours, for the outbox's limit of 20.
+The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, the FCM service account's JSON key (`FCM_SERVICE_ACCOUNT`), the VAPID key pair, Turnstile's secret, Mailjet's key pair, the Access API token, the scripts' service-token ids) are Worker secrets, never in the repo. Each Account's register also counts the emails it sent in the last 24 hours, for the outbox's limit of 20, and the Pairing codes its Admins tried in the last hour that matched no Radio, for the limit of 20 ([`service/src/limits.ts`](../service/src/limits.ts)).
 
 ```mermaid
 flowchart LR

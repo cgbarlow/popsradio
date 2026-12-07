@@ -127,6 +127,7 @@ import { hashOf, newId, newToken } from "./random.ts";
 import { humanCheckOf, siteKey } from "./turnstile.ts";
 import { letter, outboxOf, type Email } from "./outbox.ts";
 import type { Invite } from "./directory.ts";
+import { BETA_BODY_MOST, readCapped } from "./limits.ts";
 
 export const STATUSES = ["new", "approved", "declined", "invited", "joined", "withdrawn"] as const;
 export type Status = (typeof STATUSES)[number];
@@ -266,14 +267,28 @@ function cors(request: Request): Record<string, string> {
 const json = (body: object | null, status = 200, headers: Record<string, string> = {}) =>
   new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { "Content-Type": "application/json" }), ...headers } });
 
-async function body(request: Request): Promise<Record<string, unknown> | null> {
+/** A body over BETA_BODY_MOST, which is never read past it (src/limits.ts). */
+const TOO_BIG = Symbol("too big");
+
+/** The request's JSON object; null for none or not JSON; TOO_BIG over the limit. */
+async function readBody(request: Request): Promise<Record<string, unknown> | null | typeof TOO_BIG> {
+  const bytes = await readCapped(request, BETA_BODY_MOST);
+  if (bytes === null) return TOO_BIG;
   try {
-    const b = await request.json();
+    const b: unknown = JSON.parse(new TextDecoder().decode(bytes));
     return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
   } catch {
     return null;
   }
 }
+
+/** The request's JSON object, or null, as for a body that isn't one. */
+async function body(request: Request): Promise<Record<string, unknown> | null> {
+  const b = await readBody(request);
+  return b === TOO_BIG ? null : b;
+}
+
+const tooBig = (h: Record<string, string>) => json({ error: `The form is over ${BETA_BODY_MOST} bytes` }, 413, h);
 
 /** /beta/…: the public side, which the site's beta page calls. */
 export async function betaPublic(request: Request, env: Env, url: URL): Promise<Response> {
@@ -296,7 +311,8 @@ export async function betaPublic(request: Request, env: Env, url: URL): Promise<
  * then kept. Each refusal keeps nothing of the applicant's.
  */
 async function apply(request: Request, env: Env, h: Record<string, string>): Promise<Response> {
-  const b = await body(request);
+  const b = await readBody(request);
+  if (b === TOO_BIG) return tooBig(h);
   const got = answers(b);
   if ("error" in got) return json(got, 400, h);
   const token = b?.turnstile;
@@ -326,7 +342,8 @@ const WITHDRAW_REFUSED = {
  * erased 90 days later. A wrong token, or one used already, changes nothing.
  */
 async function withdraw(request: Request, env: Env, h: Record<string, string>): Promise<Response> {
-  const b = await body(request);
+  const b = await readBody(request);
+  if (b === TOO_BIG) return tooBig(h);
   if (typeof b?.token !== "string" || b.token.length === 0 || b.token.length > 100) return json({ error: "Give token: the one in your withdraw link" }, 400, h);
   const done = await directory(env).withdraw(await hashOf(b.token), now(env));
   if (done !== "done") return json({ error: WITHDRAW_REFUSED[done][1] }, WITHDRAW_REFUSED[done][0], h);

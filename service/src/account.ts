@@ -54,6 +54,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { DELETE_MS } from "./clock.ts";
 import { EMAILS_A_DAY } from "./outbox.ts";
+import { CODE_MISSES_AN_HOUR, MOST_PERSONS } from "./limits.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
 import { ELSEWHERE_COUNTS_WITH_PUSHES, familyOf, isQuiet, PUSH_LIMIT, startsQuietTimer, wants, wantsElsewhere } from "./push-rules.ts";
 import type { PushEvent } from "./notifier.ts";
@@ -220,7 +221,7 @@ export interface Mine {
 }
 
 /** Why adding a Person was refused (#338): they're in the Account already, or a Channel given isn't in it. */
-export type AddRefusal = "in already" | "bad channels";
+export type AddRefusal = "in already" | "bad channels" | "full";
 
 // Today's Channels, moved into the first Account only, with the objects that hold their
 // Transcripts (moveIn). `puck-test` is the Channel the puck joins (firmware's
@@ -283,6 +284,7 @@ interface Row {
 /** RFC 0005's limit: 10 Push token registrations a minute from a key. The pushes' own are in push-rules.ts. */
 const REGISTER_LIMIT = 10;
 const MINUTE = 60_000;
+const HOUR_MS = 60 * MINUTE;
 
 /**
  * Counts one more for `who` in `times` (the last minute's, by who) if it is under `limit`,
@@ -383,6 +385,8 @@ export class Account extends DurableObject<Env> {
       switched INTEGER NOT NULL DEFAULT 0)`);
     // When each of the Account's emails was sent, for the outbox's limit (#496): the last day's only.
     this.sql.exec("CREATE TABLE IF NOT EXISTS emails (at INTEGER NOT NULL)");
+    // When the Account's Admins tried a Pairing code that matched no Radio, for codeWait(): the last hour's only.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS code_misses (at INTEGER NOT NULL)");
     // The Account's Radios (#206), in the same storage so their Channels are these.
     this.radios = new Radios(this.sql, (admin, action, c) => this.record(admin, action, c));
   }
@@ -450,6 +454,23 @@ export class Account extends DurableObject<Env> {
    */
   peekCode(code: string): CodeEntry | Refused {
     return this.radios.peek(code, true);
+  }
+
+  /**
+   * The whole seconds until the Account's Admins may try another Pairing code, or null if
+   * they may now: they have tried CODE_MISSES_AN_HOUR codes in the last hour that matched
+   * no Radio. So no Account can guess its way to another Account's waiting Radio.
+   */
+  codeWait(now: number): number | null {
+    this.sql.exec("DELETE FROM code_misses WHERE at <= ?", now - HOUR_MS);
+    const misses = this.sql.exec<{ at: number }>("SELECT at FROM code_misses ORDER BY at").toArray();
+    if (misses.length < CODE_MISSES_AN_HOUR) return null;
+    return Math.max(1, Math.ceil((misses[misses.length - CODE_MISSES_AN_HOUR].at + HOUR_MS - now) / 1000));
+  }
+
+  /** Counts a Pairing code an Admin tried at `now` that matched no Radio, for codeWait(). */
+  codeMissed(now: number): void {
+    this.sql.exec("INSERT INTO code_misses (at) VALUES (?)", now);
   }
 
   /** An Admin gives one of this Account's Radios with a code its name and Channels again; "no code" for any other code. */
@@ -642,18 +663,25 @@ export class Account extends DurableObject<Env> {
   /**
    * Adds `who` with `role` and, for a Person with no role, `channels` (#338), for `by`: one
    * entry, `added`, or `invite used` when `by` accepted an Invite. Refused, writing
-   * nothing, if they're in the Account already or a Channel isn't one of its live ones
-   * (archived, being deleted, or not there). Who may give which role is the caller's check.
+   * nothing, if they're in the Account already, a Channel isn't one of its live ones
+   * (archived, being deleted, or not there), or the Account has MOST_PERSONS ("full").
+   * Who may give which role is the caller's check.
    */
   add(who: string, role: Role, channels: string[], by: string, action: "added" | "invite used" = "added"): PersonEntry | AddRefusal {
     who = who.toLowerCase();
     if (this.roleOf(who) !== null) return "in already";
     const given = role === "none" ? channels : [];
     if (given.some((ref) => this.byRef(ref)?.archived !== IN_USE)) return "bad channels";
+    if (this.full()) return "full";
     this.sql.exec("INSERT INTO people (who, role) VALUES (?, ?)", who, role);
     for (const ref of given) this.sql.exec("INSERT OR IGNORE INTO person_channels (who, ref) VALUES (?, ?)", who, ref);
     this.record(by, action, { name: who, role });
     return { who, role, channels: this.channelsOf(who) };
+  }
+
+  /** Whether the Account has MOST_PERSONS, so no one more can be added or invited. */
+  full(): boolean {
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM people").one().n >= MOST_PERSONS;
   }
 
   /** Those of `refs` that are still live Channels: an Invite's Channels, when it is used (#338). */

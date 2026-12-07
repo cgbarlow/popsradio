@@ -68,6 +68,7 @@ import { MODEL, turnWords } from "./words.ts";
 import { now } from "./clock.ts";
 import { audioMs, tellPaused } from "./quota.ts";
 import { ACCOUNT_CLOSED, CLOSED_STATUS, RETRY_AFTER } from "./closed.ts";
+import { readCapped } from "./limits.ts";
 
 // The longest Turn: 60 s from the grant (the service's limit), up to 1 s of Pre-roll
 // from before it, and a second spare, at 16 kHz mono 16-bit.
@@ -147,10 +148,11 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
   const tooLong = () => json({ error: `Over ${MAX_SECONDS} s of audio` }, 413, request);
   if (Number(request.headers.get("Content-Length") ?? 0) > MAX_BYTES) return tooLong();
   // A Radio's signature covers the WAV (RFC 0003), so the seam is handed it. Unsigned, the
-  // audio is read only once the quota allows it (RFC 0007).
-  let body = url.searchParams.has("sig") ? new Uint8Array(await request.arrayBuffer()) : null;
-  if (body && body.byteLength > MAX_BYTES) return tooLong();
-  const who = await identify(request, env, { body });
+  // audio is read only once the quota allows it (RFC 0007). Either way, no more than the
+  // longest Turn's WAV is read, with a Content-Length or without (src/limits.ts).
+  const body = url.searchParams.has("sig") ? await readCapped(request, MAX_BYTES) : undefined;
+  if (body === null) return tooLong();
+  const who = await identify(request, env, { body: body ?? null });
 
   const target = transcriptTarget(url.searchParams);
   if (target === null || target === "bad") {
@@ -176,14 +178,14 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
     return json({ error: "Transcripts paused", resumes }, 429, request, { "Retry-After": wait });
   }
 
-  body ??= new Uint8Array(await request.arrayBuffer());
-  if (body.byteLength > MAX_BYTES) return tooLong();
-  const tag = (at: number) => String.fromCharCode(...body.subarray(at, at + 4));
-  if (body.byteLength < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return json({ error: "Not a WAV" }, 400, request);
+  const wav = body ?? (await readCapped(request, MAX_BYTES));
+  if (wav === null) return tooLong();
+  const tag = (at: number) => String.fromCharCode(...wav.subarray(at, at + 4));
+  if (wav.byteLength < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return json({ error: "Not a WAV" }, 400, request);
 
   let text: string;
   try {
-    text = await words(body, env);
+    text = await words(wav, env);
   } catch (e) {
     console.error("transcribe failed", e);
     return json({ error: "Transcription failed" }, 502, request);
@@ -197,7 +199,7 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
     }
   }
   // Counted once transcribed and sent, so the Turn that crosses the line comes before `paused`.
-  const crossed = await reg.useTranscribed(audioMs(body), arrived);
+  const crossed = await reg.useTranscribed(audioMs(wav), arrived);
   if (crossed !== null) await tellPaused(env, reg, crossed);
   return json({ text }, 200, request);
 }
