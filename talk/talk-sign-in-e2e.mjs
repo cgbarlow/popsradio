@@ -180,6 +180,31 @@ const closed = await other.waitFor((m) => m.t === "member" && m.present === fals
 log("7. signed out → pairing screen, code", code2, "| new key:", newKey !== signedKey, newKey.slice(0, 8) + "…", "| the other Member saw it leave:", !!closed, "| signed-in kept:", JSON.stringify(await evaluate(`localStorage.getItem("talk-signed-in")`)));
 await shot("talk-sign-in-7-signed-out.png");
 
+// 8. A Channel's link from the Portal (#522): this browser isn't a Radio, but the person is
+// signed in at Access (as the Portal leaves them). The one button signs in with no PIN and
+// joins the Channel. The session is set as the Portal's, so /radio/sign-in passes straight on.
+const sid = access.seed(PAT);
+await cdp("Network.enable");
+const set = await cdp("Network.setCookie", { name: "CF_Authorization", value: sid, url: `http://127.0.0.1:${SITE_PORT}/`, httpOnly: true });
+if (!set.result?.success) throw new Error(`could not set the Access session cookie: ${JSON.stringify(set)}`);
+await cdp("Page.navigate", { url: `${PAGE}&channel=${name}&from=portal` });
+const setupLine = await until(`!document.getElementById("setup").hidden && document.getElementById("intro").textContent`);
+const setupButton = await evaluate(`document.getElementById("join").textContent`);
+if (!setupLine.includes(`#${name}`)) throw new Error(`the Radio setup names the wrong Channel: ${setupLine}`);
+log("8. not a Radio, ?from=portal:", setupLine, "|", setupButton);
+await evaluate(`document.getElementById("name").value = "Pat's tablet"; document.getElementById("setup").requestSubmit(); true`);
+await until(`location.pathname.endsWith("/talk.html") && (document.getElementById("word").textContent === "READY" || !document.getElementById("pairing").hidden) || /access\\/login/.test(location.pathname)`, 25000);
+// Pat is in two Accounts, so the sign-in asks which. One Account would go straight on.
+if (await evaluate(`!document.getElementById("choose").hidden`)) {
+  log("8. signed in, asked which Account:", await evaluate(`document.querySelector("#accounts button").textContent`));
+  await evaluate(`document.querySelector("#accounts button").click(); true`);
+}
+await until(`document.getElementById("word").textContent === "READY" && document.getElementById("where").textContent`, 25000);
+const backAt = await text("where");
+if (!backAt.includes(`#${name}`)) throw new Error(`the Portal's link landed on the wrong Channel: ${backAt}`);
+log("8. one button, no PIN → signed in and on the Channel:", backAt, "|", await text("signed-in-line"));
+await shot("talk-sign-in-8-portal-link.png");
+
 console.log("--- page console ---\n" + consoleLines.join("\n"));
 await other.close();
 process.exit(0);

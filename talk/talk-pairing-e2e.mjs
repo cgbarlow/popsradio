@@ -172,6 +172,21 @@ const forChannel = await until(`!document.getElementById("pairing").hidden && !d
 if (!forChannel.includes(`#${name}`)) throw new Error(`the pairing screen names the wrong Channel: ${forChannel}`);
 log("9. unpaired, ?channel=:", forChannel);
 await shot("talk-e2e-from-portal.png");
+
+// 9b. A Channel's link from the Portal (?from=portal) shows the Radio setup for that Channel
+// instead, with one button that signs in and joins (#522). The sign-in itself is the other
+// e2e (talk-sign-in-e2e.mjs), which has the Access stand-in; here it's the screen.
+await cdp("Page.navigate", { url: `${PAGE}&channel=${name}&from=portal` });
+const portalSetup = await until(`!document.getElementById("setup").hidden && document.getElementById("intro").textContent`, 10000);
+const portalButton = await evaluate(`document.getElementById("join").textContent`);
+if (!portalSetup.includes(`#${name}`)) throw new Error(`the Radio setup names the wrong Channel: ${portalSetup}`);
+if (portalButton !== "Set up this Radio and join") throw new Error(`the Radio setup's button says ${JSON.stringify(portalButton)}`);
+if (!(await evaluate(`document.getElementById("pairing").hidden`))) throw new Error("the Portal's link fell back to the pairing screen");
+log("9b. unpaired, ?channel=&from=portal:", portalSetup, "|", portalButton);
+await shot("talk-e2e-portal-setup.png");
+
+await cdp("Page.navigate", { url: `${PAGE}&channel=${name}` });
+await until(`!document.getElementById("pairing").hidden`, 10000);
 await evaluate(`document.getElementById("by-name").click(); true`);
 await until(`!document.getElementById("setup").hidden && !document.getElementById("token-label").hidden && document.getElementById("channel").value === ${JSON.stringify(name)}`, 10000);
 log("   by name:", await evaluate(`document.getElementById("intro").textContent`));
