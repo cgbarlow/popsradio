@@ -320,6 +320,10 @@ jobs:
             b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(16000, 24); b.writeUInt32LE(32000, 28);
             b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write("data", 36); b.writeUInt32LE(2 * n, 40); process.stdout.write(b)' > build/second.wav
           for spurt in 0 1; do
+            # Nana takes the Turn first: /transcribe gives words only to a Member's own ended Turn.
+            pkill -USR2 -f "ci/second-member.mjs"
+            for i in $(seq 1 20); do grep -q "^Nana took a Turn, spurt $spurt$" build/second-member.log && break; sleep 0.25; done
+            grep -q "^Nana took a Turn, spurt $spurt$" build/second-member.log || { echo "Nana didn't take Turn $spurt"; exit 1; }
             status=$(curl -s -o build/nana-transcribe.json -w '%{http_code}' -X POST -H 'Content-Type: audio/wav' --data-binary @build/second.wav \
               "$POPSRADIO_LIVE_BASE/transcribe?token=$POPSRADIO_LIVE_TOKEN&channel=$POPSRADIO_LIVE_CHANNEL&who=$nana&spurt=$spurt")
             echo "Nana's Turn $spurt to /transcribe: HTTP $status $(cat build/nana-transcribe.json)"
