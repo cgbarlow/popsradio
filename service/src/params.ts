@@ -4,10 +4,26 @@
 /** A Channel's name: 1 to 32 of a-z, 0-9 and '-'. */
 export const CHANNEL_RE = /^[a-z0-9-]{1,32}$/;
 
-/** A Member's name: 1 to 32 characters, none of them control characters. */
+/** A Member's name: 1 to 32 characters of plain text (below). */
 export function validName(name: string): boolean {
   const chars = [...name];
-  return chars.length >= 1 && chars.length <= 32 && !/[\u0000-\u001f\u007f]/.test(name);
+  return chars.length >= 1 && chars.length <= 32 && plainText(name);
+}
+
+// What an emoji may join with characters that are otherwise invisible: the zero-width
+// joiner between two pictographs (a family, a rainbow flag), and the tags after a black
+// flag that make a subdivision's flag (England's). Anywhere else they could make one
+// name look like another.
+const EMOJI_JOIN = /(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{FE0F}])\u{200D}(?=\p{Extended_Pictographic})|(?<=\u{1F3F4})[\u{E0020}-\u{E007E}]+\u{E007F}/gu;
+
+/**
+ * Whether `text` is plain text, as a name must be: no control characters (Unicode's Cc),
+ * no format characters (Cf: zero-width spaces and joiners, bidi controls, soft hyphens),
+ * no line or paragraph separators (Zl, Zp), and no lone surrogates. An emoji's own joiner
+ * and tags are allowed. So one Member can't pass for another with invisible characters.
+ */
+export function plainText(text: string): boolean {
+  return !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(text.replace(EMOJI_JOIN, ""));
 }
 
 /** A Channel's reference, as a Radio must treat it (RFC 0004): opaque, 1 to 64 of A-Z, a-z, 0-9, - and _. */

@@ -747,7 +747,7 @@ test("with B closed, A's Radios and connections are unchanged, and B's 423 says 
   t.after(() => void (Date.now = real));
   /** Every aimed case's answer to every credential, at B's things and at things in no Account. */
   const aimedAnswers = async () => {
-    ahead += 60_001; // a minute on, so each run's push registrations start under the 10 a minute
+    ahead += 60 * 60_000 + 1; // an hour on, so each run's push registrations and Pairing codes start under their limits
     const got = {};
     for (const [route, c] of Object.entries(CASES)) {
       if (!c.aimed) continue;

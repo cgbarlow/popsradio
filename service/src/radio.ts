@@ -15,6 +15,7 @@ import { checkSigned } from "./signed.ts";
 import { directory, registerOf } from "./which-account.ts";
 import { allowedOrigin } from "./transcribe.ts";
 import type { PairedRadio } from "./radios.ts";
+import { JSON_BODY_MOST, NOT_PAIRED_MOST, NOT_PAIRED_MS, readCapped } from "./limits.ts";
 
 export function cors(request: Request): Record<string, string> {
   const origin = allowedOrigin(request.headers.get("Origin"));
@@ -36,6 +37,26 @@ const json = (request: Request, body: object, status = 200, more: Record<string,
   });
 
 /**
+ * Keys this Worker found in no Account lately, each until when it is remembered
+ * (NOT_PAIRED_MS). A signed request from one is 403 `Not paired` without asking the one
+ * Directory, which every Radio's every request depends on, so a stranger signing with
+ * made-up keys reaches it at most once per key in that time. A key is forgotten here as
+ * soon as it pairs or signs in through this Worker; elsewhere it is let in once its time is up.
+ */
+const notPaired = new Map<string, number>();
+
+/** Forgets that `key` was in no Account: it has just paired or signed in. */
+export function paired(key: string): void {
+  notPaired.delete(key);
+}
+
+function rememberNotPaired(key: string): void {
+  notPaired.delete(key);
+  if (notPaired.size >= NOT_PAIRED_MOST) notPaired.delete(notPaired.keys().next().value!);
+  notPaired.set(key, Date.now() + NOT_PAIRED_MS);
+}
+
+/**
  * The check of a signed request, all five of RFC 0003's steps: the parameters, the
  * signature, the clock, the key (403 `Not paired` in no Account; then its Account's own:
  * 403 `Not paired` or 410 `Removed`), the nonce. For every route, through the identity
@@ -48,8 +69,12 @@ export function pairing(env: Env): RadioCheck & {
     async verify(request, _url, body) {
       const signed = await checkSigned(request, body);
       if ("status" in signed) return signed;
+      if ((notPaired.get(signed.key) ?? 0) > Date.now()) return { status: 403, error: "Not paired" };
       const found = await directory(env).radioOfKey(signed.key);
-      if (found === null) return { status: 403, error: "Not paired" };
+      if (found === null) {
+        rememberNotPaired(signed.key);
+        return { status: 403, error: "Not paired" };
+      }
       const admitted = await registerOf(env, found.account).admit(signed.key, signed.nonce);
       // The Person is the register's, which the directory only indexes (#320).
       return "radio" in admitted ? { radio: admitted.radio, account: found.account, person: admitted.person } : admitted;
@@ -74,7 +99,8 @@ const registering: RadioCheck = {
 export async function radioPair(request: Request, env: Env): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
   if (request.method !== "POST") return json(request, { error: "Only POST" }, 405, { Allow: "POST, OPTIONS" });
-  const body = new Uint8Array(await request.arrayBuffer());
+  const body = await readCapped(request, JSON_BODY_MOST);
+  if (body === null) return json(request, { error: `Bad body: over ${JSON_BODY_MOST} bytes` }, 400);
   const who = await identify(request, env, { body, pairing: registering });
   if (who.kind !== "radio" || who.key === null) {
     if (who.kind === "nobody" && who.refused) return json(request, { error: who.refused.error }, who.refused.status);
@@ -97,6 +123,7 @@ export async function radioPair(request: Request, env: Env): Promise<Response> {
   const ip = await ipHash(request, env);
   const here = await directory(env).pair(who.key, nonce, model, ip);
   const answer = "account" in here ? await registerOf(env, here.account).pair(who.key, nonce, model, ip) : here;
+  if ("state" in answer.body && answer.body.state === "paired") paired(who.key);
   const retry: Record<string, string> = "retryAfter" in answer && answer.retryAfter ? { "Retry-After": String(Math.max(1, answer.retryAfter)) } : {};
   return json(request, answer.body, answer.status, retry);
 }

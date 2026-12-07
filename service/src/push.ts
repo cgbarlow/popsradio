@@ -37,6 +37,7 @@ import { allowedOrigin } from "./transcribe.ts";
 import { accountOf, registerOf } from "./which-account.ts";
 import { ACCOUNT_CLOSED, CLOSED_STATUS, RETRY_AFTER } from "./closed.ts";
 import { pushKinds, vapidPublicKey } from "./notifier.ts";
+import { PUSH_BODY_MOST, readCapped } from "./limits.ts";
 
 /** An `apns-ptt` or `apns-alert` token: the bytes in lowercase hex, 2 to 400 characters. */
 const APNS_TOKEN_RE = /^[0-9a-f]{2,400}$/;
@@ -170,7 +171,8 @@ export async function radioPush(request: Request, env: Env): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
   if (request.method === "GET") return ask(request, env);
   if (request.method !== "POST") return json(request, { error: "Only GET or POST" }, 405, { Allow: "GET, POST, OPTIONS" });
-  const body = new Uint8Array(await request.arrayBuffer());
+  const body = await readCapped(request, PUSH_BODY_MOST);
+  if (body === null) return json(request, { error: `Bad body: over ${PUSH_BODY_MOST} bytes` }, 400);
   const signed = byKey(await identify(request, env, { body }));
   if ("error" in signed) return json(request, { error: signed.error }, signed.status);
   const account = await accountOf(signed.who, env);

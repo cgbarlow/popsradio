@@ -206,7 +206,9 @@
 
 import type { Account, AddRefusal, Change, ChannelEntry, Deleting, Move, MoveRefusal, PersonRefusal, Role } from "./account.ts";
 import type { Refused } from "./radios.ts";
-import { CHANNEL_RE } from "./params.ts";
+import { paired } from "./radio.ts";
+import { CHANNEL_RE, plainText } from "./params.ts";
+import { MOST_INVITES, MOST_PERSONS } from "./limits.ts";
 import { hasTestToken, identify } from "./identity.ts";
 import { notFromSite } from "./from-site.ts";
 import { ACCOUNT_HEADER, accountOf, directory, registerOf, seatOf } from "./which-account.ts";
@@ -235,6 +237,7 @@ const REFUSED: Record<Exclude<Change, object> | PersonRefusal | AddRefusal | Exc
   "last owner": [409, "An Account always has an Owner: make someone else an Owner first"],
   "in already": [409, "They're already in the Account"],
   "bad channels": [400, "Give channels: a list of the Account's Channel refs, each once"],
+  full: [409, `The Account has ${MOST_PERSONS} Persons, the most it can: take someone out first`],
 };
 
 function answer(result: Change): Response {
@@ -467,6 +470,9 @@ async function addRadio(c: Ctx): Promise<Response> {
   if (typeof b?.code !== "string" || typeof b.name !== "string" || !Array.isArray(chosen) || !chosen.every((x) => typeof x === "string")) {
     return json({ error: "Give code, name and channels: a list of Channel refs" }, 400);
   }
+  const wait = await codeWait(c);
+  if (wait) return wait;
+  const noRadio = (why: keyof typeof RADIO_REFUSED) => missed(c, why).then(() => refusedRadio(why));
   const own = await c.reg.addRadio(b.code, b.name, chosen, c.by);
   if (typeof own !== "string") {
     // Added again with Channels of its own, it follows no Person now (#340).
@@ -476,13 +482,16 @@ async function addRadio(c: Ctx): Promise<Response> {
   if (own !== "no code") return refusedRadio(own);
   const dir = directory(c.env);
   const peeked = await dir.peekCode(b.code);
-  if (typeof peeked === "string") return refusedRadio(peeked);
+  if (typeof peeked === "string") return noRadio(peeked);
   const unfit = await c.reg.checkClaim(b.name, chosen);
   if (unfit !== null) return refusedRadio(unfit);
   const waiting = await dir.claimCode(b.code, c.account);
-  if (typeof waiting === "string") return refusedRadio(waiting);
+  if (typeof waiting === "string") return noRadio(waiting);
   const added = await c.reg.adopt(waiting, b.name, chosen, c.by);
-  if (typeof added !== "string") return json(added, 201);
+  if (typeof added !== "string") {
+    paired(waiting.key); // this Worker may have just found the key in no Account
+    return json(added, 201);
+  }
   await dir.unclaim(waiting);
   return refusedRadio(added);
 }
@@ -495,10 +504,29 @@ async function peekCode(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response>
   } catch {
     return refusedRadio("bad code");
   }
+  const wait = await codeWait(c);
+  if (wait) return wait;
   const own = await c.reg.peekCode(code);
   if (own !== "no code") return typeof own === "string" ? refusedRadio(own) : json(own);
   const waiting = await directory(c.env).peekCode(code);
-  return typeof waiting === "string" ? refusedRadio(waiting) : json(waiting);
+  if (typeof waiting !== "string") return json(waiting);
+  await missed(c, waiting);
+  return refusedRadio(waiting);
+}
+
+/** 429 with Retry-After while the Account's Admins have tried too many codes that matched no Radio (CODE_MISSES_AN_HOUR); else null. */
+async function codeWait(c: Ctx): Promise<Response | null> {
+  const wait = await c.reg.codeWait(now(c.env));
+  if (wait === null) return null;
+  return new Response(JSON.stringify({ error: "Too many Pairing codes that matched no Radio in the last hour: try again later" }), {
+    status: 429,
+    headers: { "Content-Type": "application/json", "Retry-After": String(wait) },
+  });
+}
+
+/** Counts a code that matched no Radio against the Account; one that isn't well formed costs nothing. */
+async function missed(c: Ctx, why: keyof typeof RADIO_REFUSED): Promise<void> {
+  if (why === "no code") await c.reg.codeMissed(now(c.env));
 }
 
 /**
@@ -878,12 +906,14 @@ async function makeInvite(c: Ctx): Promise<Response> {
   if (g instanceof Response) return g;
   if ((await c.reg.roleOf(b.email)) !== null) return refused("in already");
   if (g.channels.length !== (await c.reg.stillHere(g.channels)).length) return refused("bad channels");
+  if (await c.reg.full()) return refused("full");
   const token = newToken();
   const made = await directory(c.env).makeInvite(
     { id: newId(), hash: await hashOf(token), account: c.account, email: b.email, role: g.role, channels: g.channels, by: c.by },
     now(c.env),
   );
   if (made === "pending") return json({ error: "They have a pending Invite already: revoke it to make another" }, 409);
+  if (made === "full") return json({ error: `The Account has ${MOST_INVITES} pending Invites, the most it can: revoke one, or wait for one to be used or run out` }, 409);
   await c.reg.noteInvite(c.by, "invite made", made.email, made.role);
   const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
   // An email that didn't go leaves the link to copy.
@@ -940,11 +970,11 @@ async function openInvite(request: Request, env: Env, who: string): Promise<Resp
   return json({ newAccount: true, email, role, expires, region: regionFrom(request.cf as Whereabouts | undefined) });
 }
 
-/** An Account's name as given, trimmed; or null if it isn't 1 to 60 characters with no control characters. */
+/** An Account's name as given, trimmed; or null if it isn't 1 to 60 characters of plain text, as a name is (src/params.ts). */
 function accountName(n: unknown): string | null {
   if (typeof n !== "string") return null;
   const name = n.trim();
-  return name.length >= 1 && name.length <= ACCOUNT_NAME_MAX && !/\p{Cc}/u.test(name) ? name : null;
+  return name.length >= 1 && name.length <= ACCOUNT_NAME_MAX && plainText(name) ? name : null;
 }
 
 /**
