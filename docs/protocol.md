@@ -1127,20 +1127,19 @@ Channel list, and cannot be woken or notified.
 
 ## When the Service Pushes
 
-These rules stand for every push. When it sends `granted` for a Turn, or when a
-Turn's Transcript is ready, the service sends a push to every Radio with a token
-registered for that Channel's reference that has no open connection to the
-Channel. It never pushes:
+The service pushes a `turn` or a `transcript` to the tokens the rules below
+name. These rules stand for every push, of either family. The service never
+pushes:
 
 - to the Talker's Radio;
 - to a Radio on the Channel now, joined by reference;
-- more than once to a Radio for one Turn;
-- more than 20 times to one Radio in any minute, counted with `elsewhere`
-  messages ({{elsewhere}}). Anything past that is dropped, not queued;
+- more than 20 times to one Radio in any minute, across both families and
+  counted with `elsewhere` messages ({{elsewhere}}). Anything past that is
+  dropped, not queued;
 - while the Account is closed ({{closed-accounts}}).
 
-A push goes out after `granted` and `talking` have been sent, and MUST NOT delay
-them. It is sent once: the service does not retry a failed push.
+A push MUST NOT delay `granted`, `talking` or `transcript`. It is sent once: the
+service does not retry a failed push.
 
 **A `turn` push** goes when the service sends `granted`, to:
 
@@ -1161,6 +1160,10 @@ and whose `notify` is `words`, once per Turn, at the first of:
 
 "On the Channel now" is judged when the push goes: a Radio that was on the
 Channel for the Turn but has since left is pushed to.
+
+So one Radio may get two pushes for a Turn: a Radio woken for the Channel gets
+the `wake` token's `turn` push, and still gets the `transcript` push if its
+notify token's `notify` is `words`.
 
 **Quiet by default.** For each Radio and Channel, the service remembers when it
 last sent an alerting push. A push for the same Radio and Channel within **60
@@ -1648,11 +1651,11 @@ straight after it. See {{hearing-a-turn-from-its-start}}.
 
 ### elsewhere
 
-Sent on each connection a Radio has open **by reference with its key**, when a
-Turn starts on a Channel that Radio has on its list and is not on now, or when
-that Turn's words are ready. It tells a Radio that keeps a connection open, such
-as the R1 and the puck, about its other Channels without a push. See
-{{when-the-service-pushes}}. A Radio that does not know it ignores it.
+Tells a Radio that keeps a connection open, such as the R1 and the puck, about
+a Turn on one of its other Channels, without a push. The notifier treats an open
+connection as one more way to reach a Radio, beside the push kinds, with the
+same rules ({{when-the-service-pushes}}). A Radio that does not know it ignores
+it.
 
 ~~~ json
 {"t":"elsewhere","ref":"a01b6c2d8e9f40718293a4b5c6d7e8f9","event":"turn",
@@ -1676,13 +1679,32 @@ as the R1 and the puck, about its other Channels without a push. See
 | `quiet` | boolean | Present, and `true`, only on a quiet update |
 {: title="elsewhere"}
 
-It goes only to a Radio with **no** notify token, since a Radio with one is
-pushed to instead and would be told twice; to the Talker's own Radio never; and
-only for a Channel on the Radio's list that the connection it goes on is not
-for. A connection joined by name never gets it. Every rule of When the Service
-Pushes applies as to a push, and it never delays `granted`, `talking` or
-`transcript` on the Channel the Turn is on. What a Radio shows for it is
-{{CLIENT-BEHAVIOUR}}.
+**Which Radios.** The service sends `elsewhere` on each connection a Radio has
+open **by reference with its key**, when that Radio:
+
+- has **no** notify token, since a Radio with one is pushed to instead, so it
+  is not told twice; and
+- has the Turn's Channel on its Channel list, and is not on that Channel now.
+
+A connection joined by name never gets it. Every rule of When the Service Pushes
+applies as to a push: never to the Talker's Radio, at most 20 a minute to one
+Radio (counted with its pushes), dropped not queued, and never delaying
+`granted`, `talking` or `transcript` on the Channel the Turn is on.
+
+**When.** Both events, for every Radio it goes to; there is no `notify` setting
+for it:
+
+- `turn` when the service sends `granted` on the other Channel;
+- `transcript` at the first of the three moments a `transcript` push goes: the
+  Transcript is sent; `end`, when the Channel is Private or the Account's
+  Transcripts are paused; or 30 seconds after `end`
+  ({{when-the-service-pushes}}).
+
+**Quiet** is the notifier's one rule, so `elsewhere` and the pushes share it: an
+`elsewhere` within 60 seconds of the last alerting `elsewhere`, or alerting
+push, to the same Radio for the same Channel carries `"quiet":true`.
+
+What a Radio shows for it is {{CLIENT-BEHAVIOUR}}.
 
 It carries `name`, and `text` where a push carries neither, because it goes only
 on the Radio's own TLS connection to the service, as `talking` and `transcript`
@@ -2292,18 +2314,35 @@ Points already decided:
   refuses on the quota before it reads the body, except to check a signed Turn's
   signature, which covers the body. That audio is not transcribed, kept or
   counted.
-- **A Radio can only be woken for its own Channels.** The service checks `ref`
-  against the Radio's Channel list when it registers a Push token, and forgets
-  the token when the Channel leaves it ({{registering-a-push-token}}).
-- **Waking cannot be used to pester.** Pushes go only on a granted Turn, which
-  only a Member on the Channel can start, once per Turn per Radio and at most 20
-  a minute ({{when-the-service-pushes}}).
+- **A Radio can only be woken or notified for its own Channels.** The service
+  checks `ref`, and every entry of `refs`, against the Radio's Channel list when
+  it registers a push token, and forgets the token, or the Channel from `refs`,
+  when the Channel leaves it ({{registering-a-push-token}}).
+- **Pushes cannot be used to pester.** They come only from Turns, which only a
+  Member on the Channel can start; one push per Turn for each token; at most 20
+  a minute to one Radio; and only one alert a minute for each Radio and Channel
+  ({{when-the-service-pushes}}).
+- **What the Radio fetches, it already could.** The lookup is signed and needs
+  `ref` on the Radio's list, so it gives a Radio only what a Member gets: the
+  Talker's name, which a Member on the Channel sees in `talking`, and the
+  Transcript, which `/transcripts` already gives. The Turn id is random, 64
+  bits, and means nothing on another Channel ({{looking-up-a-turn}}).
+- **The service does not fetch URLs a Radio chose.** A `webpush` endpoint is
+  sent to only on the service's list of push services, by `https`, on the
+  default port, so a Radio cannot make the service send requests into someone
+  else's network ({{when-the-service-pushes}}).
+- **Only paired Radios are notified.** A Radio that joins by name has no key and
+  cannot register, and `elsewhere` goes only on a connection joined by reference
+  with a key ({{elsewhere}}).
 - **Audio is held a little longer.** The service already passes every Frame
   through its memory. It now holds one Turn per Channel for as long as the Turn
   plus 10 seconds, in memory only, never in storage or a log, on a Private
   Channel too ({{hearing-a-turn-from-its-start}}). With end-to-end sealing, the
   kept Frames are sealed bytes like any others.
-- **The push service's key** is a service secret, never sent to a Radio.
+- **The push services' credentials** are service secrets, never sent to a Radio
+  and never in the repository: the APNs key, the FCM service account's key and
+  the VAPID private key, each set by a person. The VAPID public key is not
+  secret, and is given to any paired Radio ({{registering-a-push-token}}).
 - **Only a closed Account's own Radios learn it is closed.** The 423 comes after
   the signature and key checks ({{unknown-and-removed-keys}}), so it says
   nothing to a stranger. `/transcribe` refuses before it reads the body, so no
@@ -2335,13 +2374,32 @@ Points already decided:
   whether an Account exists.
 - **A Push token** is kept with the Radio's record, never logged, never shown
   to any Member, and never sent back on the wire. It is forgotten with the
-  Radio and with the Account ({{registering-a-push-token}}).
-- **What the push service learns:** the token, that a push for this app went to
-  this Radio at this time, and the Channel's reference. Not who is talking, not
-  their name, not the Channel name, and no audio or words
-  ({{when-the-service-pushes}}). The reference is opaque, but it is stable, so
-  the push service could tell that pushes to several Radios are for the same
-  Channel.
+  Radio and with the Account ({{registering-a-push-token}}). A Web Push
+  subscription's keys are as secret as a token.
+- **What the push service learns:** Google (FCM, and Chrome's push service),
+  Mozilla, Apple and Microsoft learn the token, the Channel's reference, the
+  event, the Turn's id, the times Turns started or were transcribed, and
+  whether a push was quiet. Not who is talking, not their name, not the
+  Channel name, and no audio or words ({{when-the-service-pushes}}). FCM and APNs
+  payloads are readable by Google and Apple; Web Push payloads are encrypted to
+  the browser {{RFC8291}}, but carry the same payload anyway, so one rule covers
+  every kind. The reference is opaque, but it is stable, and it also sits in
+  Web Push's `Topic` and the FCM and APNs collapse ids, so the push service
+  could tell that pushes to several Radios are for the same Channel.
+- **Private keeps a little more, for a little while.** For a Private Turn the
+  service keeps the Talker's name and end time in memory for 10 minutes, so a
+  notification can say "Pat spoke". Never words, never storage, never a log
+  ({{looking-up-a-turn}}).
+- **Words on a lock screen.** "Pat: Dinner's ready" may show on a locked phone,
+  and is the person's choice with `words`, or their platform's lock-screen
+  setting. A Private Turn never shows words ({{CLIENT-BEHAVIOUR}}).
+- **`elsewhere` carries names and words, on the Radio's own connection.** It is
+  the one message with a notification's words, and it goes only over TLS
+  between the service and the Radio, as `transcript` does, never through a push
+  service. A Private Turn's `elsewhere` has the name and never `text`. A Radio
+  learns nothing about a Channel it does not have on its list. On the R1 and the
+  puck the words show on a screen on the bench, as Transcripts already do
+  ({{elsewhere}}).
 - **Replay lets a late Member hear a Turn from before it came,** and no more
   than it would have heard on the Channel. Only a Member that joins by
   reference, with its own key, can ask, and every Member sees it arrive with
@@ -2451,15 +2509,24 @@ RFC ({{changing-this-specification}}).
     rewording the third Versioning exception rather than moving to
     `overline.v2`: the reasons and the alternatives are in {{OVERLINE-RFC0006}}
     and {{OVERLINE-RFC0007}}.
-13. **Waking a Radio.** One Push token per Radio for one Channel, a payload
-    with only the Channel's reference, keeping the last Turn 10 seconds past its
-    `end`, the `replay` message with `frames: 0`, and staying `overline.v1`:
-    the reasons and the alternatives are in {{OVERLINE-RFC0005}}.
+13. **Waking a Radio.** One `wake` token per Radio for one Channel, a payload
+    with only the Channel's reference (to which RFC 0009 adds the event, the
+    Turn's id and `quiet`), keeping the last Turn 10 seconds past its `end`, the
+    `replay` message with `frames: 0`, and staying `overline.v1`: the reasons
+    and the alternatives are in {{OVERLINE-RFC0005}}.
 14. **Closed Accounts.** One word, `closed`, for a suspension and a deletion,
     423 on every request in place of the list, checking every `Retry-After`
     rather than a message on reopening, no reason or date on the wire, 403
     after erasure, and staying `overline.v1`: the reasons and the alternatives
     are in {{OVERLINE-RFC0008}}.
+15. **Notifications.** Three notify kinds in a family beside `wake`, one token
+    of each family per Radio, an explicit `refs`, the `notify` setting with
+    `turns` by default, a random Turn id looked up with `/transcripts?turn`
+    rather than names or words in the payload, quiet updates decided by the
+    service, Web Push only to a list of push services, `elsewhere` with names
+    and words on the Radio's own connection and only to a Radio with no notify
+    token, and staying `overline.v1`: the reasons and the alternatives are in
+    {{OVERLINE-RFC0009}}.
 
 # Implementation Notes
 {: removeInRFC="true"}
