@@ -43,12 +43,31 @@ export function transcriptTarget(params: URLSearchParams): TranscriptTarget | "b
   return { ...at, who, spurt };
 }
 
+/** A Turn's id (RFC 0009): 16 lowercase hex characters, as the service makes them. */
+export const TURN_RE = /^[0-9a-f]{16}$/;
+
+/** What GET /transcripts asks: the Transcripts before a time, or one Turn by its id (#533). */
+export type TranscriptsQuery = (Where & { before: number; turn?: undefined }) | { ref: string; channel?: undefined; turn: string };
+
+/** The one 400 body for GET /transcripts' parameters, whichever of them is wrong. */
+export const BAD_TRANSCRIPTS_QUERY = "Bad channel, ref, before or turn";
+
 /**
- * GET /transcripts' `channel` or `ref`, and `before` (protocol, "Transcripts"): the
- * Channel, and the time (ms since 1970) to list the Transcripts before; "bad" for a 400.
+ * GET /transcripts' `channel` or `ref`, and `before` (protocol, "Older Transcripts"): the
+ * Channel, and the time (ms since 1970) to list the Transcripts before. Or `ref` and `turn`
+ * (protocol, "Looking Up a Turn", #533): one Turn. "bad" for a 400.
+ *
+ * `turn` is by reference only, so `turn` with `channel`, with `before`, or without `ref` is
+ * bad. The spec is silent on a `turn` that isn't a Turn's id (#526): the narrowest reading is
+ * that it is a bad parameter like any other, so it is bad too, never `{"turn":null}`.
  */
-export function transcriptsQuery(params: URLSearchParams): (Where & { before: number }) | "bad" {
+export function transcriptsQuery(params: URLSearchParams): TranscriptsQuery | "bad" {
   const at = where(params);
+  const turn = params.get("turn");
+  if (turn !== null) {
+    if (at === null || at === "bad" || at.ref === undefined || params.has("before") || !TURN_RE.test(turn)) return "bad";
+    return { ref: at.ref, turn };
+  }
   const digits = params.get("before") ?? "";
   const before = /^\d{1,16}$/.test(digits) ? Number(digits) : NaN;
   if (at === null || at === "bad" || !Number.isSafeInteger(before)) return "bad";

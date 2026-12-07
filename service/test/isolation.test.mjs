@@ -316,7 +316,11 @@ export const CASES = {
     refused: [radioOnly(400), byReference],
   },
   "OPTIONS /transcribe": { aimed: (t) => [{ path: `/transcribe?channel=${t.name}&who=1&spurt=1`, method: "OPTIONS" }], refused: preflight },
-  "GET /transcripts": { aimed: (t) => [`channel=${t.name}`, `ref=${t.ref}`].map((at) => ({ path: `/transcripts?${at}&before=${MAX}` })), refused: [radioOnly(400), byReference] },
+  // And one Turn of B's Channel by its id (#533): by reference only.
+  "GET /transcripts": {
+    aimed: (t) => [...[`channel=${t.name}`, `ref=${t.ref}`].map((at) => ({ path: `/transcripts?${at}&before=${MAX}` })), { path: `/transcripts?ref=${t.ref}&turn=0123456789abcdef` }],
+    refused: [radioOnly(400), byReference, byReference],
+  },
   "OPTIONS /transcripts": { aimed: (t) => [{ path: `/transcripts?channel=${t.name}&before=${MAX}`, method: "OPTIONS" }], refused: preflight },
   // A Radio registering names nothing: as A's Radio it hears about A's Radio only (or is told to poll less often).
   "POST /radio/pair": { implicit: () => [{ path: "/radio/pair", method: "POST", body: { alg: "Ed25519" } }] },

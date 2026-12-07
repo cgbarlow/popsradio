@@ -33,6 +33,11 @@
 // `elsewhere` (#505, src/elsewhere.ts), which this object also sends: on the connections
 // of the Radios the notifier names, when a Turn is on another of their Channels.
 //
+// It answers a lookup of one Turn by its id (#533, protocol "Looking Up a Turn"): a kept
+// Transcript keeps its Turn's id, with a key from that id to its `at`; besides that, in
+// memory only, the id, Talker's name and end time of the last 20 Turns, each for 10 minutes
+// after its `end`.
+//
 // A Channel moved to another region (#415) gets a new object there: the old one hands
 // over what it keeps (keptForMove, then moveOut, which closes its Members so they join
 // again, now at the new one), the new one takes it over, and the old one is erased.
@@ -113,6 +118,38 @@ export interface Transcript {
   at: number; // when the Turn ended, ms since 1970: unique within the Channel
 }
 
+/**
+ * A Transcript as storage keeps it: with its Turn's id (#533), when the Channel saw the Turn
+ * end, so a lookup finds it for as long as it is kept. Never sent: see wireOf().
+ */
+export interface KeptTranscript extends Transcript {
+  turn?: string;
+}
+
+/** What a lookup of one Turn answers (protocol, "Looking Up a Turn", #533). */
+export interface TurnFound {
+  name: string;
+  state: "talking" | "ended";
+  at?: number; // ended only
+  text?: string; // only with a Transcript
+}
+
+/**
+ * The last Turns, in memory only (#533): each one's id, its Talker's name, and when it ended.
+ * That is all, so it answers on a Private Channel with a name and a time, never words. A
+ * restart, or hibernation, loses it, and the lookup is then `null` (a Turn in progress is
+ * still found from the Floor, which is kept in storage).
+ */
+interface RememberedTurn {
+  turn: string;
+  name: string;
+  ended?: number;
+}
+/** How many Turns the Channel remembers. */
+export const TURNS_REMEMBERED = 20;
+/** How long after its `end` a Turn is remembered. */
+export const TURN_REMEMBERED_MS = 10 * 60_000;
+
 const TRANSCRIPTS_PAGE = 20;
 // Set while the Channel is archived or deleted (#203): "archived" or "deleted".
 const CLOSED_KEY = "closed";
@@ -137,6 +174,10 @@ const MOVED_CLOSE = 1012;
 const TRANSCRIPT_PREFIX = "transcript:";
 // Zero-padded to the digits of Number.MAX_SAFE_INTEGER, so the keys sort by time.
 const transcriptKey = (at: number) => TRANSCRIPT_PREFIX + String(at).padStart(16, "0");
+// Beside each Transcript kept with its Turn's id (#533): that id's key, holding the Transcript's `at`.
+const turnKey = (turn: string) => "turn:" + turn;
+/** A kept Transcript as the wire has it: without its Turn's id. */
+const wireOf = ({ turn: _, ...t }: KeptTranscript): Transcript => t;
 
 type EndReason = "end" | "silence" | "limit" | "left";
 
@@ -155,7 +196,7 @@ interface KeptTurn {
 /** What a Channel's object hands over when the Channel moves to another region (#415). */
 export interface KeptForMove {
   private: boolean;
-  transcripts: Transcript[];
+  transcripts: KeptTranscript[]; // each with its Turn's id, if it has one (#533)
   home: Home | null;
 }
 
@@ -170,6 +211,7 @@ export class Channel extends DurableObject<Env> {
   private home: Home | undefined; // the Account and reference, once a join has said (#312)
   private staleMs: number;
   private kept: KeptTurn | null = null;
+  private remembered: RememberedTurn[] = []; // the last Turns, oldest first (#533)
   private wordsQueue: Promise<unknown> = Promise.resolve(); // changes to WORDS_KEY, in turn
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -286,15 +328,47 @@ export class Channel extends DurableObject<Env> {
     if (!a) return "absent";
     // Words for a Turn we didn't see end (or a second Turn that ended before the
     // first one's words came) are timed as they arrive.
-    let at = a.ended?.spurt === spurt ? a.ended.at : Date.now();
+    const seen = a.ended?.spurt === spurt ? a.ended : undefined;
+    let at = seen ? seen.at : Date.now();
     // `at` is the key, so it must be free: nothing kept is ever written over.
     while ((await this.ctx.storage.get(transcriptKey(at))) !== undefined) at++;
     const kept: Transcript = { who, name: a.name, spurt, text, at };
-    await this.ctx.storage.put(transcriptKey(at), kept);
+    await this.keepTranscript({ ...kept, ...(seen?.turn && { turn: seen.turn }) });
     this.broadcast({ t: "transcript", ...kept });
     // Only now the `transcript` push (#479): it never holds up the message.
-    if (a.ended?.spurt === spurt && a.ended.turn) this.ctx.waitUntil(this.wordsReady(a.ended.turn, { at, text }));
+    if (seen?.turn) this.ctx.waitUntil(this.wordsReady(seen.turn, { at, text }));
     return "sent";
+  }
+
+  /** Writes a Transcript at its `at`, and with a Turn's id, that id's key beside it (#533). */
+  private async keepTranscript(t: KeptTranscript): Promise<void> {
+    await this.ctx.storage.put(transcriptKey(t.at), t);
+    if (t.turn) await this.ctx.storage.put(turnKey(t.turn), t.at);
+  }
+
+  /**
+   * One Turn by its id (protocol, "Looking Up a Turn", #533): its kept Transcript's name, `at`
+   * and words; or, from the Floor, a Turn in progress; or, from memory, a Turn remembered
+   * since its `end`, with its name and end time and no words. Null for any other.
+   */
+  async turn(id: string): Promise<TurnFound | null> {
+    const at = await this.ctx.storage.get<number>(turnKey(id));
+    const t = at === undefined ? undefined : await this.ctx.storage.get<KeptTranscript>(transcriptKey(at));
+    if (t?.turn === id) return { name: t.name, state: "ended", at: t.at, text: t.text };
+    this.forgetOldTurns();
+    const r = this.remembered.find((r) => r.turn === id);
+    if (this.floor?.turn === id) {
+      const talker = this.socketOf(this.floor.who);
+      const name = r?.name ?? (talker && memberOf(talker)?.name);
+      if (name !== undefined) return { name, state: "talking" };
+    }
+    return r?.ended !== undefined ? { name: r.name, state: "ended", at: r.ended } : null;
+  }
+
+  /** Lets go of the Turns remembered past TURN_REMEMBERED_MS after their `end`. */
+  private forgetOldTurns(): void {
+    const now = Date.now();
+    this.remembered = this.remembered.filter((r) => r.ended === undefined || now - r.ended < TURN_REMEMBERED_MS);
   }
 
   /**
@@ -345,13 +419,13 @@ export class Channel extends DurableObject<Env> {
 
   /** Up to 20 kept Transcripts, oldest first: the last ones, or those that ended before `before`. */
   async transcripts(before?: number): Promise<Transcript[]> {
-    const found = await this.ctx.storage.list<Transcript>({
+    const found = await this.ctx.storage.list<KeptTranscript>({
       prefix: TRANSCRIPT_PREFIX,
       end: before === undefined ? undefined : transcriptKey(before),
       reverse: true,
       limit: TRANSCRIPTS_PAGE,
     });
-    return [...found.values()].reverse();
+    return [...found.values()].reverse().map(wireOf);
   }
 
   /**
@@ -369,7 +443,7 @@ export class Channel extends DurableObject<Env> {
    */
   async keptForMove(): Promise<KeptForMove | null> {
     if ((await this.ctx.storage.get(CLOSED_KEY)) === "deleted") return null;
-    const all = await this.ctx.storage.list<Transcript>({ prefix: TRANSCRIPT_PREFIX });
+    const all = await this.ctx.storage.list<KeptTranscript>({ prefix: TRANSCRIPT_PREFIX });
     const home = this.home ?? (await this.ctx.storage.get<Home>(HOME_KEY)) ?? null;
     return { private: await this.isPrivate(), transcripts: [...all.values()], home };
   }
@@ -398,7 +472,7 @@ export class Channel extends DurableObject<Env> {
       let at = t.at;
       let here: Transcript | undefined;
       while ((here = await this.ctx.storage.get<Transcript>(transcriptKey(at))) !== undefined && !sameWords(here, t)) at++;
-      if (here === undefined) await this.ctx.storage.put(transcriptKey(at), { ...t, at });
+      if (here === undefined) await this.keepTranscript({ ...t, at });
     }
   }
 
@@ -464,6 +538,7 @@ export class Channel extends DurableObject<Env> {
     await this.closeAll("deleted");
     this.floor = null;
     this.kept = null;
+    this.remembered = [];
     this.clearSilence();
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
@@ -522,6 +597,8 @@ export class Channel extends DurableObject<Env> {
       this.floor = { who: me.id, grantedAt: Date.now(), turn: newTurnId(), name: me.name, ...(radio && { radio }) };
       // granted goes out before any of the turn's frames are accepted
       this.kept = { who: me.id, name: me.name, frames: [] }; // the last Turn's are dropped at once
+      this.forgetOldTurns();
+      this.remembered = [...this.remembered, { turn: this.floor.turn!, name: me.name }].slice(-TURNS_REMEMBERED);
       send(ws, { t: "granted" });
       this.broadcast({ t: "talking", who: me.id }, ws);
       // Only now the pushes (#312, #479): they never hold up granted or talking.
@@ -688,6 +765,8 @@ export class Channel extends DurableObject<Env> {
     }
     this.clearSilence();
     if (this.kept?.who === who && !this.kept.ended) this.kept.ended = { reason, at: now };
+    const remembered = this.remembered.find((r) => r.turn === turn);
+    if (remembered) remembered.ended = now;
     this.broadcast({ t: "end", who, reason }); // everyone, the talker included
     await this.ctx.storage.delete("floor");
     if (turn) await this.turnEnded(turn, radio ?? null, now, name);
