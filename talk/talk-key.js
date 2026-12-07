@@ -29,8 +29,12 @@ export async function radioKey(store) {
   return newRadioKey(store);
 }
 
-/** The key's place in this browser: IndexedDB `popsradio-talk`, store `keys`, entry `radio`. */
-export function idbStore(indexedDB = globalThis.indexedDB) {
+/**
+ * The key's place in this browser: IndexedDB `popsradio-talk`, store `keys`, entry `radio`.
+ * Another `entry` keeps something else beside it: `notify`, the notifications' state (#482),
+ * which talk.html's service worker reads along with the key.
+ */
+export function idbStore(indexedDB = globalThis.indexedDB, entry = "radio") {
   const open = () =>
     new Promise((resolve, reject) => {
       const req = indexedDB.open("popsradio-talk", 1);
@@ -52,7 +56,7 @@ export function idbStore(indexedDB = globalThis.indexedDB) {
     }
   };
   return {
-    get: () => run("readonly", (s) => s.get("radio")),
-    set: (v) => run("readwrite", (s) => s.put(v, "radio")),
+    get: () => run("readonly", (s) => s.get(entry)),
+    set: (v) => run("readwrite", (s) => s.put(v, entry)),
   };
 }

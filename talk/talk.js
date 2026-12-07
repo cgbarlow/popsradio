@@ -46,6 +46,7 @@ import { idbStore } from "./talk-key.js";
 import { qrSvg } from "./talk-qr.js";
 import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js";
 import { Microphone, TalkButton, joinGoes, withoutPortalMark } from "./talk-press.js";
+import { Notifier } from "./talk-notify.js";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -302,6 +303,66 @@ const service = new RadioService({ base, signInUrl: new URL(SIGN_IN_PATH, locati
 let paired = null;
 let pairing = null;
 
+// Notifications through Web Push (#482, RFC 0009): a paired Radio's setting, "Notify me of".
+// The service worker sits at the site's root, beside this page, and its scope "talk" covers
+// talk.html and nothing else on the site. It reads the Radio's key and the notify state from
+// IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
+// Its ?v= is this script's, so the bump in talk.html updates it too.
+const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const SW_URL = new URL(`../talk-sw.js${new URL(import.meta.url).search}`, import.meta.url);
+const notifier = canNotify
+  ? new Notifier({
+    service,
+    state: idbStore(indexedDB, "notify"),
+    push: async () => {
+      await navigator.serviceWorker.register(SW_URL, { type: "module", scope: new URL("talk", location.href).pathname, updateViaCache: "none" });
+      return (await navigator.serviceWorker.ready).pushManager; // subscribing needs it active
+    },
+    permission: () => Notification.permission,
+    ask: () => Notification.requestPermission(),
+  })
+  : null;
+
+/** What a notify answer means to the person, beside the setting. */
+const NOTIFY_NOTES = {
+  denied: "Notifications are blocked for this site in the browser's settings",
+  unavailable: "The Channel service doesn't send notifications yet",
+};
+
+/** Shows the setting as kept, and a note for an answer that needs one. */
+async function showNotify(answer) {
+  if (!notifier) return;
+  $("notify").value = await notifier.setting();
+  $("notify-note").textContent = NOTIFY_NOTES[answer?.state] ?? (answer?.state === "problem" ? `Can't turn notifications on: ${answer.why}` : "");
+  if (answer?.state === "stale" || answer?.state === "removed") refreshList("notifications");
+}
+
+/**
+ * Keeps the worker's copy of the list and registers again if anything changed: a new list,
+ * a new key, or back in use. With notifications off it only keeps the list.
+ */
+async function syncNotify() {
+  if (!notifier) return;
+  const list = paired?.list ?? [];
+  await notifier.remember({ base, list }).catch(() => {});
+  if (!list.length) return;
+  const a = await notifier.sync(list.map((c) => c.ref)).catch((e) => ({ state: "problem", why: e.message || String(e) }));
+  if (a.state !== "on" && a.state !== "off") console.warn("talk: notifications:", a.state, a.why ?? "");
+  showNotify(a.state === "stale" || a.state === "removed" || a.state === "problem" ? a : null);
+}
+
+if (notifier) {
+  $("notify").addEventListener("change", async () => {
+    const setting = $("notify").value;
+    $("notify-note").textContent = "";
+    const refs = (paired?.list ?? []).map((c) => c.ref);
+    const a = await notifier.choose(setting, refs).catch((e) => ({ state: "problem", why: e.message || String(e) }));
+    console.info(`talk: notifications ${setting}: ${a.state}${a.why ? ` (${a.why})` : ""}`);
+    showNotify(a);
+  });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && paired) syncNotify(); });
+}
+
 /** { person, account: { id, name } } while a Person is signed in on this browser (#324), else null. */
 let signedIn = (() => {
   try {
@@ -320,6 +381,7 @@ function keepSignedIn(v) {
 function showPairing() {
   leaveChannel();
   paired = null;
+  syncNotify(); // no Channels: the worker shows nothing. The setting stays, so a new key paired registers again.
   store.set("ref", ""); // on no Channel now: paired again, it starts on its new list's first
   showOnly("pairing");
   $("by-name").href = pageLink(params.get("channel") || store.get("channel") || "family");
@@ -424,6 +486,7 @@ function endProviderSession() {
 async function signOut() {
   if (!confirm("Sign out? This Radio will leave all your Channels")) return;
   for (const b of document.querySelectorAll(".sign-out")) b.disabled = true;
+  await notifier?.off().catch(() => {}); // signing out clears the token, and the browser's subscription
   const out = await service.signOut().catch((e) => ({ state: "error", why: e.message || String(e) }));
   for (const b of document.querySelectorAll(".sign-out")) b.disabled = false;
   if (out.state !== "signed-out") return alert(`Can't sign out: ${out.why}`);
@@ -507,6 +570,8 @@ function showPairedSetup({ radio: name, list }, { join = false } = {}) {
   leaveChannel();
   const ref = whereNext(list, paired?.ref ?? store.get("ref"), params.get("channel"));
   paired = { radio: name, list, ref };
+  showNotify();
+  syncNotify();
   showOnly("setup");
   $("intro").textContent = `This browser is the Radio ${name}. Choose a Channel, then hold the button (or the space bar) to talk.`;
   $("pair-instead").hidden = true;
@@ -664,6 +729,7 @@ function leaveChannel() {
 function join() {
   showOnly("radio");
   $("change").hidden = false;
+  $("notify-box").hidden = !(notifier && paired); // by name, a Radio has no key to be notified on
   const token = store.get("token");
   replaceTranscripts([]); // until this Channel's own list comes
   const c = sending();
@@ -737,6 +803,7 @@ function act(got, why) {
   const next = whereNext(got.list, paired.ref);
   const renamed = got.radio !== paired.radio;
   Object.assign(paired, { list: got.list, radio: got.radio });
+  syncNotify(); // the worker's list, and the registration's refs
   if (!radio) return;
   if (next !== paired.ref || renamed) {
     paired.ref = next;

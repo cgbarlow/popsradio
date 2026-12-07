@@ -132,7 +132,8 @@ jobs:
       # talk.html end to end in the runner's Google Chrome, headless (#527): paired by Pairing
       # code (#284), a Channel link joining at once before the microphone is answered and the
       # first press opening it (#521), a paired Radio's Join on the Portal's link (#522), and
-      # signed in for a Person (#324), with the Portal's link signing in and joining. Before the
+      # signed in for a Person (#324), with the Portal's link signing in and joining, and
+      # notifications through Web Push (#482). Before the
       # CLOSED check, which suspends the Account these use. About three minutes.
       - name: talk.html end to end (pairing, sign-in, Channel links)
         working-directory: .
@@ -144,6 +145,8 @@ jobs:
           python3 -m http.server 8091 --bind 127.0.0.1 > /dev/null 2>&1 &
           node talk/talk-pairing-e2e.mjs
           node talk/talk-sign-in-e2e.mjs
+          # Notifications through Web Push (#482): its own wrangler dev on 8797, with throwaway VAPID keys.
+          node talk/talk-notify-e2e.mjs
 
       - uses: actions/upload-artifact@v4
         if: always()

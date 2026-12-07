@@ -208,7 +208,7 @@ Every Radio speaks Overline to the same Channel service, and follows [client beh
 
 - **[`android/`](../android):** one Kotlin app with two flavours. `r1` is the flashed Rabbit R1, with its side button, wheel and home screen; `phone` is an ordinary Android phone, released as a signed APK. Shared code is in `src/main`.
 - **[`ios/`](../ios):** `PopsRadioKit`, a Swift package with the Radio's logic (the wire, the Floor, playout, signing) that builds and tests on Linux, and `App/`, the SwiftUI app around it. It vendors libopus.
-- **[`talk.html`](../talk.html) and [`talk/`](../talk):** the browser Radio, plain JavaScript modules served by GitHub Pages.
+- **[`talk.html`](../talk.html) and [`talk/`](../talk):** the browser Radio, plain JavaScript modules served by GitHub Pages. Its service worker, [`talk-sw.js`](../talk-sw.js), sits at the site's root beside it, since GitHub Pages can't send the header that would let one in `talk/` control talk.html; it is registered with the scope `/talk`, and shows talk.html's Web Push notifications (#482). The browser keeps the Radio's key, a non-extractable CryptoKey, and the notifications' state (the service's host, the Channel list, the setting) in IndexedDB, where both the page and the worker read them.
 - **[`firmware/`](../firmware):** ESP-IDF firmware for ESP32-S3 boards. A board layer (`main/board/`) picks one board at build time: `puck`, the round-screen puck, or `radio`, the radio built from modules (screen only so far).
 - **[`core/`](../core):** plain C that the firmware compiles in: Frames, push-to-talk, Pre-roll, playout, sounds, the screen states, signing, pairing, JSON and the closed state. Tested on the host with `make -C core test`.
 - **The site's other pages:** [`portal/`](../portal) (the Portal, behind Access), [`beta.html`](../beta.html) with [`beta/`](../beta), and [`android.html`](../android.html), which links to the newest phone APK.
@@ -231,6 +231,8 @@ flowchart TB
   end
   subgraph Web["talk.html + talk/ (JavaScript)"]
     TalkJS["browser Radio"]
+    SW["talk-sw.js<br/>(service worker)"]
+    TalkJS --- SW
   end
   subgraph FW["firmware/ (C, ESP-IDF)"]
     Board["board layer"]
@@ -265,5 +267,5 @@ The site publishes itself from `main`. The Worker is deployed by hand, with `npm
 
 Planned, not built:
 
-- **Notifications through the push path:** [RFC 0009](rfcs/0009-notifications.md), accepted and folded into [Overline](protocol.md#waking-and-notifying-a-radio) by #517. The notifier, the new kinds' registration, `apns-alert` (#479), `fcm` (#481) and Web Push (#480) are built; `fcm` sends nothing until a person sets `FCM_SERVICE_ACCOUNT`, and Web Push nothing until `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are set.
+- **Notifications through the push path:** [RFC 0009](rfcs/0009-notifications.md), accepted and folded into [Overline](protocol.md#waking-and-notifying-a-radio) by #517. The notifier, the new kinds' registration, `apns-alert` (#479), `fcm` (#481), Web Push (#480) and talk.html's side of it (#482) are built; `fcm` sends nothing until a person sets `FCM_SERVICE_ACCOUNT`, and Web Push nothing until `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are set.
 - **Its own domain** before the beta ([#437](https://github.com/cgbarlow/popsradio/issues/437)), in place of the two `chrisbarlow.nz` hosts.

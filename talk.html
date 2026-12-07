@@ -7,9 +7,9 @@
 <meta name="description" content="A browser Radio for Pop's Radio: join a Channel and hold to talk.">
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
-<!-- ?v=: bump when talk/talk.css or talk/talk.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page. -->
-<link rel="stylesheet" href="talk/talk.css?v=527">
-<script type="module" src="talk/talk.js?v=527"></script>
+<!-- ?v=: bump when talk/talk.css, talk/talk.js or talk-sw.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page. -->
+<link rel="stylesheet" href="talk/talk.css?v=538">
+<script type="module" src="talk/talk.js?v=538"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -82,6 +82,13 @@
         <span class="words"><span id="private-text">Private: off</span><span class="sizer" aria-hidden="true" style="visibility: hidden">Private: off</span></span>
       </button>
       <p id="mode" hidden><span id="flip" role="status"></span></p>
+      <!-- Notifications (#482, RFC 0009): a paired Radio's one setting. Choosing "each Turn" or
+           "what was said" asks the browser's permission then, and only then, and subscribes
+           through the service worker, talk-sw.js. -->
+      <p id="notify-box" hidden>
+        <label>Notify me of <select id="notify"><option value="turns">each Turn</option><option value="words">what was said</option><option value="off">nothing</option></select></label>
+        <span id="notify-note" class="small" role="status"></span>
+      </p>
     </header>
     <div id="face">
       <div id="word">CONNECTING</div>
