@@ -123,6 +123,10 @@ function areaOf(pr, labelsByIssue) {
   const closes = [...`${pr.title} ${pr.body || ''}`.matchAll(/#(\d+)/g)].map(m => labelsByIssue.get(+m[1]) || []).flat();
   return (AREAS.find(a => a.label && closes.includes(a.label)) || AREAS.find(a => a.title.test(pr.title)) || { name: 'Other' }).name;
 }
+/** The pull requests worth a card: ours, merged or still open. A fork's pull request is left out, so its body never reaches this page. */
+const changesIn = items => items.filter(i => i.pr && (i.merged || i.open) && PEOPLE.some(p => p.login === i.login));
+/** A page path that stays inside this repo: plain names joined by single slashes, no `..`, no leading slash, nothing escaped. */
+const safePage = f => /^[\w.-]+(\/[\w.-]+)*$/.test(f) && !f.includes('..');
 const imagesIn = body => [...(body || '').matchAll(/!\[[^\]]*\]\((https:\/\/[^)\s]+)\)|<img[^>]+src="(https:\/\/[^"]+)"/g)].map(m => m[1] || m[2]).slice(0, 2);
 /** The pages a change's files can alter the look of: an .html file itself, or the page a stylesheet or script belongs to. */
 function pagesFor(files) {
@@ -134,6 +138,8 @@ console.assert(pagesFor(['talk-player.js', 'talk.css', 'service/src/x.ts']).join
 console.assert(areaOf({ title: 'Wheel changes Channel', body: 'Closes #57' }, new Map([[57, ['lane:r1']]])) === 'R1 app', 'area from the closed issue');
 console.assert(areaOf({ title: 'Playout buffer: play heard Frames', body: '' }, new Map()) === 'ESP32 and C core', 'area from the title');
 console.assert(imagesIn('x ![a](https://e.x/1.png) <img src="https://e.x/2.png">').length === 2, 'images in a body');
+console.assert(changesIn([{ pr: true, open: true, login: 'cgbarlow' }, { pr: true, merged: 'x', login: 'richardofortune' }, { pr: true, open: true, login: 'someone-with-a-fork' }, { pr: false, open: true, login: 'cgbarlow' }]).map(i => i.login).join() === 'cgbarlow,richardofortune', 'only our pull requests');
+console.assert(['talk.html', 'tools/changes.html', 'firmware/render/out/sheet.html'].every(safePage) && !['../x', '../../other/repo/main/x.html', 'tools/../../x', '/x.html', '', '%2e%2e/x', 'a\\..\\b', 'x.html?y'].some(safePage), 'a #compare path stays in the repo');
 
 // ---- reading GitHub. No sign-in, so 60 requests an hour: results are kept for five minutes.
 async function gh(path) {
@@ -178,7 +184,7 @@ const seenKey = 'changes:seen:' + REPO, lastSeen = +localStorage.getItem(seenKey
 function build(items) {
   const labels = new Map(items.filter(i => !i.pr).map(i => [i.n, i.labels]));
   byDay = new Map();
-  for (const p of items.filter(i => i.pr && (i.merged || i.open))) {
+  for (const p of changesIn(items)) {
     const when = p.merged || p.created, key = dayKey(when);
     if (!byDay.has(key)) byDay.set(key, []);
     byDay.get(key).push({ ...p, when, area: areaOf(p, labels), isNew: lastSeen > 0 && Date.parse(when) > lastSeen });
@@ -186,14 +192,12 @@ function build(items) {
   days = [...byDay.keys()].sort();
   cur = days.length - 1;
 }
-const who = login => PEOPLE.find(p => p.login === login) || { login, name: login, colour: 'var(--quiet)' };
-const tally = list => PEOPLE.map(p => [p, list.filter(c => c.login === p.login).length]).filter(([, n]) => n).map(([p, n]) => `${p.name} ${n}`).join(' · ') || `${list.length} from others`;
+const tally = list => PEOPLE.map(p => [p, list.filter(c => c.login === p.login).length]).filter(([, n]) => n).map(([p, n]) => `${p.name} ${n}`).join(' · ');
 
 function draw(from) {
   if (!days.length) { $('sheet').innerHTML = '<p class="msg">No pull requests yet.</p>'; return; }
   const key = days[cur], list = byDay.get(key);
-  const people = [...PEOPLE, ...[...new Set(list.map(c => c.login))].filter(l => !PEOPLE.some(p => p.login === l)).map(who)];
-  $('sheet').innerHTML = (notice ? `<p class="notice" role="status">${esc(notice)}</p>` : '') + `<h2>${esc(dayName(key))} <span>· ${list.length} change${list.length === 1 ? '' : 's'}</span></h2><div class="people">` + people.map(p => {
+  $('sheet').innerHTML = (notice ? `<p class="notice" role="status">${esc(notice)}</p>` : '') + `<h2>${esc(dayName(key))} <span>· ${list.length} change${list.length === 1 ? '' : 's'}</span></h2><div class="people">` + PEOPLE.map(p => {
     const mine = list.filter(c => c.login === p.login), areas = [...new Set(mine.map(c => c.area))];
     return `<section style="--who:${p.colour}"><h3>${esc(p.name)}</h3><div class="tally">${mine.length ? `${mine.filter(c => c.merged).length} merged${mine.some(c => !c.merged) ? `, ${mine.filter(c => !c.merged).length} in progress` : ''}` : 'Nothing on this day'}</div>` +
       (mine.length ? areas.map(a => `<h4>${esc(a)}</h4><div class="cards">` + mine.filter(c => c.area === a).sort((x, y) => x.when < y.when ? -1 : 1).map(c =>
@@ -209,7 +213,7 @@ function draw(from) {
     `<button class="behind" data-day="${k}" style="transform: translateY(calc(var(--step) * ${back.length - 1 - i} + 12px)) scale(${1 - .035 * (i + 1)}); opacity: ${1 - .17 * i}"><b>${esc(dayName(k).split(',')[0])} <span>${esc(dayName(k).split(', ')[1] || '')}</span></b><span>${esc(tally(byDay.get(k)))}</span></button>`).join('');
 
   const most = Math.max(...days.map(k => byDay.get(k).length));
-  $('rail').innerHTML = days.map((k, i) => { const l = byDay.get(k); return `<button class="tick" data-day="${k}" ${i === cur ? 'aria-current="date"' : ''} title="${esc(dayName(k))}: ${esc(tally(l))}"><span>${esc(i === cur ? dayName(k).replace(/^(\w{3})\w*/, '$1') : new Date(k + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' }))}</span><i style="width:${8 + 46 * l.length / most}px">${PEOPLE.map(p => `<u style="flex:${l.filter(c => c.login === p.login).length};background:${p.colour}"></u>`).join('')}<u style="flex:${l.filter(c => !PEOPLE.some(p => p.login === c.login)).length};background:var(--quiet)"></u></i></button>`; }).join('');
+  $('rail').innerHTML = days.map((k, i) => { const l = byDay.get(k); return `<button class="tick" data-day="${k}" ${i === cur ? 'aria-current="date"' : ''} title="${esc(dayName(k))}: ${esc(tally(l))}"><span>${esc(i === cur ? dayName(k).replace(/^(\w{3})\w*/, '$1') : new Date(k + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' }))}</span><i style="width:${8 + 46 * l.length / most}px">${PEOPLE.map(p => `<u style="flex:${l.filter(c => c.login === p.login).length};background:${p.colour}"></u>`).join('')}</i></button>`; }).join('');
   $('rail').querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
   $('older').disabled = cur === 0; $('newer').disabled = cur === days.length - 1;
 }
@@ -240,6 +244,7 @@ const SEAL = `<script>(() => { const m = {}; const store = { getItem: k => k in 
   window.WebSocket = class { constructor() { this.readyState = 3; } addEventListener() {} removeEventListener() {} send() {} close() {} }; })();<\/script>`;
 async function pageAt(file, sha) { // the page as it was: its own text from GitHub, its stylesheets, scripts and images from the same commit
   const k = sha + file;
+  if (!safePage(file) || !/^[0-9a-f]{40}$/.test(sha)) throw new Error(`${file} isn't a page in this repo`);
   if (!htmlKept.has(k)) {
     const r = await fetch(`https://raw.githubusercontent.com/${REPO}/${sha}/${file}`);
     if (!r.ok) throw new Error(`${file} isn't in the repo at ${sha.slice(0, 7)}`);
@@ -295,7 +300,10 @@ const openCompare = async (want, before, after) => {
 };
 const addFile = f => { if (![...$('file').options].some(o => o.value === f)) $('file').add(new Option(f)); $('file').value = f; }; // a page on a branch isn't in main's list yet
 $('compare').onclick = () => openCompare();
-if (location.hash.startsWith('#compare')) openCompare(decodeURIComponent(location.hash.split('=')[1] || '')); // a link straight to one page's comparison
+if (location.hash.startsWith('#compare')) { // a link straight to one page's comparison; a path that leaves the repo just opens the picker
+  let want = ''; try { want = decodeURIComponent(location.hash.split('=')[1] || ''); } catch {}
+  openCompare(safePage(want) ? want : undefined);
+}
 $('file').onchange = () => pick($('file').value); $('before').onchange = show; $('after').onchange = show; $('split').oninput = split; $('close').onclick = () => $('cmp').close();
 
 start(false);
