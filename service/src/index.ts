@@ -56,8 +56,8 @@ export const ROUTES: Route[] = [
   { path: "/radio/sign-in", methods: ["GET", "HEAD", "POST"], handle: radioSignIn },
   { path: "/radio/sign-out", methods: ["POST", "OPTIONS"], handle: radioSignOut },
   { path: "/radio/channels", methods: ["GET", "OPTIONS"], handle: radioChannels },
-  // A paired Radio's Push token, for waking it when a Turn starts (#312, RFC 0005).
-  { path: "/radio/push", methods: ["POST", "OPTIONS"], handle: radioPush },
+  // A paired Radio's push tokens, for waking and notifying it (#312, RFC 0005; #479, RFC 0009); GET lists the kinds taken.
+  { path: "/radio/push", methods: ["GET", "POST", "OPTIONS"], handle: radioPush },
   { path: "/ref/:reference/ws", methods: ["GET"], handle: joinByReference },
   { path: "/admin/channels", methods: ["GET", "POST"], handle: admin },
   { path: "/admin/channels/order", methods: ["PUT"], handle: admin },

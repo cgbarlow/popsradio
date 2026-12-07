@@ -6,6 +6,9 @@ const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")
 /** An id: 128 random bits as 32 hex digits, like a Channel's ref. */
 export const newId = () => hex(crypto.getRandomValues(new Uint8Array(16)));
 
+/** A Turn's id (RFC 0009): 64 random bits as 16 hex digits, made at `granted`. */
+export const newTurnId = () => hex(crypto.getRandomValues(new Uint8Array(8)));
+
 /** A link's token: 32 random bytes as base64url. */
 export function newToken(): string {
   const b = crypto.getRandomValues(new Uint8Array(32));
