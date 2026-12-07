@@ -93,6 +93,14 @@ log("4. joined:", await evaluate(`document.getElementById("where").textContent`)
 const joinLine = (await evaluate(`talkDebug.radio().ws.url`)).replace(/token=[^&]*/, "token=…");
 log("   join URL:", joinLine.replace(/sig=.*/, "sig=…"));
 
+// 4b. A Channel link a paired browser is a Member of joins it at once, with no Join tap (#521).
+await cdp("Page.navigate", { url: `${PAGE}&channel=${name}` });
+await until(`document.getElementById("word").textContent === "READY"`, 12000);
+const linkJoined = await evaluate(`document.getElementById("where").textContent`);
+if (!linkJoined.includes(`#${name}`)) throw new Error(`the Channel link did not join: ${linkJoined}`);
+log("4b. Channel link joined at once:", linkJoined);
+await shot("talk-e2e-link-joined.png");
+
 // A second Member, by name, on the same Channel.
 const other = radio(name, "Laptop");
 await other.opened;

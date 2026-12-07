@@ -4,7 +4,7 @@
 // Run: node --test talk/talk-pairing.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RadioService, Pairing, whereNext, showCode } from "./talk-pairing.js";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js";
 import { fakeService } from "./fake-radio-service.mjs";
 
 function memoryStore() {
@@ -148,6 +148,12 @@ test("an empty list: nowhere, which is the pairing screen", () => {
 test("a ?channel= link picks that Channel by name from the list", () => {
   assert.equal(whereNext([FAMILY, KITCHEN], null, "kitchen"), KITCHEN.ref);
   assert.equal(whereNext([FAMILY, KITCHEN], null, "nope"), FAMILY.ref);
+});
+
+test("a ?channel= link a Radio is a Member of joins it at once (#521)", () => {
+  assert.equal(linkChannel([FAMILY, KITCHEN], "kitchen"), KITCHEN);
+  assert.equal(linkChannel([FAMILY, KITCHEN], "nope"), null);
+  assert.equal(linkChannel([FAMILY, KITCHEN], null), null);
 });
 
 // The pairing screen: it shows the code, polls every 5 s, and hands over the list once added.

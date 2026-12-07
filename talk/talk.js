@@ -21,7 +21,8 @@
 //   ?base=http://127.0.0.1:8787  a local `wrangler dev` instead of the live Channel service.
 //                                The token goes wherever base points, so only our service
 //                                or this laptop is accepted (safeBase); anything else is ignored
-//   ?channel=test                the Channel to fill in, or for a paired browser, to choose
+//   ?channel=test                the Channel to fill in, or for a paired browser that is a
+//                                Member of it, to join at once (#521)
 //   ?debug                       window.talkDebug: the AudioContext, player, mic and Radio;
 //                                and the count of Frames heard on the face
 //   ?rawmic                      the microphone without the browser's voice processing
@@ -40,7 +41,7 @@ import { safeBase, CODEC_PCM } from "./talk-wire.js";
 import { privateChip } from "./talk-private.js";
 import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js";
 import { opusCodecs } from "./talk-opus.js";
-import { RadioService, Pairing, whereNext, showCode } from "./talk-pairing.js";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js";
 import { idbStore } from "./talk-key.js";
 import { qrSvg } from "./talk-qr.js";
 import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js";
@@ -449,7 +450,7 @@ function show(got) {
     if (signedIn) console.info(`talk: ${got.state === "removed" ? "removed" : "not signed in any more"}: a new key, and the pairing screen`);
     keepSignedIn(null);
   }
-  if (s.screen === "setup") showPairedSetup(got);
+  if (s.screen === "setup") showPairedSetup(got, { join: true }); // a Channel link joins it (#521)
   else if (s.screen === "empty") showEmpty();
   else if (byName && !paired) showSetup();
   else showPairing();
@@ -493,7 +494,7 @@ async function lookForChannels() {
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("empty").hidden) lookForChannels(); });
 
 /** A paired browser's setup: choose one of its Channels (the first, or the last chosen) and join. */
-function showPairedSetup({ radio: name, list }) {
+function showPairedSetup({ radio: name, list }, { join = false } = {}) {
   leaveChannel();
   const ref = whereNext(list, paired?.ref ?? store.get("ref"), params.get("channel"));
   paired = { radio: name, list, ref };
@@ -510,6 +511,23 @@ function showPairedSetup({ radio: name, list }) {
   showToken(false);
   $("signed-in").hidden = !signedIn;
   $("signed-in-line").textContent = signedIn ? signedInLine(signedIn) : "";
+  // A Channel link (#521): a Channel this Radio is a Member of is joined at once, with no
+  // Join tap. The picker stays when the link names none, or one this Radio isn't a Member of.
+  if (join && linkChannel(list, params.get("channel"))) joinAtOnce();
+}
+
+/**
+ * Joins the Channel a Channel link names (#521), with no Join tap. The audio and the
+ * microphone wait for the browser's own tap: the first press of HOLD TO TALK opens them
+ * (startMic's failure is retried there, and the AudioContext resumes on the tap).
+ */
+async function joinAtOnce() {
+  const me = paired;
+  startAudio(); // the browser may keep it suspended until the first tap
+  await startMic();
+  if (paired !== me) return; // left the setup meanwhile
+  join();
+  if (radio && mic) radio.source = mic; // joined before the microphone was open
 }
 
 /** The setup for a browser that isn't paired: join by name, as before (RFC 0004, the move). */
@@ -771,13 +789,24 @@ function render(v) {
 }
 
 // Hold to talk: mouse, touch or pen on the button, or the space bar.
-function down() {
+let asking = false; // a press is waiting for the microphone (a Channel link joined before it, #521)
+async function down() {
   $("talk").classList.add("down");
   if (!radio && closedShown) { // the closed screen with no Radio: a press checks, at most once a minute
     if (gate.pressChecks()) checkClosed();
     return;
   }
-  if (!mic) { $("detail").textContent = micProblem || "No microphone"; return; }
+  if (!mic) { // a Channel link joined before the microphone was open, or it failed: ask again (#521)
+    if (asking) return;
+    asking = true;
+    $("detail").textContent = "Asking for the microphone…";
+    await startMic();
+    asking = false;
+    if (!radio) return; // left the Channel while it asked
+    if (radio && mic) radio.source = mic;
+    if (!mic) { $("detail").textContent = micProblem || "No microphone"; return; }
+    if (!$("talk").classList.contains("down")) return; // let go while it asked
+  }
   radio?.press();
 }
 function up() { $("talk").classList.remove("down"); radio?.release(); }
