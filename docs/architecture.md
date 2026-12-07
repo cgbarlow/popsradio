@@ -14,7 +14,7 @@ When a change alters the architecture, this page and its diagrams change in the 
 
 There are two hosts. `popsradio.chrisbarlow.nz` is the site: plain HTML, CSS and JavaScript on GitHub Pages ([`CNAME`](../CNAME)), with no build step, published when a change is merged to `main`. Cloudflare proxies that name, so two Cloudflare Access apps can stand in front of parts of it, and Worker routes can send two paths to the Channel service. `pops-api.chrisbarlow.nz` is the Channel service's own custom domain, where Radios join Channels and make their signed requests.
 
-The Channel service is one Cloudflare Worker, `popsradio-channel` ([`service/wrangler.jsonc`](../service/wrangler.jsonc)), with three kinds of Durable Object, all stored in SQLite. It calls Workers AI for Transcripts, Apple's push service (APNs) to wake a phone when a Turn starts ([RFC 0005](rfcs/0005-waking-a-radio.md)), Cloudflare Turnstile to check a beta Application, Cloudflare's API to keep the Access group "Pop's Radio people" in step with who is in an Account ([#490](https://github.com/cgbarlow/popsradio/issues/490)), with the secret `CF_ACCESS_API_TOKEN`, and Mailjet's Send API v3.1 to send its emails: Invites and "You've been added" ([`service/src/outbox.ts`](../service/src/outbox.ts), #496). There is no D1, KV or R2, and audio is never stored: a Channel keeps the last Turn's Frames in memory only, for a Radio that comes on late.
+The Channel service is one Cloudflare Worker, `popsradio-channel` ([`service/wrangler.jsonc`](../service/wrangler.jsonc)), with three kinds of Durable Object, all stored in SQLite. It calls Workers AI for Transcripts, Apple's push service (APNs) to wake a phone when a Turn starts ([RFC 0005](rfcs/0005-waking-a-radio.md)), browsers' Web Push services (Chrome's, Firefox's, Safari's and Edge's, only those) to notify talk.html of a Turn, with the VAPID key pair as the secrets `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` ([RFC 0009](rfcs/0009-notifications.md), [`service/src/webpush.ts`](../service/src/webpush.ts), #480), Cloudflare Turnstile to check a beta Application, Cloudflare's API to keep the Access group "Pop's Radio people" in step with who is in an Account ([#490](https://github.com/cgbarlow/popsradio/issues/490)), with the secret `CF_ACCESS_API_TOKEN`, and Mailjet's Send API v3.1 to send its emails: Invites and "You've been added" ([`service/src/outbox.ts`](../service/src/outbox.ts), #496). There is no D1, KV or R2, and audio is never stored: a Channel keeps the last Turn's Frames in memory only, for a Radio that comes on late.
 
 ```mermaid
 flowchart LR
@@ -38,6 +38,7 @@ flowchart LR
   Pages["GitHub Pages<br/>(the static site)"]
   APNs["Apple push service<br/>(APNs)"]
   Mailjet["Mailjet<br/>(Send API v3.1)"]
+  WebPush["Web Push services<br/>(Chrome, Firefox, Safari, Edge)"]
 
   Person -->|"popsradio.chrisbarlow.nz"| Access
   Person -->|"pages"| Pages
@@ -51,7 +52,9 @@ flowchart LR
   CFAPI -->|"who gets past"| Access
   Worker -->|"wake a Radio"| APNs
   Worker -->|"emails"| Mailjet
+  Worker -->|"notify, VAPID,<br/>encrypted"| WebPush
   APNs -.-> IOS
+  WebPush -.-> Talk
 ```
 
 ## Which request goes where
@@ -92,7 +95,7 @@ All storage is Durable Objects with SQLite (migrations `v1` Channel, `v2` Accoun
 - **One Account object for each Account,** its register: its Channels (reference, name, order, archived, and which Channel object holds each), its Persons and their roles (the truth; the Directory only indexes them), its Radios and their push tokens, its region, its daily quota and usage, whether it is suspended or being deleted, and its record of changes.
 - **One Channel object for each Channel:** the Members on it now, the Floor, the kept Transcripts, whether it is Private, and, in memory only, the last Turn's Frames.
 
-The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, Turnstile's secret, Mailjet's key pair, the Access API token, the scripts' service-token ids) are Worker secrets, never in the repo. Each Account's register also counts the emails it sent in the last 24 hours, for the outbox's limit of 20.
+The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, the VAPID key pair, Turnstile's secret, Mailjet's key pair, the Access API token, the scripts' service-token ids) are Worker secrets, never in the repo. Each Account's register also counts the emails it sent in the last 24 hours, for the outbox's limit of 20.
 
 ```mermaid
 flowchart LR
@@ -257,5 +260,5 @@ The site publishes itself from `main`. The Worker is deployed by hand, with `npm
 
 Planned, not built:
 
-- **Notifications through the push path:** [RFC 0009](rfcs/0009-notifications.md), accepted and folded into [Overline](protocol.md#waking-and-notifying-a-radio) by #517. The notifier, the new kinds' registration and `apns-alert` are built (#479); FCM and Web Push join the outside services the Worker calls when [#481](https://github.com/cgbarlow/popsradio/issues/481) and [#480](https://github.com/cgbarlow/popsradio/issues/480) add the code.
+- **Notifications through the push path:** [RFC 0009](rfcs/0009-notifications.md), accepted and folded into [Overline](protocol.md#waking-and-notifying-a-radio) by #517. The notifier, the new kinds' registration and `apns-alert` are built (#479), and Web Push (#480), which sends nothing until a person sets `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`; FCM joins the outside services the Worker calls when [#481](https://github.com/cgbarlow/popsradio/issues/481) adds the code.
 - **Its own domain** before the beta ([#437](https://github.com/cgbarlow/popsradio/issues/437)), in place of the two `chrisbarlow.nz` hosts.
