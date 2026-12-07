@@ -51,16 +51,42 @@ test("a change no Radio's list shows tells nobody", async () => {
   assert.equal(heard(onKitchen) + heard(onHall), 0);
 });
 
-test("a Radio taken off a Channel hears it on that Channel", async () => {
-  const { w, hall, kRadio, onKitchen, onHall } = await twoRadios();
+test("a Radio taken off a Channel hears it on that Channel, and is then disconnected from it", async () => {
+  const { w, hall, kRadio, onKitchen, onHall, byName } = await twoRadios();
   // Changing a paired Radio's Channels is #280's, through the RadioStore seam.
   await changed(w.env, FIRST, async () => {
     const store = w.register(FIRST).radioStore();
     store.save({ ...store.byRef(kRadio.ref), channels: [hall.ref] });
     return new Response(null, { status: 204 });
   });
-  assert.equal(heard(onKitchen), 1, "still on kitchen, which it was taken off");
+  assert.equal(heard(onKitchen), 1, "on kitchen, which it was taken off");
+  assert.equal(onKitchen.sent.at(-1).t, "channels", "channels comes before the close");
+  assert.equal(onKitchen.readyState, 3);
+  assert.deepEqual(onKitchen.closedWith, [1000, "deleted"]);
   assert.equal(heard(onHall), 0);
+  assert.equal(onHall.readyState, 1, "another Radio stays");
+  assert.equal(byName.readyState, 1, "a join by name stays");
+  assert.deepEqual(byName.sent.filter((m) => m.t === "member").at(-1), { t: "member", id: 1, name: "Kitchen R1", present: false }, "the others see it leave");
+});
+
+test("a Radio taken off one of its Channels through the Portal is disconnected there only, and can't join it again", async () => {
+  const { w, kitchen, hall, kRadio, onKitchen, onHall } = await twoRadios();
+  const portal = (path, method) => w.call(`/portal/api${path}`, { method, as: "chris@example.com" });
+  assert.equal((await portal(`/channels/${hall.ref}/members/${kRadio.ref}`, "PUT")).status, 200);
+  const onBoth = await joinByRef(w, kRadio, "hall", hall.ref);
+  assert.equal((await portal(`/channels/${kitchen.ref}/members/${kRadio.ref}`, "DELETE")).status, 200);
+  assert.equal(onKitchen.readyState, 3, "off the kitchen");
+  assert.equal(onBoth.readyState, 1, "still on the hall, which it keeps");
+  assert.equal(heard(onBoth), 1, "told on the hall");
+  assert.equal(onHall.readyState, 1);
+  assert.equal((await kRadio.call(`/ref/${kitchen.ref}/ws`, { headers: WS })).status, 404);
+});
+
+test("a change that leaves a Radio its Channel keeps its connection", async () => {
+  const { kitchen, onKitchen, admin } = await twoRadios();
+  assert.equal((await admin(`/${kitchen.ref}`, "PATCH", { name: "pantry" })).status, 200);
+  assert.equal(heard(onKitchen), 1);
+  assert.equal(onKitchen.readyState, 1);
 });
 
 // Since #280 a removed Radio's connections are closed (RFC 0003, "Removal"), so it

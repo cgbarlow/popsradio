@@ -265,6 +265,17 @@ await elsewhere.waitFor((m) => m.t === "joined");
 const turnWav = wav(new Int16Array(16000)); // a second of silence
 const transcribe = (query, token = TOKEN) =>
   fetch(`${BASE}/transcribe?token=${encodeURIComponent(token)}&${query}`, { method: "POST", body: turnWav, headers: { "Content-Type": "audio/wav" } });
+/** `r` (Member `you`) takes a Turn of `spurt`: the Floor, one Frame and `end`. /transcribe gives words only to a Turn that ended. */
+async function speak(r, you, spurt) {
+  const count = (t) => r.got.filter((m) => m.t === t).length;
+  const [granted, ended] = [count("granted"), count("end")];
+  r.send({ t: "floor" });
+  for (const until = Date.now() + 3000; count("granted") === granted && Date.now() < until; ) await sleep(10);
+  r.ws.send(frame(you, spurt, 0));
+  r.send({ t: "end" });
+  for (const until = Date.now() + 3000; count("end") === ended && Date.now() < until; ) await sleep(10);
+}
+await speak(ann, annJoined?.you, 7);
 const said = await transcribe(`channel=${tch}&who=${annJoined?.you}&spurt=7`);
 const saidText = said.status === 200 ? (await said.json()).text : null;
 check(said.status === 200 && typeof saidText === "string", `Ann's Turn is answered with its words (${said.status} ${JSON.stringify(saidText)})`);
@@ -289,6 +300,13 @@ const bad = await Promise.all(
     .map((q) => transcribe(q).then((r) => r.status)),
 );
 check(bad.every((s) => s === 400), `a bad channel, who or spurt is 400 (${bad.join(", ")})`);
+const sentBefore = [ann, bob].map((r) => transcripts(r).length);
+const notHers = await transcribe(`channel=${tch}&who=${bobJoined?.you}&spurt=7`);
+const notEnded = await transcribe(`channel=${tch}&who=${annJoined?.you}&spurt=12`);
+const twice = await transcribe(`channel=${tch}&who=${annJoined?.you}&spurt=7`);
+check([notHers, notEnded, twice].every((r) => r.status === 200), "words for a Turn that isn't the Member's own, that never ended, or that has its Transcript already still come back");
+await sleep(300);
+check([ann, bob].every((r, i) => transcripts(r).length === sentBefore[i]), "and are sent to nobody");
 check((await transcribe(`channel=${tch}&who=1&spurt=1`, "wrong")).status === 401, "a wrong token is still 401");
 
 console.log("\nKept Transcripts (transcripts on join, GET /transcripts)");
@@ -299,7 +317,10 @@ const hch = `h-${RUN}`;
 const hal = radio(hch, "Hal");
 await hal.opened;
 const halJoined = await hal.waitFor((m) => m.t === "joined");
-for (let spurt = 0; spurt < 45; spurt++) await transcribe(`channel=${hch}&who=${halJoined?.you}&spurt=${spurt}`);
+for (let spurt = 0; spurt < 45; spurt++) {
+  await speak(hal, halJoined?.you, spurt);
+  await transcribe(`channel=${hch}&who=${halJoined?.you}&spurt=${spurt}`);
+}
 const ivy = radio(hch, "Ivy");
 await ivy.opened;
 const ivyList = (await ivy.waitFor((m) => m.t === "transcripts"))?.list;
@@ -323,17 +344,19 @@ check(walked.length > 0 && walked.every((e, i) => i === 0 || e.at > walked[i - 1
 hal.send({ t: "floor" });
 await hal.waitFor((m) => m.t === "granted");
 hal.ws.send(frame(halJoined?.you, 50, 0));
+const endsBefore = hal.got.filter((m) => m.t === "end").length;
 hal.send({ t: "end" });
-await hal.waitFor((m) => m.t === "end");
-await sleep(50);
-await transcribe(`channel=${hch}&who=${halJoined?.you}&spurt=99`); // no such Turn: timed as it arrives
+for (const until = Date.now() + 3000; hal.got.filter((m) => m.t === "end").length === endsBefore && Date.now() < until; ) await sleep(10);
+const ended50 = Date.now();
+await sleep(300);
+await transcribe(`channel=${hch}&who=${halJoined?.you}&spurt=99`); // no such Turn: answered, sent to nobody
 await transcribe(`channel=${hch}&who=${halJoined?.you}&spurt=50`);
 const turn50 = await hal.waitFor((m) => m.t === "transcript" && m.spurt === 50);
-const turn99 = await hal.waitFor((m) => m.t === "transcript" && m.spurt === 99);
-check(!!turn50 && !!turn99 && turn50.at < turn99.at, "a real Turn's at is when it ended, not when its words arrived");
+check(!!turn50 && turn50.at <= ended50, "a real Turn's at is when it ended, not when its words arrived");
+check(!hal.got.some((m) => m.t === "transcript" && m.spurt === 99), "words for a Turn the Channel didn't see end are sent to nobody");
 for (const r of [hal, ivy]) await r.close();
 const afterAll = await older(`channel=${hch}&before=${Number.MAX_SAFE_INTEGER}`).then((r) => (r.status === 200 ? r.json() : {}));
-check(spurts(afterAll.list) === `${upTo(45, 27)},50,99`, "with everyone off, GET /transcripts still lists them, in the order the Turns ended");
+check(spurts(afterAll.list) === `${upTo(45, 26)},50`, "with everyone off, GET /transcripts still lists them, in the order the Turns ended");
 check((await older(`channel=${hch}&before=1`).then((r) => (r.status === 200 ? r.json() : {}))).list?.length === 0, "before a time earlier than them all gives an empty list");
 check((await older(`channel=${hch}&before=5`, "wrong")).status === 401, "GET /transcripts with a wrong token is 401");
 const badGet = await Promise.all(
@@ -377,6 +400,7 @@ await sleep(300);
 check(!dee.got.some((m) => m.t === "private"), "a private without a true or false, or one that changes nothing, tells nobody");
 dee.send({ t: "private", on: false });
 check(!!(await dee.waitFor(flip(false, deeJoined))), "Dee flips back to Transcribe and is told, with who and name");
+await speak(dee, deeJoined?.you, 11);
 const again = await transcribe(`channel=${tch}&who=${deeJoined?.you}&spurt=11`);
 check(again.status === 200, `/transcribe works again (${again.status})`);
 check(!!(await dee.waitFor((m) => m.t === "transcript" && m.spurt === 11)), "and Dee gets the Transcript");
@@ -403,6 +427,7 @@ check((await adminApi("", "POST", { name: "Bad_Name" })).status === 400, "a bad 
 const kr = radio(kitchen, "Kit");
 await kr.opened;
 const krJoined = await kr.waitFor((m) => m.t === "joined");
+await speak(kr, krJoined?.you, 3);
 await transcribe(`channel=${kitchen}&who=${krJoined?.you}&spurt=3`);
 const kept = (n) => older(`channel=${n}&before=${Number.MAX_SAFE_INTEGER}`).then((r) => (r.status === 200 ? r.json() : { status: r.status }));
 check((await kept(kitchen)).list?.length === 1, "a Turn on it is kept");
@@ -497,6 +522,7 @@ const mv = radio(own.name, "Mo");
 const mvClosed = new Promise((ok) => mv.ws.addEventListener("close", (e) => ok(e.code)));
 await mv.opened;
 const mvJoined = await mv.waitFor((m) => m.t === "joined");
+await speak(mv, mvJoined?.you, 4);
 await transcribe(`channel=${own.name}&who=${mvJoined?.you}&spurt=4`);
 mv.send({ t: "private", on: true });
 await mv.waitFor((m) => m.t === "private");
@@ -529,6 +555,7 @@ check(startNoAccess.status === 401, "POST /portal/api/invites/accept (starting a
 console.log("\nThe Radio that joined as the Account moved in, later (#334)");
 const moverJoined = mover.got.find((m) => m.t === "joined");
 check(mover.ws.readyState === 1, "it is still on puck-test");
+await speak(mover, moverJoined?.you, 1);
 const moverSaid = await transcribe(`channel=puck-test&who=${moverJoined?.you}&spurt=1`);
 check(moverSaid.status === 200, `its Turn is transcribed (${moverSaid.status})`);
 check(!!(await mover.waitFor((m) => m.t === "transcript" && m.spurt === 1)), "and it gets the Transcript on puck-test");
@@ -686,6 +713,7 @@ const byRefTranscribe = async (ref, extra = "") =>
     body: wavBytes,
     headers: { "Content-Type": "audio/wav" },
   });
+await speak(kitchenR1, kJoined?.you, 4);
 const sentByRef = await byRefTranscribe(lounge.ref);
 check(sentByRef.status === 200 && !!(await byName.waitFor((m) => m.t === "transcript" && m.spurt === 4)), "POST /transcribe with ref=, signed over the WAV: the Channel gets the transcript");
 const keptByRef = await fetch(await signedGet("/transcripts", `${tokenQuery}&ref=${lounge.ref}&before=${Number.MAX_SAFE_INTEGER}`));

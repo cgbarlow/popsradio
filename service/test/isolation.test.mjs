@@ -309,17 +309,18 @@ const deletionRoutes = (base) => ({
 export const CASES = {
   "GET /": { implicit: () => [{ path: "/" }] },
   "HEAD /": { implicit: () => [{ path: "/", method: "HEAD" }] },
-  "GET /channel/:channel/ws": { aimed: (t) => [{ path: `/channel/${t.name}/ws?name=Pop`, headers: UPGRADE }], refused: radioOnly(400) },
+  // By name, the token is the gate: a Radio's own key is 401, as a wrong token is.
+  "GET /channel/:channel/ws": { aimed: (t) => [{ path: `/channel/${t.name}/ws?name=Pop`, headers: UPGRADE }], refused: radioOnly(400, 401) },
   // By name and by reference (#207). The seam is handed the body, which a Radio's signature covers.
   "POST /transcribe": {
     aimed: (t) => [`channel=${t.name}`, `ref=${t.ref}`].map((at) => ({ path: `/transcribe?${at}&who=1&spurt=1`, method: "POST", rawBody: wav(), headers: { "Content-Type": "audio/wav" } })),
-    refused: [radioOnly(400), byReference],
+    refused: [radioOnly(400, 401), byReference],
   },
   "OPTIONS /transcribe": { aimed: (t) => [{ path: `/transcribe?channel=${t.name}&who=1&spurt=1`, method: "OPTIONS" }], refused: preflight },
   // And one Turn of B's Channel by its id (#533): by reference only.
   "GET /transcripts": {
     aimed: (t) => [...[`channel=${t.name}`, `ref=${t.ref}`].map((at) => ({ path: `/transcripts?${at}&before=${MAX}` })), { path: `/transcripts?ref=${t.ref}&turn=0123456789abcdef` }],
-    refused: [radioOnly(400), byReference, byReference],
+    refused: [radioOnly(400, 401), byReference, byReference],
   },
   "OPTIONS /transcripts": { aimed: (t) => [{ path: `/transcripts?channel=${t.name}&before=${MAX}`, method: "OPTIONS" }], refused: preflight },
   // A Radio registering names nothing: as A's Radio it hears about A's Radio only (or is told to poll less often).
@@ -616,14 +617,14 @@ test("a Channel name both Accounts use means A's own Channel to A's Radio, and n
   w.transcripts.set(bObject, [{ who: 1, name: "Bea", spurt: 2, text: "secret in B's kitchen", at: 1000 }]);
 
   assert.equal(await w.join("kitchen"), aObject);
-  // A's paired Radio, by its own key, joins A's kitchen, and B's garden is as a Channel in no Account to it.
+  // A's paired Radio, by its own key, joins A's kitchen by reference; by name, the token is the gate.
   const joins = w.channelCalls.length;
-  const own = await send(w, { path: "/channel/kitchen/ws?name=Pop", headers: UPGRADE }, CREDENTIALS["radio key"]);
+  const own = await send(w, { path: `/ref/${ctx.a.kitchen.ref}/ws`, headers: UPGRADE }, CREDENTIALS["radio key"]);
   assert.equal(await own.text(), `joined ${aObject}`);
   assert.deepEqual(w.channelCalls.slice(joins).map((c) => c[1]), [aObject]);
-  for (const channel of ["garden", "nowhere"]) {
+  for (const channel of ["kitchen", "garden", "nowhere"]) {
     const r = await send(w, { path: `/channel/${channel}/ws?name=Pop`, headers: UPGRADE }, CREDENTIALS["radio key"]);
-    assert.equal(await answer(r), "400 No such Channel\n", channel);
+    assert.equal(await answer(r), "401 Unauthorised\n", channel);
   }
   const said = await send(w, CASES["POST /transcribe"].aimed({ name: "kitchen" })[0], CREDENTIALS["test token"]);
   assert.equal(said.status, 200);
@@ -636,6 +637,32 @@ test("a Channel name both Accounts use means A's own Channel to A's Radio, and n
     assert.equal(r.status, kind === "person" ? 403 : 404, kind); // Pat has no role: refused at the role rule
   }
   assert.equal(w.register(B).resolve("kitchen").ref, bKitchen.ref);
+});
+
+test("a Radio of the same Account reaches only the Channels on its own list: another of A's Channels answers as one in no Account, and nothing changes", async () => {
+  const ctx = await twoAccounts();
+  const { w } = ctx;
+  const hall = w.register(FIRST).create("hall", "chris@example.com");
+  w.transcripts.set(w.register(FIRST).resolve("hall").object, [{ who: 1, name: "Nan", spurt: 3, text: "only for the hall", at: 1000 }]);
+  const requests = (t) => [
+    { path: `/ref/${t.ref}/ws`, headers: UPGRADE },
+    { path: `/ref/${t.ref}/ws?replay=1`, headers: UPGRADE },
+    { path: `/transcribe?ref=${t.ref}&who=1&spurt=3`, method: "POST", rawBody: wav(), headers: { "Content-Type": "audio/wav" } },
+    { path: `/transcripts?ref=${t.ref}&before=${MAX}` },
+    { path: `/transcripts?ref=${t.ref}&turn=0123456789abcdef` },
+    { path: "/radio/push", method: "POST", body: { kind: "apns-ptt", token: "ab".repeat(32), env: "production", ref: t.ref } },
+  ];
+  const before = state(w);
+  for (const [i, req] of requests(hall).entries()) {
+    const atHall = await answer(await send(w, req, CREDENTIALS["radio key"]));
+    const atNowhere = await answer(await send(w, requests(ctx.nowhere)[i], CREDENTIALS["radio key"]));
+    assert.equal(atHall, atNowhere, `${req.path}: the hall answers as a Channel in no Account does`);
+    assert.equal(Number(atHall.slice(0, 3)), 404, `${req.path}: ${atHall}`);
+    assert.ok(!atHall.includes("only for the hall"));
+  }
+  assert.deepEqual(state(w), before, "nothing changed");
+  // Its own kitchen it still reaches.
+  assert.equal((await send(w, { path: `/transcripts?ref=${ctx.a.kitchen.ref}&before=${MAX}` }, CREDENTIALS["radio key"])).status, 200);
 });
 
 test("signing a Radio in (#320) reaches only an Account the Person is in, and never moves a key between Accounts", async () => {

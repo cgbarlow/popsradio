@@ -13,7 +13,10 @@ test("Transcripts survive a fresh Channel instance", async () => {
   assert.deepEqual(pop.sent.map((m) => m.t), ["joined", "transcripts"]);
   assert.deepEqual(listSent(pop), [], "an empty Channel lists none");
 
-  for (let spurt = 0; spurt < 25; spurt++) assert.equal(await first.ch.transcript(1, spurt, `turn ${spurt}`), "sent");
+  for (let spurt = 0; spurt < 25; spurt++) {
+    await first.talk(pop, spurt);
+    assert.equal(await first.ch.transcript(1, spurt, `turn ${spurt}`, null), "sent");
+  }
   const live = pop.sent.filter((m) => m.t === "transcript");
   assert.equal(live.length, 25);
   assert.equal(live[0].name, "Pop");
@@ -31,23 +34,27 @@ test("Transcripts survive a fresh Channel instance", async () => {
   assert.deepEqual(await fresh.ch.transcripts(older[0].at), []);
 });
 
-test("a new Turn adds one record and rewrites none", async () => {
+test("a new Turn adds its record, and its Turn id's beside it, and rewrites none", async () => {
   const stored = new Map();
-  const { ch, join } = await channel(stored);
-  await join("Pop");
-  await ch.transcript(1, 0, "one");
+  const { ch, join, talk } = await channel(stored);
+  const pop = await join("Pop");
+  await talk(pop, 0);
+  await ch.transcript(1, 0, "one", null);
+  await talk(pop, 1);
   const before = new Map(stored);
-  await ch.transcript(1, 1, "two");
-  assert.equal(stored.size, before.size + 1);
+  await ch.transcript(1, 1, "two", null);
+  assert.equal(stored.size, before.size + 2);
   for (const [k, v] of before) assert.equal(stored.get(k), v, `${k} is the same record`);
 });
 
 test("two Transcripts in the same millisecond are both kept, in order", async (t) => {
   t.mock.method(Date, "now", () => 1_800_000_000_000);
-  const { ch, join } = await channel(new Map());
-  await join("Pop");
-  await ch.transcript(1, 0, "one");
-  await ch.transcript(1, 1, "two");
+  const { ch, join, talk } = await channel(new Map());
+  const pop = await join("Pop");
+  await talk(pop, 0);
+  await talk(pop, 1);
+  await ch.transcript(1, 0, "one", null);
+  await ch.transcript(1, 1, "two", null);
   const list = await ch.transcripts(Number.MAX_SAFE_INTEGER);
   assert.deepEqual(list.map((e) => [e.text, e.at]), [["one", 1_800_000_000_000], ["two", 1_800_000_000_001]]);
 });
@@ -64,22 +71,23 @@ test("at is when the Turn ended, not when its words arrived", async (t) => {
   const ended = now;
   now += 3000; // Whisper at work
   await ch.webSocketMessage(pop, '{"t":"ping","n":1}'); // the Talker is heard from again meanwhile
-  await ch.transcript(1, 7, "seven");
+  await ch.transcript(1, 7, "seven", null);
   assert.equal(pop.sent.at(-1).at, ended);
-  await ch.transcript(1, 8, "no such Turn");
-  assert.equal(pop.sent.at(-1).at, now, "words for a Turn the Channel didn't see are timed as they arrive");
+  assert.equal(await ch.transcript(1, 8, "no such Turn", null), "absent", "words for a Turn the Channel didn't see are neither sent nor kept");
+  assert.equal(pop.sent.at(-1).text, "seven");
 });
 
 test("nothing is kept while the Channel is Private", async () => {
   const stored = new Map();
-  const { ch, join } = await channel(stored);
+  const { ch, join, talk } = await channel(stored);
   const pop = await join("Pop");
-  await ch.transcript(1, 0, "before");
+  await talk(pop, 0);
+  await ch.transcript(1, 0, "before", null);
   await ch.webSocketMessage(pop, '{"t":"private","on":true}');
-  assert.equal(await ch.transcript(1, 1, "hush"), "private");
-  assert.equal(await ch.transcript(9, 2, "nobody"), "private");
+  assert.equal(await ch.transcript(1, 1, "hush", null), "private");
+  assert.equal(await ch.transcript(9, 2, "nobody", null), "private");
   await ch.webSocketMessage(pop, '{"t":"private","on":false}');
-  assert.equal(await ch.transcript(9, 3, "not a Member"), "absent");
+  assert.equal(await ch.transcript(9, 3, "not a Member", null), "absent");
   const later = await (await channel(stored)).join("Later");
   assert.deepEqual(listSent(later).map((e) => e.text), ["before"], "Transcripts from before stay listed");
 });

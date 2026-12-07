@@ -3,9 +3,11 @@
 // route from the Channel's Durable Object, which never reads audio.
 //
 // With channel, who and spurt (protocol, "Transcripts", #104) the Talker sends its
-// own Turn, and if `who` is a Member of that Channel, its Durable Object sends
-// {"t":"transcript","who","spurt","text"} to every Member, the Talker included.
-// Without channel it only answers, as before. While the Channel is Private
+// own Turn, and if `who` is the caller's own connection on that Channel and `spurt` one
+// of its Turns that ended with no Transcript yet, its Durable Object sends
+// {"t":"transcript","who","spurt","text"} to every Member, the Talker included. By
+// reference the connection must be the signing Radio's; by name, one joined by name.
+// Otherwise, and without channel, it only answers. While the Channel is Private
 // (protocol, "Private", #123) it answers 409 and makes, sends and keeps nothing.
 // A Turn with no real speech in it (#164, see words.ts) is answered {"text": ""},
 // and nothing is sent or kept.
@@ -20,9 +22,11 @@
 // Answers: 200 {"text": …}, 401 wrong token, 400 not a WAV or a bad channel, ref, who
 // or spurt, 409 the Channel is Private, 413 over 62 s of codec 0 audio, 405 not
 // POST, 502 if Whisper fails. By reference: the signature's 400, 401, 403 `Not paired`
-// or 410 `Removed`, and 404 for a reference that is unknown or archived. The Channel is
-// looked up in the Radio's own Account (#334), so another Account's Channel answers as
-// one in no Account: 400 by name, 404 by reference. CORS lets the site call it.
+// or 410 `Removed`, and 404 for a reference that is unknown, archived, or not on the
+// Radio's Channel list. By name, a request signed with a Radio's key is 401: the token is
+// the gate. The Channel is looked up in the Radio's own Account (#334), so another
+// Account's Channel answers as one in no Account: 400 by name, 404 by reference. CORS
+// lets the site call it.
 //
 // Past the Account's daily quota of transcribed minutes (#342, RFC 0007; src/quota.ts):
 // 429 {"error":"Transcripts paused","resumes":<ms>} with Retry-After, the whole seconds
@@ -56,7 +60,8 @@
 // when set, it is the words of every Turn and Whisper isn't called. Never set it in
 // wrangler.jsonc or on the deployed service.
 
-import { byKey, identify, type Identity } from "./identity.ts";
+import { byKey, hasTestToken, identify, type Identity } from "./identity.ts";
+import type { PairedRadio } from "./radios.ts";
 import { BAD_TRANSCRIPTS_QUERY, transcriptTarget, transcriptsQuery, type Where } from "./params.ts";
 import { accountOf, registerOf } from "./which-account.ts";
 import { MODEL, turnWords } from "./words.ts";
@@ -108,27 +113,32 @@ async function closedOr(who: Identity, env: Env, request: Request, bad: Response
 }
 
 /**
- * The Channel's object the request names, and its Account, looked up in the asking Radio's
- * own Account (#334), or the answer that refuses it. By reference (RFC 0004) it must be a
- * Radio by its own key, and a Channel its Account doesn't have is 404, so the Radio fetches
- * its list again. By name, any Radio, and 400 as before.
+ * The Channel's object the request names, its Account, and the asking Radio's reference
+ * (null by name), looked up in the asking Radio's own Account (#334), or the answer that
+ * refuses it. By reference (RFC 0004) it must be a Radio by its own key, and a Channel that
+ * isn't on its Channel list is 404, so the Radio fetches its list again. By name the token is
+ * the gate: a Radio's own key is 401, as a wrong token is; a Channel not in the Account 400.
  */
-async function channelOf(who: Identity, at: Where, env: Env, request: Request): Promise<{ object: string; account: string } | Response> {
+async function channelOf(who: Identity, at: Where, env: Env, request: Request): Promise<{ object: string; account: string; radio: string | null } | Response> {
   let by: Identity = who;
+  let mine: PairedRadio | null = null;
   if (at.ref !== undefined) {
     const signed = byKey(who);
     if ("error" in signed) return json({ error: signed.error }, signed.status, request);
     by = signed.who;
-  } else if (who.kind !== "radio") {
+    mine = signed.radio;
+  } else if (!hasTestToken(who)) {
     return json({ error: "Unauthorised" }, 401, request);
   }
   const account = await accountOf(by, env);
   if (account === null) return json({ error: "No such Account" }, 404, request);
   const reg = registerOf(env, account);
   const found = at.ref !== undefined ? await reg.resolveRef(at.ref) : await reg.resolve(at.channel);
-  if (typeof found !== "string") return { object: found.object, account };
   if (found === "closed") return closedAnswer(request);
-  return json({ error: found === "archived" ? "The Channel is archived" : "No such Channel" }, at.ref !== undefined ? 404 : 400, request);
+  if (typeof found === "string") return json({ error: found === "archived" ? "The Channel is archived" : "No such Channel" }, at.ref !== undefined ? 404 : 400, request);
+  // A Radio reaches only the Channels on its own list: any other answers as an unknown one.
+  if (mine && !mine.channels.includes(found.ref)) return json({ error: "No such Channel" }, 404, request);
+  return { object: found.object, account, radio: mine?.ref ?? null };
 }
 
 export async function transcribe(request: Request, env: Env, url: URL): Promise<Response> {
@@ -178,10 +188,10 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
     console.error("transcribe failed", e);
     return json({ error: "Transcription failed" }, 502, request);
   }
-  if (channel && target && text) {
+  if (channel && object && target && text) {
     try {
       // Private here means the mode flipped while Whisper was working.
-      if ((await channel.transcript(target.who, target.spurt, text)) === "private") return isPrivate();
+      if ((await channel.transcript(target.who, target.spurt, text, object.radio)) === "private") return isPrivate();
     } catch (e) {
       console.error("transcript not sent", e); // the Talker still gets its words
     }

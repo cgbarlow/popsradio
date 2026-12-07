@@ -20,7 +20,7 @@ async function signed(w, radio, method, path, body) {
   const text = body === undefined ? "" : JSON.stringify(body);
   const [p, q = ""] = path.split("?");
   const url = new URL(await radio.signUrl(method, HOST + p, text, { query: q }));
-  const headers = body !== undefined ? { "Content-Type": "application/json" } : path.startsWith("/channel/") ? UPGRADE : {};
+  const headers = body !== undefined ? { "Content-Type": "application/json" } : /^\/(channel|ref)\//.test(path) ? UPGRADE : {};
   return w.call(url.pathname + url.search, { method, headers, ...(body !== undefined && { rawBody: text }) });
 }
 
@@ -79,10 +79,12 @@ test("a key waits in no Account: not paired (403), and no Account lists it, unti
   assert.equal(seen.id.kind, "radio");
   assert.equal(seen.id.radio.ref, radioRef);
   assert.equal(seen.account, FIRST);
-  assert.equal(await (await signed(w, radio, "GET", "/channel/kitchen/ws?name=Pop")).text(), `joined ${w.register(FIRST).resolve("kitchen").object}`);
-  for (const channel of ["garden", "nowhere"]) {
+  assert.equal(await (await signed(w, radio, "GET", `/ref/${kitchen.ref}/ws`)).text(), `joined ${w.register(FIRST).resolve("kitchen").object}`);
+  assert.equal(`${(await signed(w, radio, "GET", `/ref/${garden.ref}/ws`)).status}`, "404", "B's garden");
+  // By name the token is the gate, not its key.
+  for (const channel of ["kitchen", "garden", "nowhere"]) {
     const r = await signed(w, radio, "GET", `/channel/${channel}/ws?name=Pop`);
-    assert.equal(`${r.status} ${await r.text()}`, "400 No such Channel\n", channel);
+    assert.equal(`${r.status} ${await r.text()}`, "401 Unauthorised\n", channel);
   }
 
   // Its next poll (RFC 0003: no more than one every 2 s) hears it was added, from A.

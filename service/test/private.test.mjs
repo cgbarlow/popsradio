@@ -11,7 +11,8 @@ test("the mode survives a fresh Channel instance", async () => {
   const pop = await first.join("Pop");
   const chris = await first.join("Chris");
   assert.equal(pop.sent[0].private, false, "a new Channel starts as Transcribe");
-  assert.equal(await first.ch.transcript(1, 0, "before"), "sent");
+  await first.talk(pop, 0);
+  assert.equal(await first.ch.transcript(1, 0, "before", null), "sent");
 
   await first.ch.webSocketMessage(chris, '{"t":"private","on":true}');
   const told = { t: "private", on: true, who: 2, name: "Chris" };
@@ -23,7 +24,7 @@ test("the mode survives a fresh Channel instance", async () => {
   const later = await fresh.join("Later");
   assert.equal(later.sent[0].t, "joined");
   assert.equal(later.sent[0].private, true);
-  assert.equal(await fresh.ch.transcript(1, 1, "hush"), "private");
+  assert.equal(await fresh.ch.transcript(1, 1, "hush", null), "private");
   assert.ok(!later.sent.some((m) => m.t === "transcript"));
 
   await fresh.ch.webSocketMessage(later, '{"t":"private","on":false}');
