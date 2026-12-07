@@ -111,3 +111,18 @@ test("the local-only /admin API, for scripts with the test token, is as before",
   assert.equal(await w.call(`/admin/channels/${ref}`, { token: TOKEN, method: "PATCH", rawBody: '{"archived":true}' }).then(status), 200, "a script's body, with no Content-Type");
   assert.equal(await w.call(`/admin/channels/${ref}`, { token: TOKEN, method: "DELETE" }).then(status), 204);
 });
+
+test("a page on this machine gets CORS only when the admin placeholder is on (wrangler dev); the site always does (#571)", async () => {
+  const routes = ["/transcribe", "/transcripts", "/radio/pair", "/radio/sign-out", "/radio/channels", "/radio/push", "/beta/apply"];
+  const allow = async (w, path, origin) =>
+    (await w.call(path, { method: "OPTIONS", headers: { Origin: origin, "Access-Control-Request-Method": "POST" } })).headers.get("Access-Control-Allow-Origin");
+  const local = world();
+  const deployed = world({ ADMIN_PLACEHOLDER: undefined });
+  for (const path of routes) {
+    for (const origin of ["http://localhost:8000", "http://127.0.0.1:5500", "http://localhost"]) {
+      assert.equal(await allow(local, path, origin), origin, `${path} from ${origin}, in development`);
+      assert.equal(await allow(deployed, path, origin), null, `${path} from ${origin}, deployed`);
+    }
+    assert.equal(await allow(deployed, path, SITE), SITE, `${path} from the site, deployed`);
+  }
+});

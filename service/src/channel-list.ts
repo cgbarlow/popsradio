@@ -41,8 +41,8 @@ export interface ChannelList {
 }
 
 /** CORS for the site's pages, as /radio/pair has it (src/radio.ts). */
-function cors(request: Request): Record<string, string> {
-  const origin = allowedOrigin(request.headers.get("Origin"));
+function cors(request: Request, env: Env): Record<string, string> {
+  const origin = allowedOrigin(request.headers.get("Origin"), env);
   return origin
     ? {
         "Access-Control-Allow-Origin": origin,
@@ -54,8 +54,8 @@ function cors(request: Request): Record<string, string> {
     : { Vary: "Origin" };
 }
 
-const json = (request: Request, body: object, status = 200, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...cors(request), ...headers } });
+const json = (request: Request, env: Env, body: object, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...cors(request, env), ...headers } });
 
 /** The Radio's answer, given its Account's Channels in order. */
 export function listFor(radio: PairedRadio, channels: ChannelEntry[]): ChannelList {
@@ -137,18 +137,18 @@ export async function changed(env: Env, account: string, change: () => Promise<R
 
 /** GET /radio/channels: the signed Radio's Channel list, from its own Account. */
 export async function radioChannels(request: Request, env: Env): Promise<Response> {
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
-  if (request.method !== "GET") return json(request, { error: "GET only" }, 405, { Allow: "GET, OPTIONS" });
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request, env) });
+  if (request.method !== "GET") return json(request, env, { error: "GET only" }, 405, { Allow: "GET, OPTIONS" });
   const signed = byKey(await identify(request, env));
-  if ("error" in signed) return json(request, { error: signed.error }, signed.status);
+  if ("error" in signed) return json(request, env, { error: signed.error }, signed.status);
   const account = await accountOf(signed.who, env);
-  if (account === null) return json(request, { error: "Not paired" }, 403); // the key left its Account since the check
+  if (account === null) return json(request, env, { error: "Not paired" }, 403); // the key left its Account since the check
   const reg = registerOf(env, account);
   // In place of the list, never 404 or `archived` (#447, RFC 0008): the Radio keeps its list and waits.
-  if (await reg.closed()) return json(request, { error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
-  if (!(await reg.allowList(signed.who.key, LIST_MS))) return json(request, { error: "Too many" }, 429, { "Retry-After": "1" });
+  if (await reg.closed()) return json(request, env, { error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
+  if (!(await reg.allowList(signed.who.key, LIST_MS))) return json(request, env, { error: "Too many" }, 429, { "Retry-After": "1" });
   const answer = listFor(signed.radio, await reg.list());
   const etag = await etagOf(answer);
-  if (unchanged(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers: { ETag: etag, ...cors(request) } });
-  return json(request, answer, 200, { ETag: etag });
+  if (unchanged(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers: { ETag: etag, ...cors(request, env) } });
+  return json(request, env, answer, 200, { ETag: etag });
 }
