@@ -52,7 +52,7 @@
 // part way is started again from its row, to the same new object, and loses nothing.
 
 import { DurableObject } from "cloudflare:workers";
-import { DELETE_MS } from "./clock.ts";
+import { DELETE_MS, FORGET_MS } from "./clock.ts";
 import { EMAILS_A_DAY } from "./outbox.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
 import { ELSEWHERE_COUNTS_WITH_PUSHES, familyOf, isQuiet, PUSH_LIMIT, startsQuietTimer, wants, wantsElsewhere } from "./push-rules.ts";
@@ -240,6 +240,10 @@ const DELETING = 2;
 const ACCOUNT_MOVED = "account:moved-in";
 // Who the record of changes names for what the service does by itself.
 const SYSTEM = "system";
+/** What the record of changes says, FORGET_DAYS on, in place of the email of someone no longer in the Account. */
+export const FORMER_PERSON = "a former Person";
+/** The entries whose `name` is a Person's email, or an Invite's: the rest name a Channel, a Radio or the Account. */
+const NAMES_A_PERSON: Action[] = ["added", "role changed", "left", "removed", "changed Person Channels", "invite made", "invite sent", "invite revoked", "invite used"];
 
 interface ChangeRow {
   at: number;
@@ -664,6 +668,7 @@ export class Account extends DurableObject<Env> {
   /** One entry about an Invite (#338): `email` is who it is for, `role` the role it gives. */
   noteInvite(by: string, action: InviteAction, email: string, role: Role): void {
     this.record(by, action, { name: email.toLowerCase(), role });
+    this.scheduleForget(); // an email that never joins leaves the record of changes FORGET_DAYS on
   }
 
   /**
@@ -719,7 +724,9 @@ export class Account extends DurableObject<Env> {
     this.sql.exec("DELETE FROM people WHERE who = ?", who);
     this.sql.exec("DELETE FROM person_channels WHERE who = ?", who);
     this.record(by, by === who ? "left" : "removed", by === who ? { name: who } : { name: who, role: was });
-    return { radios: this.radios.removeOf(who, by) };
+    const radios = this.radios.removeOf(who, by);
+    this.scheduleForget(); // their email leaves the record of changes FORGET_DAYS on
+    return { radios };
   }
 
   /**
@@ -1250,16 +1257,44 @@ export class Account extends DurableObject<Env> {
       c.minutes ?? null,
       c.region ?? null,
     );
-    const what = c.region !== undefined
-      ? c.name === undefined ? `${c.from ?? "none"} -> ${c.region}` : c.from !== undefined ? `${c.ref} ${c.name} ${c.from} -> ${c.region}` : `${c.name} in ${c.region}`
-      : c.minutes !== undefined
-      ? `${c.from} -> ${c.minutes} minutes`
-      : c.order
-      ? `${c.ref ? `${c.ref} ${c.name}: ` : ""}${c.order.join(", ")}`
-      : c.role !== undefined
-        ? c.from !== undefined ? `${c.name} ${c.from} -> ${c.role}` : `${c.name} as ${c.role}`
-        : [c.ref, c.from !== undefined ? `${c.from} -> ${c.name}` : c.name, c.person && `of ${c.person}`].filter((x) => x !== undefined).join(" ");
-    console.log(`portal change: ${admin} ${action}${what ? ` ${what}` : ""}`);
+    // The log says what was done and to which ref, never who did it or any name or email:
+    // those stay in the record, which only the Account's Owners and Admins read.
+    console.log(`portal change: ${action}${c.ref ? ` ${c.ref}` : ""}`);
+  }
+
+  /**
+   * Forgets the emails of those no longer in the Account (removed, left, or invited and
+   * never joined) in every entry of the record of changes FORGET_DAYS old or more: each
+   * becomes FORMER_PERSON. What was done, and to which Channel or Radio, stays.
+   */
+  private forgetFormer(now: number): void {
+    const before = now - FORGET_MS;
+    const gone = "NOT IN (SELECT who FROM people)";
+    this.sql.exec(`UPDATE audit SET admin = ? WHERE at <= ? AND admin LIKE '%@%' AND lower(admin) ${gone}`, FORMER_PERSON, before);
+    this.sql.exec(`UPDATE audit SET person = ? WHERE at <= ? AND person LIKE '%@%' AND lower(person) ${gone}`, FORMER_PERSON, before);
+    this.sql.exec(
+      `UPDATE audit SET name = ? WHERE at <= ? AND action IN (${NAMES_A_PERSON.map(() => "?").join(", ")}) AND name LIKE '%@%' AND lower(name) ${gone}`,
+      FORMER_PERSON, before, ...NAMES_A_PERSON,
+    );
+  }
+
+  /** Sets the alarm for when the next email of someone no longer in the Account is due to go from the record of changes, if any is. */
+  private scheduleForget(): void {
+    const gone = "NOT IN (SELECT who FROM people)";
+    const first = this.sql
+      .exec<{ at: number | null }>(
+        `SELECT MIN(at) AS at FROM audit WHERE (admin LIKE '%@%' AND lower(admin) ${gone}) OR (person LIKE '%@%' AND lower(person) ${gone})
+           OR (action IN (${NAMES_A_PERSON.map(() => "?").join(", ")}) AND name LIKE '%@%' AND lower(name) ${gone})`,
+        ...NAMES_A_PERSON,
+      )
+      .one().at;
+    if (first !== null) void this.ctx.storage.setAlarm(first + FORGET_MS);
+  }
+
+  /** The alarm: forgets the emails that are due to go from the record of changes, then waits for the next. */
+  async alarm(): Promise<void> {
+    this.forgetFormer(Date.now());
+    this.scheduleForget();
   }
 
   private byName(name: string): Row | undefined {

@@ -76,7 +76,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Deletion, Role } from "./account.ts";
 import { Radios, newRef, type CodeEntry, type PairAnswer, type Waiting } from "./radios.ts";
-import { INVITE_MS, ERASE_MS, DELETE_MS, now } from "./clock.ts";
+import { INVITE_MS, ERASE_MS, DELETE_MS, FORGET_MS, now } from "./clock.ts";
 import { hashOf, newToken } from "./random.ts";
 import type { Answers, Application, ApplicationAction, Note, RecordEntry, Status, Summary } from "./beta.ts";
 import { accessGroupOf, stewardEmails } from "./access-group.ts";
@@ -179,6 +179,16 @@ const HOUR_MS = 60 * 60 * 1000;
 const SIGN_IN_MS = 2000;
 /** The statuses a Steward may approve or decline from (#332). */
 const DECIDABLE: readonly Status[] = ["new", "approved", "declined"];
+/**
+ * The statuses whose Applications are erased ERASE_DAYS after their status last changed
+ * (#332): declined, withdrawn, and joined, whose applicant's Account by then holds all it
+ * needs of them (beta.html: "If you join, we keep only what your group's Account needs").
+ */
+const ERASED: readonly Status[] = ["declined", "withdrawn", "joined"];
+/** When an Invite stopped being any use: when it was used or revoked, or else when it expires. */
+const INVITE_ENDED = "COALESCE(used, revoked, expires)";
+/** An Invite still out for an Application that is invited: a Steward may resend or revoke it, even expired. */
+const STILL_INVITED = "(used IS NULL AND revoked IS NULL AND application IS NOT NULL AND application IN (SELECT id FROM applications WHERE status = 'invited'))";
 
 interface ApplicationRow {
   id: string;
@@ -201,7 +211,7 @@ const applicationOf = (r: ApplicationRow): Application => ({
  * What an Application keeps once its applicant has joined (#336, spec #327: "on joining,
  * only what the new Account needs is kept"): the Account needs none of it (its Owner's
  * email is in `persons`), so only what the Beta list shows a Steward. The rest, such as
- * their hopes, ages and languages, is erased.
+ * their hopes, ages and languages, is erased; and the whole Application ERASE_DAYS later.
  */
 const KEPT = ["name", "email", "country", "city", "group", "size"] as const satisfies readonly (keyof Summary)[];
 
@@ -443,7 +453,7 @@ export class Directory extends DurableObject<Env> {
    */
   sweep(now: number): number {
     const due = this.sql
-      .exec<{ id: string }>("SELECT id FROM applications WHERE status IN ('declined', 'withdrawn') AND status_at <= ?", now - ERASE_MS)
+      .exec<{ id: string }>(`SELECT id FROM applications WHERE status IN (${ERASED.map((s) => `'${s}'`).join(", ")}) AND status_at <= ?`, now - ERASE_MS)
       .toArray();
     for (const { id } of due) {
       this.sql.exec("DELETE FROM beta_notes WHERE application = ?", id);
@@ -452,7 +462,19 @@ export class Directory extends DurableObject<Env> {
       this.sql.exec("DELETE FROM applications WHERE id = ?", id);
       this.record(now, "service", "erased", id);
     }
+    this.forgetEmails(now);
     return due.length;
+  }
+
+  /**
+   * Forgets the emails nothing needs any more, FORGET_DAYS after that (see clock.ts): every
+   * Invite used, revoked or expired that long ago, except an expired one whose Application
+   * is still invited, which a Steward may yet resend or revoke; and the emails in each
+   * `access synced` entry that old, which keeps only that it synced.
+   */
+  private forgetEmails(now: number): void {
+    this.sql.exec(`DELETE FROM invites WHERE ${INVITE_ENDED} <= ? AND NOT ${STILL_INVITED}`, now - FORGET_MS);
+    this.sql.exec("UPDATE steward_record SET emails = NULL WHERE action = 'access synced' AND emails IS NOT NULL AND at <= ?", now - FORGET_MS);
   }
 
   /**
@@ -476,10 +498,13 @@ export class Directory extends DurableObject<Env> {
   private async schedule(): Promise<void> {
     const t = now(this.env);
     const app = this.sql
-      .exec<{ at: number | null }>("SELECT MIN(status_at) AS at FROM applications WHERE status IN ('declined', 'withdrawn')")
+      .exec<{ at: number | null }>(`SELECT MIN(status_at) AS at FROM applications WHERE status IN (${ERASED.map((s) => `'${s}'`).join(", ")})`)
       .one().at;
     const account = this.sql.exec<{ at: number | null }>("SELECT MIN(deletion_started) AS at FROM accounts WHERE deletion_started IS NOT NULL AND erased IS NULL").one().at;
-    const due = [app === null ? null : app + ERASE_MS, account === null ? null : account + DELETE_MS];
+    // The emails due to be forgotten (forgetEmails()): an Invite's, and an `access synced` entry's.
+    const invite = this.sql.exec<{ at: number | null }>(`SELECT MIN(${INVITE_ENDED}) AS at FROM invites WHERE NOT ${STILL_INVITED}`).one().at;
+    const synced = this.sql.exec<{ at: number | null }>("SELECT MIN(at) AS at FROM steward_record WHERE action = 'access synced' AND emails IS NOT NULL").one().at;
+    const due = [app === null ? null : app + ERASE_MS, account === null ? null : account + DELETE_MS, ...[invite, synced].map((at) => (at === null ? null : at + FORGET_MS))];
     if (accessGroupOf(this.env) !== null) {
       const sync = this.accessRow().due;
       // A sync due now is a moment on, not a minute: it's the debounce's.
@@ -516,22 +541,29 @@ export class Directory extends DurableObject<Env> {
   /**
    * After a change to who's in an Account or invited: if the group's emails would change,
    * a sync is due ACCESS_DEBOUNCE_MS on, unless one is due already (pending, or a retry's
-   * backoff). Off without a group: says so once.
+   * backoff). Off without a group: says so once. Either way the alarm is set again, since
+   * a change to an Invite changes when its email is due to be forgotten.
    */
   private async accessChanged(): Promise<void> {
+    this.accessDue();
+    await this.schedule();
+  }
+
+  /** accessChanged()'s check: makes a sync due, if one is needed; whether it did. */
+  private accessDue(): boolean {
     if (accessGroupOf(this.env) === null) {
       if (!toldAccessOff) console.log("Access group sync is off: no CF_ACCESS_API_TOKEN, CF_ACCOUNT_ID and ACCESS_GROUP_ID (#490)");
       toldAccessOff = true;
-      return;
+      return false;
     }
     const t = now(this.env);
     const row = this.accessRow();
-    if (row.synced === JSON.stringify(this.accessEmails(t))) return;
+    if (row.synced === JSON.stringify(this.accessEmails(t))) return false;
     // A sync due sooner stays; one due later (a retry's backoff) is brought forward, so a
     // Person added during a failure waits seconds, not an hour. Failures still back off.
-    if (row.due !== null && row.due <= t + ACCESS_DEBOUNCE_MS) return;
+    if (row.due !== null && row.due <= t + ACCESS_DEBOUNCE_MS) return false;
     this.sql.exec("UPDATE access_sync SET due = ? WHERE one = 1", t + ACCESS_DEBOUNCE_MS);
-    await this.schedule();
+    return true;
   }
 
   /** The alarm's sync of the Access group at `t`: one at a time. */
@@ -781,7 +813,8 @@ export class Directory extends DurableObject<Env> {
       .toArray()
       .map((r): RecordEntry => {
         const at = new Date(r.at).toISOString();
-        if (r.action === "access synced") return { at, by: "service", action: "access synced", ...(JSON.parse(r.emails!) as { added: string[]; removed: string[] }) };
+        // Its emails are forgotten FORGET_DAYS on (forgetEmails()): then it says only that it synced.
+        if (r.action === "access synced") return { at, by: "service", action: "access synced", ...(r.emails !== null && (JSON.parse(r.emails) as { added: string[]; removed: string[] })) };
         if (r.action === "set quota") return { at, by: r.by, action: "set quota", account: r.account!, minutes: r.minutes!, from: r.from_minutes! };
         if (r.action === "suspended" || r.action === "restored") return { at, by: r.by, action: r.action, account: r.account! };
         // An Account erased (#345) names no Application; an erased Application names no Account.

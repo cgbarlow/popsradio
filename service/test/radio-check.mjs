@@ -19,7 +19,7 @@
 // What it can't see: the service drops a Frame with the wrong version, the wrong sender
 // or over 1,500 bytes before any Member hears it. A Radio that sends those shows up here
 // as missing Frames, or a Turn that ends on `silence`. The Radio's subprotocol offer and
-// its pings go to the service only; the service logs `no subprotocol <name>` for a Radio
+// its pings go to the service only; the service logs `no subprotocol` (by refs only) for a Radio
 // that offers none.
 
 import { fileURLToPath } from "node:url";
