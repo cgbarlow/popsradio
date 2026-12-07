@@ -12,12 +12,11 @@
 // sends. An adapter per kind turns a target and the payload into that kind's request, and
 // says which answers mean the token is gone, so it is forgotten.
 //
-// Adapters: `apns-ptt` and `apns-alert` are real (src/apns.ts). `fcm` (#481) and
-// `webpush` (#480) are placeholders that are never ready, so GET /radio/push leaves them
-// out and nothing is sent to them; each of those tickets replaces its placeholder with an
-// adapter of the same shape. `elsewhere` (#505, src/elsewhere.ts) is not an adapter: it goes
-// on a Radio's own connection, but notify() hands it every event, and it shares the
-// Account's limits and quiet rule. It alone reads the event's `name`, `at` and `text`.
+// Adapters: `apns-ptt` and `apns-alert` are real (src/apns.ts), and so are `fcm`
+// (src/fcm.ts, #481) and `webpush` (src/webpush.ts, #480). `elsewhere` (#505,
+// src/elsewhere.ts) is not an adapter: it goes on a Radio's own connection, but notify()
+// hands it every event, and it shares the Account's limits and quiet rule. It alone reads
+// the event's `name`, `at` and `text`.
 //
 // A test stands in for every kind with PUSH_TEST, a recorder that answers as the test says,
 // so the rules are tested with neither Apple nor Google. The older APNS stand-in still
@@ -25,8 +24,10 @@
 
 import { alertSenderOf, senderOf } from "./apns.ts";
 import { tellElsewhere } from "./elsewhere.ts";
+import { fcmAdapter } from "./fcm.ts";
 import type { KeptPush, PushKind } from "./radios.ts";
 import { registerOf } from "./which-account.ts";
+import { WEBPUSH } from "./webpush.ts";
 
 /** The push payload (RFC 0009), the same for every kind. Nothing else, ever. */
 export interface PushPayload {
@@ -98,21 +99,12 @@ const apnsAlert: PushAdapter = {
   gone: apnsGone,
 };
 
-/** A kind whose adapter isn't built yet: never ready, so never chosen. Its `gone` is the spec's already. */
-const notYet = (gone: PushAdapter["gone"]): PushAdapter => ({
-  ready: () => false,
-  send: async () => ({ status: 0, reason: "no adapter" }),
-  gone,
-});
-
 /** Every kind's adapter, in the spec's order. */
 export const ADAPTERS: Record<PushKind, PushAdapter> = {
   "apns-ptt": apnsPtt,
   "apns-alert": apnsAlert,
-  // #481: 404 UNREGISTERED, or 403 SENDER_ID_MISMATCH. Not 400 INVALID_ARGUMENT, which is usually ours.
-  fcm: notYet((a) => (a.status === 404 && a.reason === "UNREGISTERED") || (a.status === 403 && a.reason === "SENDER_ID_MISMATCH")),
-  // #480: 404 for an expired subscription, 410 for one the browser dropped.
-  webpush: notYet((a) => a.status === 404 || a.status === 410),
+  fcm: fcmAdapter, // src/fcm.ts (#481)
+  webpush: WEBPUSH, // src/webpush.ts (#480)
 };
 
 /** The adapter that sends `kind` here: the test adapter if one stands in, otherwise the kind's own. */

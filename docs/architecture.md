@@ -14,7 +14,7 @@ When a change alters the architecture, this page and its diagrams change in the 
 
 There are two hosts. `popsradio.chrisbarlow.nz` is the site: plain HTML, CSS and JavaScript on GitHub Pages ([`CNAME`](../CNAME)), with no build step, published when a change is merged to `main`. Cloudflare proxies that name, so two Cloudflare Access apps can stand in front of parts of it, and Worker routes can send two paths to the Channel service. `pops-api.chrisbarlow.nz` is the Channel service's own custom domain, where Radios join Channels and make their signed requests.
 
-The Channel service is one Cloudflare Worker, `popsradio-channel` ([`service/wrangler.jsonc`](../service/wrangler.jsonc)), with three kinds of Durable Object, all stored in SQLite. It calls Workers AI for Transcripts, Apple's push service (APNs) to wake a phone when a Turn starts ([RFC 0005](rfcs/0005-waking-a-radio.md)), Cloudflare Turnstile to check a beta Application, Cloudflare's API to keep the Access group "Pop's Radio people" in step with who is in an Account ([#490](https://github.com/cgbarlow/popsradio/issues/490)), with the secret `CF_ACCESS_API_TOKEN`, and Mailjet's Send API v3.1 to send its emails: Invites and "You've been added" ([`service/src/outbox.ts`](../service/src/outbox.ts), #496). There is no D1, KV or R2, and audio is never stored: a Channel keeps the last Turn's Frames in memory only, for a Radio that comes on late.
+The Channel service is one Cloudflare Worker, `popsradio-channel` ([`service/wrangler.jsonc`](../service/wrangler.jsonc)), with three kinds of Durable Object, all stored in SQLite. It calls Workers AI for Transcripts, Apple's push service (APNs) to wake a phone when a Turn starts ([RFC 0005](rfcs/0005-waking-a-radio.md)) or notify an iPhone, Firebase Cloud Messaging's HTTP v1 API to notify an Android phone ([RFC 0009](rfcs/0009-notifications.md), [`service/src/fcm.ts`](../service/src/fcm.ts), #481), with an access token from Google's OAuth 2.0 token endpoint made from the `FCM_SERVICE_ACCOUNT` secret, browsers' Web Push services (Chrome's, Firefox's, Safari's and Edge's, only those) to notify talk.html of a Turn, with the VAPID key pair as the secrets `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` ([`service/src/webpush.ts`](../service/src/webpush.ts), #480), Cloudflare Turnstile to check a beta Application, Cloudflare's API to keep the Access group "Pop's Radio people" in step with who is in an Account ([#490](https://github.com/cgbarlow/popsradio/issues/490)), with the secret `CF_ACCESS_API_TOKEN`, and Mailjet's Send API v3.1 to send its emails: Invites and "You've been added" ([`service/src/outbox.ts`](../service/src/outbox.ts), #496). There is no D1, KV or R2, and audio is never stored: a Channel keeps the last Turn's Frames in memory only, for a Radio that comes on late.
 
 ```mermaid
 flowchart LR
@@ -37,7 +37,10 @@ flowchart LR
   end
   Pages["GitHub Pages<br/>(the static site)"]
   APNs["Apple push service<br/>(APNs)"]
+  FCM["Firebase Cloud Messaging<br/>(HTTP v1)"]
+  GOAuth["Google OAuth 2.0<br/>token endpoint"]
   Mailjet["Mailjet<br/>(Send API v3.1)"]
+  WebPush["Web Push services<br/>(Chrome, Firefox, Safari, Edge)"]
 
   Person -->|"popsradio.chrisbarlow.nz"| Access
   Person -->|"pages"| Pages
@@ -50,8 +53,13 @@ flowchart LR
   Worker -->|"sync the group<br/>Pop's Radio people"| CFAPI
   CFAPI -->|"who gets past"| Access
   Worker -->|"wake a Radio"| APNs
+  Worker -->|"notify an Android phone"| FCM
+  Worker -->|"access token for FCM"| GOAuth
   Worker -->|"emails"| Mailjet
+  Worker -->|"notify, VAPID,<br/>encrypted"| WebPush
   APNs -.-> IOS
+  FCM -.-> Phone
+  WebPush -.-> Talk
 ```
 
 ## Which request goes where
@@ -92,7 +100,7 @@ All storage is Durable Objects with SQLite (migrations `v1` Channel, `v2` Accoun
 - **One Account object for each Account,** its register: its Channels (reference, name, order, archived, and which Channel object holds each), its Persons and their roles (the truth; the Directory only indexes them), its Radios and their push tokens, its region, its daily quota and usage, whether it is suspended or being deleted, and its record of changes.
 - **One Channel object for each Channel:** the Members on it now, the Floor, the kept Transcripts (each with its Turn's id, #533), whether it is Private, and, in memory only, the last Turn's Frames and the id, Talker's name and end time of the last 20 Turns, for 10 minutes after each one's end, to answer a lookup of a Turn by its id.
 
-The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, Turnstile's secret, Mailjet's key pair, the Access API token, the scripts' service-token ids) are Worker secrets, never in the repo. Each Account's register also counts the emails it sent in the last 24 hours, for the outbox's limit of 20.
+The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, the FCM service account's JSON key (`FCM_SERVICE_ACCOUNT`), the VAPID key pair, Turnstile's secret, Mailjet's key pair, the Access API token, the scripts' service-token ids) are Worker secrets, never in the repo. Each Account's register also counts the emails it sent in the last 24 hours, for the outbox's limit of 20.
 
 ```mermaid
 flowchart LR
@@ -134,7 +142,7 @@ sequenceDiagram
   participant W as Worker
   participant C as Channel object
   participant L as Other Members
-  participant P as APNs
+  participant P as APNs, FCM
   participant WAI as Workers AI
 
   T->>C: {"t":"floor"} (button down, Pre-roll starts)
@@ -257,5 +265,5 @@ The site publishes itself from `main`. The Worker is deployed by hand, with `npm
 
 Planned, not built:
 
-- **Notifications through the push path:** [RFC 0009](rfcs/0009-notifications.md), accepted and folded into [Overline](protocol.md#waking-and-notifying-a-radio) by #517. The notifier, the new kinds' registration and `apns-alert` are built (#479); FCM and Web Push join the outside services the Worker calls when [#481](https://github.com/cgbarlow/popsradio/issues/481) and [#480](https://github.com/cgbarlow/popsradio/issues/480) add the code.
+- **Notifications through the push path:** [RFC 0009](rfcs/0009-notifications.md), accepted and folded into [Overline](protocol.md#waking-and-notifying-a-radio) by #517. The notifier, the new kinds' registration, `apns-alert` (#479), `fcm` (#481) and Web Push (#480) are built; `fcm` sends nothing until a person sets `FCM_SERVICE_ACCOUNT`, and Web Push nothing until `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are set.
 - **Its own domain** before the beta ([#437](https://github.com/cgbarlow/popsradio/issues/437)), in place of the two `chrisbarlow.nz` hosts.
