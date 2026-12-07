@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { radio, makeChannel, pcmFrame, sleep, TOKEN, BASE } from "../service/test/radio.mjs";
 import { playAccess } from "./fake-access.mjs";
+import { pageTools } from "./e2e-page.mjs";
 
 const SHOTS = process.env.SHOTS ?? tmpdir();
 const SITE_PORT = Number(process.env.SITE_PORT ?? 8094);
@@ -88,12 +89,7 @@ ws.onmessage = (e) => {
   if (m.method === "Page.javascriptDialogOpening") { consoleLines.push(`DIALOG ${m.params.message}`); cdp("Page.handleJavaScriptDialog", { accept: true }); }
 };
 const cdp = (method, params = {}) => new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
-const evaluate = async (expr) => (await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
-async function until(expr, ms = 15000) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) { const v = await evaluate(expr).catch(() => null); if (v) return v; }
-  const where = await evaluate(`location.href + "\\n" + document.body.innerText.slice(0, 600)`).catch(() => "?");
-  throw new Error(`timed out waiting for ${expr}\nat ${where}\n${consoleLines.join("\n")}`);
-}
+const { evaluate, until, slowDown } = pageTools(cdp, consoleLines);
 const keyPub = () => evaluate(`new Promise((ok) => { const q = indexedDB.open("popsradio-talk", 1); q.onsuccess = () => { const g = q.result.transaction("keys").objectStore("keys").get("radio"); g.onsuccess = () => ok(g.result?.pub ?? null); }; })`);
 const text = (id) => evaluate(`document.getElementById(${JSON.stringify(id)}).textContent`);
 const shot = (file) => cdp("Page.captureScreenshot", { format: "png" }).then((r) => writeFileSync(join(SHOTS, file), Buffer.from(r.result.data, "base64")));
@@ -101,6 +97,7 @@ const showing = (id) => `!document.getElementById(${JSON.stringify(id)}).hidden`
 
 await cdp("Runtime.enable");
 await cdp("Page.enable");
+await slowDown(log);
 await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
 await cdp("Emulation.setDeviceMetricsOverride", { width: 400, height: 900, deviceScaleFactor: 2, mobile: false });
 await cdp("Page.navigate", { url: PAGE });

@@ -32,6 +32,7 @@ import { radio, makeChannel, pcmFrame, sleep, TOKEN } from "../service/test/radi
 import { testRadio } from "../service/test/pair-radio.mjs";
 import { sendTurn } from "./talk-transcript.js";
 import { SUBPROTOCOL } from "./talk-wire.js";
+import { pageTools } from "./e2e-page.mjs";
 
 const PORT = Number(process.env.PUSH_PORT ?? 8797);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -42,6 +43,12 @@ const SUBSCRIBE_WAIT_MS = Number(process.env.SUBSCRIBE_WAIT_MS ?? 15000);
 const SHOTS = process.env.SHOTS ?? tmpdir();
 const PAGE = `${SITE}/talk.html?base=${BASE}&debug`;
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
+// A stand-in path taken (the stand-in subscription, or DevTools delivering the push): said
+// plainly, and in CI as a warning on the run, so a real hang behind it still shows (#551).
+const fallback = (what) => {
+  log(`FALLBACK: ${what}`);
+  if (process.env.GITHUB_ACTIONS) console.log(`::warning title=talk-notify-e2e fell back::${what}`);
+};
 const admin = (path, init = {}) => fetch(`${BASE}/admin/${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(TOKEN)}`, { ...init, headers: { "Content-Type": "application/json" } });
 
 // Throwaway VAPID keys: made here, given to this wrangler dev only, never written down.
@@ -102,21 +109,14 @@ for (const s of [browser, ws]) {
 }
 const send = (s, method, params = {}) => new Promise((r) => { const k = ++n; pending.set(k, r); s.send(JSON.stringify({ id: k, method, params })); });
 const cdp = (method, params) => send(ws, method, params);
-const evaluate = async (expr) => {
-  const r = await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
-  if (r.result?.exceptionDetails) throw new Error(`${expr}: ${JSON.stringify(r.result.exceptionDetails.exception?.description)}`);
-  return r.result?.result?.value;
-};
-async function until(expr, ms = 15000) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) { const v = await evaluate(expr); if (v) return v; }
-  throw new Error(`timed out waiting for ${expr}\n${consoleLines.join("\n")}`);
-}
+const { evaluate, until, slowDown } = pageTools(cdp, consoleLines);
 const shot = (file) => cdp("Page.captureScreenshot", { format: "png" }).then((r) => writeFileSync(join(SHOTS, file), Buffer.from(r.result.data, "base64")));
 
 // The browser's permission, granted as a person's "Allow" would: the page still asks, on the tap.
 await send(browser, "Browser.grantPermissions", { origin: SITE, permissions: ["notifications"] });
 await cdp("Runtime.enable");
 await cdp("Page.enable");
+await slowDown(log);
 // A subscription whose host isn't on the service's list (Chromium's jmt17.google.com) goes as Chrome's.
 await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
   const toJSON = PushSubscription.prototype.toJSON;
@@ -176,7 +176,7 @@ const scope = await evaluate(`navigator.serviceWorker.getRegistration("talk.html
 const host = await evaluate(`window.__endpointHost ?? null`);
 const standIn = await evaluate(`window.__standIn ?? null`);
 log("2. registered webpush, notify", reg.notify, "for", reg.refs.split(",").length, "Channels | endpoint", new URL(reg.endpoint).hostname + (host ? ` (the browser's was ${host}: sent as Chrome's host, which the service takes)` : ""), "| worker", scope);
-if (standIn) log(`   the browser's own subscribe: ${standIn}. A stand-in subscription was registered in its place, so no push can arrive, and DevTools delivers it`);
+if (standIn) fallback(`the browser's own subscribe: ${standIn}. A stand-in subscription was registered in its place, so no push can arrive, and DevTools delivers it`);
 if (reg.notify !== "words") throw new Error(`registered ${reg.notify}`);
 if ((await evaluate(`Notification.permission`)) !== "granted") throw new Error("no permission");
 await shot("talk-notify-on.png");
@@ -230,7 +230,8 @@ if (!notes) {
   const payload = { ref: elsewhere.ref, event: elsewhere.event, turn: elsewhere.turn };
   // A real push that came meanwhile is closed, so the one checked below is this one's.
   await evaluate(`navigator.serviceWorker.getRegistration("talk.html").then((r) => r.getNotifications()).then((l) => (l.forEach((x) => x.close()), true))`);
-  log(`4. ${standIn ? "a stand-in subscription" : `no push within ${REAL_WAIT_MS / 1000} s`}; delivering`, JSON.stringify(payload), "to", regEvent.scopeURL);
+  log("4. delivering", JSON.stringify(payload), "to", regEvent.scopeURL);
+  fallback(`${standIn ? "a stand-in subscription" : `no push came through the push service within ${REAL_WAIT_MS / 1000} s`}: DevTools' ServiceWorker.deliverPushMessage delivers the service's payload instead`);
   await cdp("ServiceWorker.deliverPushMessage", { origin: SITE, registrationId: regEvent.registrationId, data: JSON.stringify(payload) });
   notes = await until(shown, 10000);
 }
