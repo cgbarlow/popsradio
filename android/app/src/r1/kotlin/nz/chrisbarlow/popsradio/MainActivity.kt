@@ -45,16 +45,12 @@ import java.time.LocalDate
  * list, by reference, and the wheel follows the list's order. Its name is the one the Admin
  * gave it.
  *
- * The microphone source can be set once over adb, and is remembered:
- *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es mic voice
- *
- * In a debug build, the Channel service can be another one, such as `wrangler dev` on the laptop
- * (`default` goes back to the built-in one). Remembered too:
- *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es service ws://192.168.178.141:8803
- *
- * Which codec it sends (#55, [SendCodec]) is set the same way, and takes effect from the next press:
- *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es codec 1   # Opus
- *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es codec 0   # raw PCM, the default
+ * Its test settings, the microphone source, the send codec (#55, [SendCodec]) and, in a debug
+ * build, the Channel service, are set only over adb, and remembered ([AdbSettings], #557):
+ *   adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver --es mic voice
+ *   adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver --es service ws://127.0.0.1:8803
+ *   adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver --es codec 1   # Opus
+ * This activity is exported, as the launcher's, so the same extras on an intent to it are ignored.
  */
 class MainActivity : Activity(), ChannelClient.Events {
 
@@ -77,7 +73,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private lateinit var cues: CuePlayer // the Talker's chirp, buzz and busy tone (#46)
 
     private var mic = DEFAULT_MIC
-    /** The Channel service: the built-in one, or a debug build's `--es service`. */
+    /** The Channel service: the built-in one, or a debug build's, set over adb ([AdbSettings]). */
     private var serviceUrl = BuildConfig.SERVICE_URL
     private lateinit var keys: RadioKeys
     /** Pairing and the Channel list (#208), signed with the Radio key. Its requests run on [net]. */
@@ -115,29 +111,34 @@ class MainActivity : Activity(), ChannelClient.Events {
         // through RadioService, and a heard Turn or the side button wakes it.
         setShowWhenLocked(true)
         keys = RadioKeys(this)
-        applyExtras(intent)
+        applySettings(intent)
         buildUi()
         cues = CuePlayer()
         RadioService.button = { down -> if (down) pressed() else released() }
+        AdbSettingsReceiver.changed = { if (applySettings(null)) serviceChanged() }
     }
 
     override fun onDestroy() {
         offChannel()
         net.shutdownNow()
         RadioService.button = null
+        AdbSettingsReceiver.changed = null
         cues.release()
         super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (applyExtras(intent)) {
-            offChannel()
-            channels = emptyList(); ref = null // another service's Channels
-            closed.opened() // and its own Accounts
-            refresh()
-            fetchList("the Channel service changed")
-        }
+        if (applySettings(intent)) serviceChanged()
+    }
+
+    /** Starts again from the new Channel service's Channel list. */
+    private fun serviceChanged() {
+        offChannel()
+        channels = emptyList(); ref = null // another service's Channels
+        closed.opened() // and its own Accounts
+        refresh()
+        fetchList("the Channel service changed")
     }
 
     override fun onStart() {
@@ -214,31 +215,26 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     /**
-     * Reads the adb extras and remembers them. Says whether the Channel service changed, which
-     * starts again from the Channel list. A new microphone source rejoins the same Channel.
+     * Reads the remembered test settings, which only adb sets ([AdbSettingsReceiver], #557). Says
+     * whether the Channel service changed, which starts again from the Channel list. A new
+     * microphone source rejoins the same Channel. The extras on an [intent] to this exported
+     * activity are ignored, since any app can send one.
      */
-    private fun applyExtras(i: Intent): Boolean {
+    private fun applySettings(intent: Intent?): Boolean {
+        intent?.let { i ->
+            val e = AdbSettings.edits(AdbSettings.Entry.LAUNCHER, BuildConfig.DEBUG) { i.getStringExtra(it) }
+            for (k in e.ignored) Log.w(TAG, "Ignoring --es $k on an intent to the radio screen: set it over adb with am broadcast -n $packageName/.AdbSettingsReceiver")
+        }
         val prefs = getSharedPreferences("radio", MODE_PRIVATE)
         val before = mic
-        // A debug build only: the built-in service is the only one a release build talks to.
-        if (BuildConfig.DEBUG) i.getStringExtra("service")?.let {
-            if (it == "default") prefs.edit().remove("service").apply() else prefs.edit().putString("service", it.trimEnd('/')).apply()
-        }
-        val service = (if (BuildConfig.DEBUG) prefs.getString("service", null) else null) ?: BuildConfig.SERVICE_URL
+        val service = AdbSettings.service(BuildConfig.DEBUG, prefs.getString(AdbSettings.SERVICE, null), BuildConfig.SERVICE_URL)
         val serviceChanged = !::link.isInitialized || service != serviceUrl
         if (serviceChanged) {
             serviceUrl = service
             link = RadioLink(serviceUrl, keys, OkHttpLink())
             Log.i(TAG, "Channel service: $serviceUrl")
         }
-        i.getStringExtra("mic")?.let { prefs.edit().putString("mic", it).apply() }
-        mic = prefs.getString("mic", null) ?: DEFAULT_MIC
-        // The send-codec switch (#55): takes effect from the next press, so no restart is needed.
-        i.getStringExtra(SendCodec.PREF)?.let { s ->
-            val c = SendCodec.parse(s)
-            if (c == null) Log.w(ChannelClient.TAG, "Ignoring --es codec $s: use 0 or 1")
-            else prefs.edit().putInt(SendCodec.PREF, c).apply()
-        }
+        mic = prefs.getString(AdbSettings.MIC, null)?.takeIf { it in AdbSettings.MICS } ?: DEFAULT_MIC
         val codec = SendCodec.remembered(prefs.getInt(SendCodec.PREF, SendCodec.DEFAULT))
         if (codec != sendCodec) Log.i(ChannelClient.TAG, "Send codec: ${SendCodec.describe(codec)}, from the next press")
         sendCodec = codec
@@ -253,7 +249,7 @@ class MainActivity : Activity(), ChannelClient.Events {
      */
     private var micIn: MicSource? = null
 
-    /** The codec this R1's Turns go out in (#55, [SendCodec]): codec 0 unless `--es codec 1`. Set on the main thread. */
+    /** The codec this R1's Turns go out in (#55, [SendCodec]): codec 0 unless set to 1 over adb. Set on the main thread. */
     @Volatile private var sendCodec = SendCodec.DEFAULT // read by the encoder-preparing thread too
 
     private fun micSource() = when (mic) {
