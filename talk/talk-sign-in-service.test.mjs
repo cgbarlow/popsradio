@@ -23,11 +23,11 @@ const reachable = await fetch(BASE).then(() => true, () => false);
 const access = reachable ? await playAccess({ certsPort: Number(process.env.CERTS_PORT ?? 8798) }).catch(() => null) : null;
 after(() => access?.close());
 
-/** The Portal API as the first Account's Owner. */
+/** The Portal API as the first Account's Owner. Every change says JSON, body or not, as the Portal does. */
 async function portal(path, method = "GET", body) {
   const r = await fetch(`${BASE}/portal/api${path}`, {
     method,
-    headers: { "Cf-Access-Jwt-Assertion": await access.token(access.PORTAL_AUD, access.OWNER), ...(body !== undefined && { "Content-Type": "application/json" }) },
+    headers: { "Cf-Access-Jwt-Assertion": await access.token(access.PORTAL_AUD, access.OWNER), ...(method !== "GET" && { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
