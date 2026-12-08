@@ -1,9 +1,10 @@
-// The Line, on a Line up Channel (RFC 0013, #688; protocol "The Line"): a `floor` with
-// `line:true` from a Member that is not open, while another holds the Floor, joins the back of
-// the Line and `line` goes to everyone; a repeat changes nothing; the sixth is `denied`; a
-// `floor` without `line:true`, or from an open Member, is `denied`; no `yield`. `end` or a
-// close takes a Member out. When a Turn ends, for any reason, the first in the Line is granted
-// at once, before any retake hold, then `line` with the rest. Changing to Break in answers each
+// The Line, on a Line up Channel (RFC 0013, #688, and RFC 0014, #722; protocol "The Line"): a
+// `floor` with `line:true`, from a Member open or not, while another holds the Floor, joins the
+// back of the Line and `line` goes to everyone; a repeat changes nothing; the sixth is `denied`;
+// a `floor` without `line:true` is `denied`; no `yield`. `end`, an `open` either way, or a close
+// takes a Member out. When a Turn ends, for any reason, the first in the Line is granted at once,
+// before any retake hold, with `within`, then `line` with the rest. A Turn from the Line waits
+// 5 s for its first Frame, and its `turn` push goes at that Frame. Changing to Break in answers each
 // waiter `denied`, then `line` `[]`, then `turns`. `joined` carries `line`. On a Break in
 // Channel `line:true` changes nothing: open-floor.test.mjs and the others pass unchanged.
 import { test, mock, beforeEach, afterEach } from "node:test";
@@ -11,7 +12,7 @@ import assert from "node:assert/strict";
 import { channel } from "./fake-channel.mjs";
 import { frame } from "./radio.mjs";
 
-const { LIMIT_MS, SILENCE_MS, LINE_MOST, RETAKE_HOLD_MS } = await import("../src/channel.ts");
+const { LIMIT_MS, OPEN_LIMIT_MS, SILENCE_MS, LINE_MOST, LINE_WITHIN_MS, RETAKE_HOLD_MS } = await import("../src/channel.ts");
 
 beforeEach(() => mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 }));
 afterEach(() => mock.timers.reset());
@@ -29,6 +30,8 @@ const END = '{"t":"end"}';
 const open = (on) => JSON.stringify({ t: "open", on });
 const line = (...order) => ({ t: "line", order });
 const joinedOf = (ws) => ws.sent.find((m) => m.t === "joined");
+/** `granted` for a Turn from the Line (RFC 0014): with `within`. */
+const GRANTED_FROM_LINE = { t: "granted", limit: LIMIT_MS, within: 5000 };
 
 /** `names` on a Channel, Line up unless `mode` says; the Members' sockets in `ws`, by name too. */
 async function world(names = ["Pop", "Sam", "Kit"], mode = "line-up") {
@@ -89,12 +92,12 @@ test("a floor without line:true during a Turn is denied, and joins nothing", asy
   assert.deepEqual(said(kit), [{ t: "end", who: 1, reason: "end" }], "no one is granted");
 });
 
-test("a floor from an open Member is denied, line:true or not", async () => {
+test("a plain floor from an open Member is denied, and joins nothing", async () => {
   const { ch, pop, sam, kit, clear } = await world();
   await ch.webSocketMessage(sam, open(true));
   await ch.webSocketMessage(pop, FLOOR);
   clear();
-  await ch.webSocketMessage(sam, LINE);
+  await ch.webSocketMessage(sam, FLOOR);
   assert.deepEqual(said(sam), [{ t: "denied", who: 1 }]);
   assert.deepEqual(said(kit), []);
 });
@@ -129,7 +132,7 @@ async function waiting() {
 
 function passed(w, reason) {
   const end = { t: "end", who: 1, reason };
-  assert.deepEqual(said(w.sam), [end, { t: "granted", limit: LIMIT_MS }, line(3)]);
+  assert.deepEqual(said(w.sam), [end, GRANTED_FROM_LINE, line(3)]);
   assert.deepEqual(said(w.kit), [end, { t: "talking", who: 2, limit: LIMIT_MS }, line(3)]);
   assert.deepEqual(said(w.nan), [end, { t: "talking", who: 2, limit: LIMIT_MS }, line(3)]);
 }
@@ -164,7 +167,7 @@ test("left: the Talker's connection closes and the first in the Line is granted"
   await w.ch.webSocketClose(w.pop, 1000, "");
   const end = { t: "end", who: 1, reason: "left" };
   const gone = { t: "member", id: 1, name: "Pop", present: false };
-  assert.deepEqual(said(w.sam), [end, { t: "granted", limit: LIMIT_MS }, line(3), gone]);
+  assert.deepEqual(said(w.sam), [end, GRANTED_FROM_LINE, line(3), gone]);
   assert.deepEqual(said(w.kit), [end, { t: "talking", who: 2, limit: LIMIT_MS }, line(3), gone]);
 });
 
@@ -175,7 +178,7 @@ test("the Line's Turn is a Turn like any other: its Frames go out, and silence p
   assert.equal(w.nan.sent.filter((m) => m instanceof ArrayBuffer).length, 1, "Sam's Frame is forwarded");
   w.clear();
   await tick(SILENCE_MS);
-  assert.deepEqual(said(w.kit), [{ t: "end", who: 2, reason: "silence" }, { t: "granted", limit: LIMIT_MS }, line()]);
+  assert.deepEqual(said(w.kit), [{ t: "end", who: 2, reason: "silence" }, GRANTED_FROM_LINE, line()]);
 });
 
 test("the ended Talker pressing again joins the back of the Line, with no retake hold", async () => {
@@ -191,7 +194,7 @@ test("the last in the Line granted leaves an empty line; the next Turn's end gra
   await w.ch.webSocketMessage(w.pop, FLOOR);
   await w.ch.webSocketMessage(w.sam, LINE);
   await w.ch.webSocketMessage(w.pop, END);
-  assert.deepEqual(said(w.sam).slice(-2), [{ t: "granted", limit: LIMIT_MS }, line()]);
+  assert.deepEqual(said(w.sam).slice(-2), [GRANTED_FROM_LINE, line()]);
   w.clear();
   await w.ch.webSocketMessage(w.sam, END);
   assert.deepEqual(said(w.kit), [{ t: "end", who: 2, reason: "end" }]);
@@ -218,7 +221,7 @@ test("end from a Member in the Line takes it out: line to everyone", async () =>
   await w.ch.webSocketMessage(w.sam, END);
   for (const s of [w.pop, w.sam, w.kit, w.nan]) assert.deepEqual(said(s), [line(3)]);
   await w.ch.webSocketMessage(w.pop, END);
-  assert.deepEqual(said(w.kit).slice(-2), [{ t: "granted", limit: LIMIT_MS }, line()]);
+  assert.deepEqual(said(w.kit).slice(-2), [GRANTED_FROM_LINE, line()]);
   assert.ok(!said(w.sam).some((m) => m.t === "granted"));
 });
 
@@ -289,4 +292,211 @@ test("on a Break in Channel line:true changes nothing: denied during a pressed T
   w.clear();
   await w.ch.webSocketMessage(w.sam, END);
   assert.deepEqual(said(w.pop), [{ t: "end", who: 2, reason: "end" }]);
+});
+
+// RFC 0014 (#722): tap to line up, open Members in the Line, and 5 s for a Turn from the Line.
+
+test("a Turn from the Line waits 5 s for its first Frame", () => assert.equal(LINE_WITHIN_MS, 5000));
+
+test("a floor with line:true from an open Member during another's Turn joins the Line", async () => {
+  const { ch, pop, sam, kit, clear } = await world();
+  await ch.webSocketMessage(sam, open(true));
+  await ch.webSocketMessage(pop, FLOOR);
+  clear();
+  await ch.webSocketMessage(sam, LINE);
+  for (const w of [pop, sam, kit]) assert.deepEqual(said(w), [line(2)]);
+});
+
+test("the sixth in the Line is denied, open or not: the cap counts everyone", async () => {
+  const names = ["Pop", "A", "B", "C", "D", "E", "F", "G"];
+  const { ch, ws, clear } = await world(names);
+  for (const w of [ws[1], ws[3], ws[7]]) await ch.webSocketMessage(w, open(true));
+  await ch.webSocketMessage(ws[0], FLOOR);
+  for (const w of ws.slice(1, 6)) await ch.webSocketMessage(w, LINE);
+  clear();
+  await ch.webSocketMessage(ws[6], LINE);
+  await ch.webSocketMessage(ws[7], LINE);
+  assert.deepEqual(said(ws[6]), [{ t: "denied", who: 1 }]);
+  assert.deepEqual(said(ws[7]), [{ t: "denied", who: 1 }]);
+  for (const w of ws.slice(0, 6)) assert.deepEqual(said(w), [], "no line: it did not change");
+});
+
+test("a waiter that sends nothing after joining stays in the Line, and is granted when the Turn ends", async () => {
+  const w = await waiting();
+  for (let s = 1; s <= 30; s++) {
+    await tick(1000);
+    await w.ch.webSocketMessage(w.pop, f(1, 5, s));
+  }
+  assert.ok(![w.sam, w.kit].some((s) => said(s).some((m) => m.t === "line")), "nobody left the Line");
+  w.clear();
+  await w.ch.webSocketMessage(w.pop, END);
+  passed(w, "end");
+});
+
+test("granted has within only on a Turn from the Line: none on a pressed grant of a free Floor, nor on Break in", async () => {
+  const w = await world();
+  await w.ch.webSocketMessage(w.pop, FLOOR);
+  assert.deepEqual(said(w.pop), [{ t: "granted", limit: LIMIT_MS }]);
+  const b = await world(["Pop", "Sam"], "break-in");
+  await b.ch.webSocketMessage(b.pop, LINE);
+  await b.ch.webSocketMessage(b.sam, open(true));
+  await b.ch.webSocketMessage(b.pop, END);
+  await tick(RETAKE_HOLD_MS);
+  await b.ch.webSocketMessage(b.sam, LINE);
+  const grants = [...said(b.pop), ...said(b.sam)].filter((m) => m.t === "granted");
+  assert.equal(grants.length, 2);
+  for (const g of grants) assert.ok(!("within" in g), "no within on Break in");
+});
+
+test("a Turn from the Line with no Frame ends silence at 5 s, not 1.5 s; the next is granted with within; the one that missed is out", async () => {
+  const w = await waiting();
+  await w.ch.webSocketMessage(w.pop, END);
+  w.clear();
+  await tick(SILENCE_MS);
+  assert.deepEqual(said(w.sam), [], "still Sam's Turn at 1.5 s");
+  await tick(LINE_WITHIN_MS - SILENCE_MS - 1);
+  assert.deepEqual(said(w.sam), [], "still Sam's Turn just before 5 s");
+  await tick(1);
+  assert.deepEqual(said(w.kit), [{ t: "end", who: 2, reason: "silence" }, GRANTED_FROM_LINE, line()]);
+  assert.deepEqual(said(w.sam), [{ t: "end", who: 2, reason: "silence" }, { t: "talking", who: 3, limit: LIMIT_MS }, line()]);
+});
+
+test("a Frame at 4.9 s keeps a Turn from the Line, and from then 1.5 s of no Frame ends it", async () => {
+  const w = await waiting();
+  await w.ch.webSocketMessage(w.pop, END);
+  await tick(4900);
+  await w.ch.webSocketMessage(w.sam, f(2, 9, 0));
+  w.clear();
+  await tick(SILENCE_MS - 1);
+  assert.deepEqual(said(w.kit), [], "kept past 5 s");
+  await tick(1);
+  assert.deepEqual(said(w.kit), [{ t: "end", who: 2, reason: "silence" }, GRANTED_FROM_LINE, line()]);
+});
+
+test("an open waiter's open on:false sends open, then line without it", async () => {
+  const w = await waiting();
+  await w.ch.webSocketMessage(w.nan, open(true));
+  await w.ch.webSocketMessage(w.nan, LINE);
+  w.clear();
+  await w.ch.webSocketMessage(w.nan, open(false));
+  for (const s of [w.pop, w.sam, w.kit, w.nan]) assert.deepEqual(said(s), [{ t: "open", who: 4, on: false }, line(2, 3)]);
+});
+
+test("a waiter's open on:true sends open, then line without it", async () => {
+  const w = await waiting();
+  await w.ch.webSocketMessage(w.sam, open(true));
+  for (const s of [w.pop, w.sam, w.kit, w.nan]) assert.deepEqual(said(s), [{ t: "open", who: 2, on: true }, line(3)]);
+  await w.ch.webSocketMessage(w.pop, END);
+  assert.ok(!said(w.sam).some((m) => m.t === "granted"), "Sam is out of the Line");
+});
+
+test("end from an open waiter takes it out and sends line", async () => {
+  const w = await waiting();
+  await w.ch.webSocketMessage(w.nan, open(true));
+  await w.ch.webSocketMessage(w.nan, LINE);
+  w.clear();
+  await w.ch.webSocketMessage(w.nan, END);
+  for (const s of [w.pop, w.sam, w.kit, w.nan]) assert.deepEqual(said(s), [line(2, 3)]);
+});
+
+test("an open waiter granted from the Line has an open Turn: 30 s limit, with within", async () => {
+  const w = await world();
+  await w.ch.webSocketMessage(w.sam, open(true));
+  await w.ch.webSocketMessage(w.pop, FLOOR);
+  await w.ch.webSocketMessage(w.sam, LINE);
+  w.clear();
+  await w.ch.webSocketMessage(w.pop, END);
+  assert.deepEqual(said(w.sam), [{ t: "end", who: 1, reason: "end" }, { t: "granted", limit: OPEN_LIMIT_MS, within: 5000 }, line()]);
+  assert.deepEqual(said(w.kit), [{ t: "end", who: 1, reason: "end" }, { t: "talking", who: 2, limit: OPEN_LIMIT_MS }, line()]);
+});
+
+test("a floor with line:true from an open Member when the Floor is free is granted with within; from one not open, without", async () => {
+  const w = await world();
+  await w.ch.webSocketMessage(w.sam, open(true));
+  w.clear();
+  await w.ch.webSocketMessage(w.sam, LINE);
+  assert.deepEqual(said(w.sam), [{ t: "granted", limit: OPEN_LIMIT_MS, within: 5000 }]);
+  await tick(SILENCE_MS);
+  assert.deepEqual(said(w.kit).filter((m) => m.t === "end"), [], "it waits 5 s, not 1.5 s");
+  await tick(LINE_WITHIN_MS - SILENCE_MS);
+  assert.deepEqual(said(w.kit).filter((m) => m.t === "end"), [{ t: "end", who: 2, reason: "silence" }]);
+  w.clear();
+  await w.ch.webSocketMessage(w.kit, LINE);
+  assert.deepEqual(said(w.kit), [{ t: "granted", limit: LIMIT_MS }]);
+});
+
+test("an open Member's line:true held back by its retake hold is granted with within when the hold lets it through", async () => {
+  const w = await world();
+  await w.ch.webSocketMessage(w.sam, open(true));
+  await w.ch.webSocketMessage(w.sam, FLOOR);
+  await w.ch.webSocketMessage(w.sam, END);
+  w.clear();
+  await w.ch.webSocketMessage(w.sam, LINE);
+  assert.deepEqual(said(w.sam), [], "held back");
+  await tick(2000);
+  assert.deepEqual(said(w.sam), [{ t: "granted", limit: OPEN_LIMIT_MS, within: 5000 }]);
+});
+
+test("an open Member's line:true held back by its retake hold joins the Line when another is granted", async () => {
+  const w = await world();
+  await w.ch.webSocketMessage(w.sam, open(true));
+  await w.ch.webSocketMessage(w.sam, FLOOR);
+  await w.ch.webSocketMessage(w.sam, END);
+  await w.ch.webSocketMessage(w.sam, LINE);
+  w.clear();
+  await w.ch.webSocketMessage(w.pop, LINE);
+  assert.deepEqual(said(w.pop), [{ t: "granted", limit: LIMIT_MS }, line(2)]);
+});
+
+/** The pushes `w`'s Channel hands the notifier from now, by event. */
+function pushes(w) {
+  const sent = [];
+  w.ch.push = async (event) => void sent.push(event);
+  return sent;
+}
+
+test("the turn push for a Turn from the Line goes at its first Frame, not at granted", async () => {
+  const w = await waiting();
+  const sent = pushes(w);
+  await w.ch.webSocketMessage(w.pop, END);
+  await w.settle();
+  assert.ok(!sent.includes("turn"), "none at granted");
+  await tick(1400);
+  await w.ch.webSocketMessage(w.sam, f(2, 9, 0));
+  assert.deepEqual(sent.filter((e) => e === "turn"), ["turn"]);
+  await w.ch.webSocketMessage(w.sam, f(2, 9, 1));
+  assert.deepEqual(sent.filter((e) => e === "turn"), ["turn"], "once");
+});
+
+test("a missed Turn from the Line pushes nothing", async () => {
+  const w = await waiting();
+  await w.ch.webSocketMessage(w.nan, '{"t":"private","on":true}'); // so an ended Turn's transcript push would go at once
+  await w.ch.webSocketMessage(w.pop, END);
+  await w.settle();
+  const sent = pushes(w);
+  await tick(LINE_WITHIN_MS);
+  await w.settle();
+  assert.deepEqual(sent, [], "no turn or transcript push for Sam's missed Turn; Kit's turn push waits for its Frame");
+});
+
+test("a pressed grant of a free Floor still pushes at granted", async () => {
+  const w = await world();
+  const sent = pushes(w);
+  await w.ch.webSocketMessage(w.pop, FLOOR);
+  assert.deepEqual(sent, ["turn"]);
+});
+
+test("a Turn from the Line's limit counts from the grant", async () => {
+  const w = await waiting();
+  await w.ch.webSocketMessage(w.pop, END);
+  await tick(1000);
+  await w.ch.webSocketMessage(w.sam, f(2, 9, 0));
+  for (let s = 1; s < 59; s++) {
+    await tick(1000);
+    await w.ch.webSocketMessage(w.sam, f(2, 9, s));
+  }
+  await tick(1000);
+  w.clear();
+  await w.ch.alarm();
+  assert.deepEqual(said(w.kit).slice(0, 1), [{ t: "end", who: 2, reason: "limit" }], "60 s from the grant, not the first Frame");
 });
