@@ -17,6 +17,8 @@
 //   3. the Account counts each Radio that has one against its limits, and says if it's quiet;
 //   4. each of those objects sends the message on that Radio's connections.
 //
+// A Note (RFC 0011, #603) is told as a `transcript` with `note`, to the same Radios.
+//
 // It runs after `granted`, `talking` and `transcript` have gone, in the Channel's waitUntil,
 // so it never holds them up. Nothing is queued or sent again: a connection gone between the
 // steps just misses it.
@@ -34,6 +36,7 @@ export interface ElsewhereMessage {
   at?: number; // `transcript` only
   text?: string; // `transcript` only, and only with a Transcript
   quiet?: true;
+  note?: true; // a Note's (RFC 0011): `turn` its id, `name` its sender's, `at` its own
 }
 
 /** The message for one Radio: made only from the Turn event and whether it's quiet. */
@@ -47,6 +50,7 @@ export function elsewhereOf(e: TurnEvent, name: string, quiet: boolean): Elsewhe
     ...(e.event === "transcript" && { at: e.at ?? Date.now() }),
     ...(e.event === "transcript" && e.text !== undefined && { text: e.text }),
     ...(quiet && { quiet: true as const }),
+    ...(e.note && { note: true as const }),
   };
 }
 

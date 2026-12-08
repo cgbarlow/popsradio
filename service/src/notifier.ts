@@ -4,8 +4,11 @@
 // A Turn sends two events. `turn` goes when the Channel sends `granted`; `transcript` goes
 // when the Turn's words are ready, or it is clear none will come (the Channel decides when:
 // src/channel.ts). Both carry the same small payload, made here and nowhere else: the
-// Channel's ref, the event, the Turn's id, and `quiet` on a quiet update. Never a name,
-// words or audio: the Radio looks the Turn up itself.
+// Channel's ref, the event, the Turn's id, `quiet` on a quiet update, and `note` for a Note.
+// Never a name, words or audio: the Radio looks the Turn up itself.
+//
+// A Note (RFC 0011, #603) sends one event, `transcript` with `note`, at once: the Channel
+// hands it here as it sends the `note` message (src/channel.ts, onNote()).
 //
 // Who is pushed to, and whether each push is quiet, is the Account's to say
 // (src/account.ts, pushTargets(), with the rules in src/push-rules.ts); this file only
@@ -35,6 +38,7 @@ export interface PushPayload {
   event: PushEvent;
   turn: string;
   quiet?: true;
+  note?: true; // `turn` is a Note's id (RFC 0011)
 }
 
 export type PushEvent = "turn" | "transcript";
@@ -139,11 +143,18 @@ export interface TurnEvent {
   // For `elsewhere` only (#505), never the push payload, which payloadOf() makes without them:
   name?: string; // the Talker's name, as in `talking`
   at?: number; // `transcript`: when the Turn ended, or the Transcript's own `at`
-  text?: string; // `transcript`: the Transcript's words, when it has one
+  text?: string; // `transcript`: the Transcript's words, when it has one; a Note's, unless Private
+  note?: true; // a Note's `transcript` (RFC 0011): `turn` is its id. In the payload too
 }
 
 /** The payload for one push: made only from these, so it can carry nothing else. */
-export const payloadOf = (ref: string, event: PushEvent, turn: string, quiet: boolean): PushPayload => ({ ref, event, turn, ...(quiet && { quiet: true as const }) });
+export const payloadOf = (ref: string, event: PushEvent, turn: string, quiet: boolean, note = false): PushPayload => ({
+  ref,
+  event,
+  turn,
+  ...(quiet && { quiet: true as const }),
+  ...(note && { note: true as const }),
+});
 
 /**
  * Sends `e` to every token the Account picks, each once, never retried. A token its kind
@@ -151,7 +162,7 @@ export const payloadOf = (ref: string, event: PushEvent, turn: string, quiet: bo
  */
 export async function notify(env: Env, account: string, e: TurnEvent): Promise<void> {
   const reg = registerOf(env, account);
-  const { targets, unready } = await reg.pushTargets(e.event, e.ref, e.on, e.talker, pushKinds(env));
+  const { targets, unready } = await reg.pushTargets(e.event, e.ref, e.on, e.talker, pushKinds(env), e.note === true);
   // After the pushes are chosen, so a wake push's quiet timer is started first (#505).
   const elsewhere = tellElsewhere(env, account, e);
   // As RFC 0005's service always said: a line for the pushes a missing key held back.
@@ -162,7 +173,7 @@ export async function notify(env: Env, account: string, e: TurnEvent): Promise<v
     targets.map(async ({ target, quiet }) => {
       const adapter = adapterOf(env, target.kind);
       try {
-        const answer = await adapter.send(env, target, payloadOf(e.ref, e.event, e.turn, quiet));
+        const answer = await adapter.send(env, target, payloadOf(e.ref, e.event, e.turn, quiet, e.note === true));
         if (answer.status >= 200 && answer.status < 300) return;
         console.log(`push: ${target.kind} ${answer.status} ${answer.reason ?? ""} for Radio ${target.radio}`);
         if (adapter.gone(answer)) await reg.forgetPush(target.radio, target.token);

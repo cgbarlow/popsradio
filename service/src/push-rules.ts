@@ -35,10 +35,15 @@ export const WAKE_STARTS_QUIET_TIMER = true;
  * a `turn` to a wake token for the Channel, and to a notify token set to `turns` whose
  * `refs` hold it, unless its Radio is `woken` for this Channel; a `transcript` only to a
  * notify token set to `words` whose `refs` hold it. `off` gets nothing.
+ *
+ * A Note (`note`, RFC 0011) sends only a `transcript`, to a notify token set to `turns` or
+ * `words` whose `refs` hold the Channel, woken or not: a Note has no wake push, since there
+ * is nothing to hear, so a Radio woken for the Channel is not told twice.
  */
-export function wants(t: KeptPush, event: "turn" | "transcript", channel: string, woken: ReadonlySet<string>): boolean {
-  if (familyOf(t.kind) === "wake") return event === "turn" && t.ref === channel;
+export function wants(t: KeptPush, event: "turn" | "transcript", channel: string, woken: ReadonlySet<string>, note = false): boolean {
+  if (familyOf(t.kind) === "wake") return !note && event === "turn" && t.ref === channel;
   if (!t.refs?.includes(channel)) return false;
+  if (note) return event === "transcript" && (t.notify === "turns" || t.notify === "words");
   if (event === "turn") return t.notify === "turns" && !woken.has(t.radio);
   return t.notify === "words";
 }

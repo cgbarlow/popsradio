@@ -142,6 +142,7 @@ interface Said {
   name?: string;
   at?: number;
   text?: string;
+  note?: true; // a Note's (RFC 0011, #603)
 }
 // A cap, so the record stays small: past it, the oldest waiting Turn is let go without its push.
 const WORDS_KEPT = 20;
@@ -852,7 +853,8 @@ export class Channel extends DurableObject<Env> {
    * if it is not a string, empty, over NOTE_MOST code points, past NOTES_A_MINUTE on this
    * connection, or the Channel is archived or deleted. Otherwise sent to every Member, the
    * sender included, and kept with an id unless the Channel is Private, when only its id,
-   * name and `at` are remembered. It never looks at, or waits on, the Floor.
+   * name and `at` are remembered. It never looks at, or waits on, the Floor. Then its push
+   * and `elsewhere` go, as a `transcript` with `note` (#603).
    */
   private async onNote(ws: WebSocket, me: Member, raw: unknown): Promise<void> {
     if (typeof raw !== "string") return;
@@ -870,7 +872,8 @@ export class Channel extends DurableObject<Env> {
     while ((await this.ctx.storage.get(transcriptKey(at))) !== undefined) at++;
     const id = newTurnId();
     const kept: Note = { who: me.id, name: me.name, text, at, note: true };
-    if (await this.isPrivate()) {
+    const isPrivate = await this.isPrivate();
+    if (isPrivate) {
       this.forgetOldTurns();
       this.remembered = [...this.remembered, { turn: id, name: me.name, ended: at, note: true as const }].slice(-TURNS_REMEMBERED);
     } else {
@@ -878,6 +881,10 @@ export class Channel extends DurableObject<Env> {
     }
     const { note: _, ...said } = kept;
     this.broadcast({ t: "note", ...said });
+    // Only now its pushes and `elsewhere` (#603): a `transcript` with `note`, at once, never
+    // to the sender's Radio. No words on them when the Channel is Private.
+    const told: Said = { name: me.name, at, ...(!isPrivate && { text }), note: true };
+    this.ctx.waitUntil(this.push("transcript", id, a.radio ?? null, told));
   }
 
   private onFrame(ws: WebSocket, me: Member, frame: ArrayBuffer): void {
