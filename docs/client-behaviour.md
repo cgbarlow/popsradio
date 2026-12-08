@@ -154,3 +154,11 @@ Only a Radio that a person can sign in on (talk.html, the phone apps) does these
 - **The refusals** show their words in the site's voice: `Not in an Account` as "Ask an Admin to add you", with the email; `Already paired` as "This Radio is already set up. Ask an Admin to link it to you"; `Name taken` and `Bad name` by asking for another name.
 - **A Radio never suggests a name from the Person's email,** since every Member hears it.
 - **After a 410, it never signs in again by itself.** It forgets its key, makes a new one and shows its pairing screen with the sign-in beneath. A person has to choose to sign in again, so a lost phone an Admin removed doesn't come straight back.
+
+## Settings
+
+What a Radio's settings show, from spec #510. How each platform opens them is its own; #510 still has the R1's way in to decide. So far this section has talk.html's settings (#614) in it.
+
+- **Every Radio's settings show** the Channel and the Radio's name, as READY's line has them, and which build this is, the version stamp.
+- **Touching settings never starts a Turn.** A Turn coming in closes them and shows LISTENING: the Channel always wins.
+- **talk.html:** a gear on the radio screen, beside **change**, opens them over the Channel. The Radio stays on the Channel the whole time, and closing them (**Done** or Escape) needs no rejoin. They show the Channel line, **Change Channel** (the same picker as **change**), **Notify me of** for a paired Radio (#482), **Signed in as … in …** with **Sign out**, or **Log out of this Radio** for one paired by code (#595), and "Version" with the page's `?v=`. The space bar there works the control it's on and never talks. They stay open until closed. No volume (the browser and the OS own it) and no codec (`?codec=` stays a test switch).

@@ -159,8 +159,11 @@ if (!claim.ok) throw new Error(`claim: ${claim.status} ${await claim.text()}`);
 await until(`!document.getElementById("setup").hidden && document.getElementById("pick").options.length === 2`, 12000);
 await evaluate(`document.getElementById("pick").value = ${JSON.stringify(family.ref)}; document.getElementById("setup").requestSubmit(); true`);
 await until(`document.getElementById("word").textContent === "READY"`);
+// Notify me of is in settings, behind the gear (#614).
+await evaluate(`document.getElementById("gear").click(); true`);
+await until(`document.getElementById("settings").open`, 3000);
 const box = await evaluate(`!document.getElementById("notify-box").hidden && document.getElementById("notify-box").textContent.replace(/\\s+/g, " ").trim()`);
-if (!box) throw new Error("no Notify me control on a paired Radio's screen");
+if (!box) throw new Error("no Notify me control in a paired Radio's settings");
 log("1. paired and on", await evaluate(`document.getElementById("where").textContent`), "| the control:", JSON.stringify(box), "| set to", await evaluate(`document.getElementById("notify").value`));
 if ((await evaluate(`navigator.serviceWorker.getRegistrations().then((r) => r.length)`)) !== 0) throw new Error("the worker was registered before the person chose");
 await shot("talk-notify-off.png");

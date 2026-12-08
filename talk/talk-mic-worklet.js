@@ -5,7 +5,7 @@
 //               { t: "off" } the button came up
 // Messages out: { t: "frame", pcm }  640 bytes, 20 ms
 
-import { Framer } from "./talk-framer.js?v=623";
+import { Framer } from "./talk-framer.js?v=631";
 
 class TalkMic extends AudioWorkletProcessor {
   constructor() {

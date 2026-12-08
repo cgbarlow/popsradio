@@ -77,3 +77,16 @@ export function withoutPortalMark(search) {
   const kept = search.replace(/^\?/, "").split("&").filter((p) => p && p !== "from=portal");
   return kept.length ? `?${kept.join("&")}` : "";
 }
+
+/**
+ * Whether the space bar talks (#614): on the radio screen, not typing in a field, and settings
+ * closed. In settings it does what it does on that control, and never starts a Turn (#510).
+ */
+export function spaceTalks({ onRadio, typing, settingsOpen }) {
+  return onRadio && !typing && !settingsOpen;
+}
+
+/** A Turn coming in (#510, #614): the state moving to LISTENING, which closes settings. */
+export function turnCameIn(before, now) {
+  return now === "LISTENING" && before !== "LISTENING";
+}

@@ -31,25 +31,25 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio, STATES } from "./talk-radio.js?v=623";
-import { createPlayer } from "./talk-player.js?v=623";
-import { openMic } from "./talk-mic.js?v=623";
-import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=623";
-import { mergeLines, timeOf, who } from "./talk-log.js?v=623";
-import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=623";
-import { safeBase, CODEC_PCM } from "./talk-wire.js?v=623";
-import { privateChip } from "./talk-private.js?v=623";
-import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=623";
-import { opusCodecs } from "./talk-opus.js?v=623";
-import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=623";
-import { browserModel } from "./talk-model.js?v=623";
-import { idbStore } from "./talk-key.js?v=623";
-import { qrSvg } from "./talk-qr.js?v=623";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=623";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark } from "./talk-press.js?v=623";
-import { Notifier } from "./talk-notify.js?v=623";
-import { named, fill } from "./talk-names.js?v=623";
-import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=623";
+import { Radio, STATES } from "./talk-radio.js?v=631";
+import { createPlayer } from "./talk-player.js?v=631";
+import { openMic } from "./talk-mic.js?v=631";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=631";
+import { mergeLines, timeOf, who } from "./talk-log.js?v=631";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=631";
+import { safeBase, CODEC_PCM } from "./talk-wire.js?v=631";
+import { privateChip } from "./talk-private.js?v=631";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=631";
+import { opusCodecs } from "./talk-opus.js?v=631";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=631";
+import { browserModel } from "./talk-model.js?v=631";
+import { idbStore } from "./talk-key.js?v=631";
+import { qrSvg } from "./talk-qr.js?v=631";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=631";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=631";
+import { Notifier } from "./talk-notify.js?v=631";
+import { named, fill } from "./talk-names.js?v=631";
+import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=631";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -111,6 +111,8 @@ let loading = false;
 let joins = 0; // goes up when the list is replaced, so an answer for the old list is dropped
 let paused = null; // when the Account's Transcripts resume, while they're paused (#370)
 let closedShown = false; // CLOSED is on the screen (#449)
+let view = null; // the Radio's last view: settings' Channel line (#614)
+let shownState = null; // the state word last drawn, to see a Turn come in (#614)
 
 async function sendOwnTurn(turn) {
   try {
@@ -386,6 +388,7 @@ function startMic() {
 // The screens: one of #starting, #pairing, #empty, #setup and #radio shows at a time.
 function showOnly(id) {
   for (const s of ["starting", "pairing", "empty", "setup", "radio"]) $(s).hidden = s !== id;
+  closeSettings(); // any screen shown closes them: they belong to the Channel
   changing = false; // any screen shown ends the picker opened from "change" (#623)
   $("back").hidden = true;
 }
@@ -426,7 +429,7 @@ let pairing = null;
 // IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
 // Its ?v= is talk.html's, as every module's is (#625): node talk/module-versions.mjs bumps it.
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const SW_URL = new URL("../talk-sw.js?v=623", import.meta.url);
+const SW_URL = new URL("../talk-sw.js?v=631", import.meta.url);
 const notifier = canNotify
   ? new Notifier({
     service,
@@ -719,9 +722,6 @@ function showPairedSetup({ radio: name, list }, { join = false, stay = false } =
   $("pick").replaceChildren(...list.map((c) => new Option(c.name, c.ref, false, c.ref === ref)));
   // No test token here (#503): by reference the service takes the Radio's signature on its own.
   showToken(false);
-  $("signed-in").hidden = !signedIn;
-  $("signed-in-line").textContent = signedIn ? signedInLine(signedIn) : "";
-  $("log-out-line").hidden = !!signedIn; // signed in, Sign out is the way out
   $("join").textContent = "Join";
   // A Channel link (#521): a Channel this Radio is a Member of is joined at once, with no
   // Join tap. The picker stays when the link names none, or one this Radio isn't a Member of.
@@ -753,8 +753,6 @@ function showSetup({ stay = false } = {}) {
   $("name").value = store.get("name");
   $("channel").value = params.get("channel") || store.get("channel") || "family";
   showToken(true);
-  $("signed-in").hidden = true;
-  $("log-out-line").hidden = true; // not a Radio yet: nothing to log out of
   $("join").textContent = "Join";
 }
 
@@ -833,6 +831,7 @@ function showClosed() {
   clearTimeout(emptyTimer);
   showOnly("radio");
   $("change").hidden = true; // no Channel to change from
+  $("gear").hidden = true; // nor settings for one
   const byRef = !!store.get("ref");
   render({
     state: STATES.CLOSED, closed: true, talker: null, talkerName: null, members: [], you: 0,
@@ -867,7 +866,7 @@ function leaveChannel() {
 function join() {
   showOnly("radio");
   $("change").hidden = false;
-  $("notify-box").hidden = !(notifier && paired); // by name, a Radio has no key to be notified on
+  $("gear").hidden = false;
   const token = store.get("token");
   outbox.clear(); // a Note waiting was for the Channel before
   watchNotes();
@@ -992,8 +991,6 @@ function showPortalSetup() {
   $("name").value = store.get("name") || store.get("radio-name") || "";
   $("channel").value = params.get("channel");
   showToken(false);
-  $("signed-in").hidden = true;
-  $("log-out-line").hidden = true; // not a Radio yet: nothing to log out of
   // One button: sign in and join. The sign-in goes to the site's sign-in top level holding
   // the link, and Cloudflare Access's global session issues the sign-in app's token without
   // a PIN while the Person still passes its policy. The page comes back signed in, on the Channel.
@@ -1001,6 +998,11 @@ function showPortalSetup() {
 }
 
 function render(v) {
+  // A Turn coming in closes settings and shows LISTENING (#510): the Channel always wins.
+  if (turnCameIn(shownState, v.state)) closeSettings();
+  shownState = v.state;
+  view = v;
+  if ($("settings").open) drawSettings();
   if (v.closed !== closedShown) {
     closedShown = v.closed;
     drawLog();
@@ -1063,13 +1065,15 @@ talk.addEventListener("lostpointercapture", up);
 talk.addEventListener("contextmenu", (e) => e.preventDefault());
 // Typing in a text field; a focused button (the Private control) is not typing, so space still talks.
 const typing = () => { const el = document.activeElement; return el?.tagName === "TEXTAREA" || el?.tagName === "INPUT"; };
+/** Whether the space bar is the talk button now: never in settings (#614), where it works the control. */
+const spaceIsTalk = () => spaceTalks({ onRadio: !$("radio").hidden, typing: typing(), settingsOpen: $("settings").open });
 addEventListener("keydown", (e) => {
-  if (e.code !== "Space" || typing() || $("radio").hidden) return;
+  if (e.code !== "Space" || !spaceIsTalk()) return;
   e.preventDefault();
   if (!e.repeat) down();
 });
 addEventListener("keyup", (e) => {
-  if (e.code !== "Space" || typing() || $("radio").hidden) return;
+  if (e.code !== "Space" || !spaceIsTalk()) return;
   e.preventDefault();
   up();
 });
@@ -1117,19 +1121,53 @@ for (const b of document.querySelectorAll(".sign-out")) b.addEventListener("clic
 $("log-out").addEventListener("click", logOut);
 // The Channel picker at once, still on the Channel (#623): nothing is left until Join, so a
 // mis-tap (mid-Turn, say) loses nothing, and Back or Escape goes back to it.
-$("change").addEventListener("click", () => {
+function changeChannel() {
   if (!radio) return;
   up(); // a Turn held meanwhile ends: no Turn starts or stays on air from the picker
   if (paired) showPairedSetup(paired, { stay: true });
   else showSetup({ stay: true });
   changing = true;
   $("back").hidden = false;
-});
+}
+$("change").addEventListener("click", changeChannel);
 /** Back from the picker opened from "change", to the Channel still joined (#623). */
 function backToChannel() {
   showOnly("radio");
 }
 $("back").addEventListener("click", backToChannel);
 addEventListener("keydown", (e) => { if (e.key === "Escape" && changing && radio) backToChannel(); });
+
+// Settings (#614, docs/client-behaviour.md "Settings"): behind the gear on the radio screen,
+// a modal dialog over the Channel, which stays joined and heard while they show. They stay
+// open until closed (Done, Escape); any other screen closes them, and so does a Turn coming
+// in (render). The version stamp is this module's ?v=, which every module and the page share (#625).
+const VERSION = new URL(import.meta.url).searchParams.get("v");
+
+/** What settings show now: the Channel and name, Notify me of, and the way out for this Radio. */
+function drawSettings() {
+  fill($("settings-where"), view?.channel ? [...named`#${view.channel}`, ...(view.name ? named` as ${view.name}` : [])] : "");
+  $("settings-change").hidden = !radio;
+  $("notify-box").hidden = !(notifier && paired); // by name, a Radio has no key to be notified on
+  $("signed-in").hidden = !signedIn;
+  $("signed-in-line").textContent = signedIn ? signedInLine(signedIn) : "";
+  $("log-out-line").hidden = !paired || !!signedIn; // signed in, Sign out is the way out; by name, nothing to log out of
+  $("version").textContent = `Version ${VERSION ?? "unknown"}`;
+}
+
+function openSettings() {
+  if ($("radio").hidden || $("settings").open) return;
+  up(); // a Turn held meanwhile ends: none starts or stays on air from settings
+  drawSettings();
+  if (paired) showNotify();
+  $("settings").showModal();
+}
+
+function closeSettings() {
+  if ($("settings").open) $("settings").close();
+}
+
+$("gear").addEventListener("click", openSettings);
+$("settings-close").addEventListener("click", closeSettings);
+$("settings-change").addEventListener("click", () => { closeSettings(); changeChannel(); });
 
 begin();
