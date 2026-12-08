@@ -217,6 +217,15 @@ class ChannelClient(
         send(JSONObject().put("t", "private").put("on", private))
     }
 
+    /**
+     * Open mode (RFC 0012, #658): `{"t":"open","on":on}`. Only for a control the person with the
+     * Radio worked, or a pause: the service's own `open` back, through [Events.onOpen], is the receipt.
+     */
+    fun setOpen(on: Boolean) {
+        Log.i(TAG, "→ open $on")
+        send(JSONObject().put("t", "open").put("on", on))
+    }
+
     /** The Notes written on this Channel and not yet come back (#607). Main thread only. */
     val notes = NoteOutbox()
 
