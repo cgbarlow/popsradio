@@ -12,21 +12,21 @@ import PopsRadioKit
 /// for 1 s that long after the app starts, joined or not; POPSRADIO_TEST_STATE=<state> shows that
 /// screen state ("listening:Nana" for LISTENING) in place of the real one, for its screenshot.
 ///
-/// For Notes (#609): POPSRADIO_TEST_NOTE=<seconds> hears a Note from Bob, "On my way", that long
-/// after joining, as if the service had sent it, for its screenshot and the notice tone.
+/// For Notes (#610): POPSRADIO_TEST_SEND_NOTE=<words> types them in the note field 2 s after
+/// joining and sends them, as Return does, through the service like any Note.
 @MainActor
 final class TestTurn {
     let seconds: Double?
     let after: Double
     let tapPrivate: Double?
-    let note: Double?
+    let note: String?
     /// Each press: seconds after joining, and how long it's held.
     let presses: [(after: Double, hold: Double)]
     let offlinePress: Double?
     private var done = false
     private var offlineDone = false
 
-    private init(seconds: Double?, after: Double, tapPrivate: Double?, note: Double?,
+    private init(seconds: Double?, after: Double, tapPrivate: Double?, note: String?,
                  presses: [(after: Double, hold: Double)], offlinePress: Double?) {
         self.seconds = seconds
         self.after = after
@@ -41,7 +41,7 @@ final class TestTurn {
         let env = ProcessInfo.processInfo.environment
         func seconds(_ name: String) -> Double? { env[name].flatMap(Double.init).flatMap { $0 > 0 ? $0 : nil } }
         let turn = seconds("POPSRADIO_TEST_TURN"), tap = seconds("POPSRADIO_TEST_TAP_PRIVATE")
-        let note = seconds("POPSRADIO_TEST_NOTE")
+        let note = env["POPSRADIO_TEST_SEND_NOTE"].flatMap { $0.isEmpty ? nil : $0 }
         let presses: [(after: Double, hold: Double)] = (env["POPSRADIO_TEST_PRESSES"] ?? "")
             .split(separator: ",").compactMap { pair in
                 let p = pair.split(separator: ":").compactMap { Double($0) }
@@ -77,15 +77,14 @@ final class TestTurn {
 
     func begin(press: @escaping @MainActor () -> Void, release: @escaping @MainActor () -> Void,
                togglePrivate: @escaping @MainActor () -> Void,
-               note hear: @escaping @MainActor (Transcript) -> Void) {
+               note write: @escaping @MainActor (String) -> Void) {
         guard !done else { return }
         done = true
         if let note {
-            DispatchQueue.main.asyncAfter(deadline: .now() + note) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 MainActor.assumeIsolated {
-                    NSLog("PopsRadio: test: a Note from Bob")
-                    let at = Int64((Date().timeIntervalSince1970 * 1000).rounded())
-                    hear(.note(who: 999, name: "Bob", text: "On my way", at: at))
+                    NSLog("PopsRadio: test: writing a Note")
+                    write(note)
                 }
             }
         }
