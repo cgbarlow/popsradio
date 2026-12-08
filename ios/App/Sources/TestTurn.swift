@@ -10,7 +10,8 @@ import PopsRadioKit
 /// For the sounds and screen states (#302): POPSRADIO_TEST_PRESSES=<after>:<hold>,… presses
 /// once for each pair, each that long after joining; POPSRADIO_TEST_PRESS_OFFLINE=<after> presses
 /// for 1 s that long after the app starts, joined or not; POPSRADIO_TEST_STATE=<state> shows that
-/// screen state ("listening:Nana" for LISTENING) in place of the real one, for its screenshot.
+/// screen state ("listening:Nana" for LISTENING) in place of the real one, for its screenshot;
+/// POPSRADIO_TEST_COUNTDOWN=<seconds> shows the Turn's countdown on it, as from 10 s left (#697).
 ///
 /// For Notes (#610): POPSRADIO_TEST_SEND_NOTE=<words> types them in the note field 2 s after
 /// joining and sends them, as Return does, through the service like any Note.
@@ -70,6 +71,16 @@ final class TestTurn {
         case let s? where s.hasPrefix("listening:"): return .listening(talker: String(s.dropFirst("listening:".count)))
         default: return nil
         }
+        #else
+        return nil
+        #endif
+    }
+
+    /// The countdown's seconds to show on the test state, 1 to 10, for its screenshot (#697).
+    nonisolated static func countdownFromEnvironment() -> Int? {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["POPSRADIO_TEST_COUNTDOWN"].flatMap { Int($0) }
+            .flatMap { (1...Countdown.from).contains($0) ? $0 : nil }
         #else
         return nil
         #endif

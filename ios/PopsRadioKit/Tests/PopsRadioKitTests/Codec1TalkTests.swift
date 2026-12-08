@@ -45,7 +45,7 @@ final class Codec1TalkTests: XCTestCase {
     func testATurnGoesOutAsCodec1With60BytePacketsThatDecode() throws {
         let t = linked()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         feedTone(25)
         t.release()
         XCTAssertEqual(sink.frames.count, 25)
@@ -63,7 +63,7 @@ final class Codec1TalkTests: XCTestCase {
         t.press()
         feedTone(5)
         XCTAssertEqual(sink.frames, [])
-        t.heard(.granted)
+        t.heard(.granted())
         feedTone(2)
         XCTAssertEqual(sink.frames.map(\.header.seq), (0..<7).map(UInt16.init))
         XCTAssertTrue(sink.frames.allSatisfy { $0.header.codec == .opus })
@@ -74,7 +74,7 @@ final class Codec1TalkTests: XCTestCase {
         let t = linked()
         for _ in 0..<3 {
             t.press()
-            t.heard(.granted)
+            t.heard(.granted())
             feedTone(1)
             t.release()
         }
@@ -89,7 +89,7 @@ final class Codec1TalkTests: XCTestCase {
         t.release()
         t.press()
         feedTone(2)
-        t.heard(.granted)
+        t.heard(.granted())
         XCTAssertEqual(encoders.count, 1, "one Turn, one Opus stream")
         XCTAssertEqual(sink.frames.map(\.header.seq), [0, 1, 2, 3])
     }
@@ -104,7 +104,7 @@ final class Codec1TalkTests: XCTestCase {
         XCTAssertNil(first, "the denied Turn's encoder is gone")
         t.release()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         feedTone(1)
         XCTAssertEqual(sink.frames.count, 1)
         XCTAssertEqual(encoders.count, 1)
@@ -114,7 +114,7 @@ final class Codec1TalkTests: XCTestCase {
         noEncoder = true
         let t = linked()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         feedTone(2)
         XCTAssertEqual(sink.frames.map(\.header.codec), [.pcm16, .pcm16])
         XCTAssertEqual(sink.frames.map(\.payload.count), [640, 640])
@@ -135,7 +135,7 @@ final class Codec1TalkTests: XCTestCase {
         t.linkChanged(up: true)
         t.press()
         feedTone(2) // into the Pre-roll, the second one codec 0
-        t.heard(.granted)
+        t.heard(.granted())
         feedTone(1)
         XCTAssertEqual(sink.frames.map(\.header.seq), [0, 1, 2])
         XCTAssertEqual(sink.frames.map(\.header.codec), [.opus, .pcm16, .opus])
@@ -147,7 +147,7 @@ final class Codec1TalkTests: XCTestCase {
         t.onTurn = { turns.append($0) }
         t.press()
         feedTone(2) // through the Pre-roll
-        t.heard(.granted)
+        t.heard(.granted())
         feedTone(1)
         t.release()
         XCTAssertEqual(sink.frames.map(\.header.codec), [.opus, .opus, .opus])
@@ -158,12 +158,12 @@ final class Codec1TalkTests: XCTestCase {
     func testTheSettingSwitchesToCodec0FromTheNextTurn() {
         let t = linked()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         t.sendCodec = .pcm16 // mid-Turn: this Turn stays codec 1
         feedTone(1)
         t.release()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         feedTone(1)
         XCTAssertEqual(sink.frames.map(\.header.codec), [.opus, .pcm16])
         XCTAssertEqual(encoders.count, 1)

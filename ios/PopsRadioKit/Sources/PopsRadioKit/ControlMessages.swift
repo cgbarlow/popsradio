@@ -50,14 +50,18 @@ public struct Joined: Hashable, Sendable {
     public var members: [Member]
     /// Who holds the Floor, or nil for nobody.
     public var talking: UInt16?
+    /// Milliseconds until that Turn ends at its limit (RFC 0013; docs/protocol.md, "The
+    /// Countdown"), or nil: no Turn, or an older service that doesn't say.
+    public var limit: Int?
     /// The Channel's mode: true for Private, false for Transcribe.
     public var isPrivate: Bool
 
-    public init(v: Int?, you: UInt16?, members: [Member], talking: UInt16?, isPrivate: Bool) {
+    public init(v: Int?, you: UInt16?, members: [Member], talking: UInt16?, limit: Int? = nil, isPrivate: Bool) {
         self.v = v
         self.you = you
         self.members = members
         self.talking = talking
+        self.limit = talking == nil ? nil : limit
         self.isPrivate = isPrivate
     }
 }
@@ -227,12 +231,14 @@ public enum ServiceMessage: Hashable, Sendable {
     case joined(Joined)
     /// A Member came on the Channel (`present`) or went off it.
     case member(Member, present: Bool)
-    /// The Floor is this Radio's.
-    case granted
+    /// The Floor is this Radio's, until its Turn ends at its limit in `limit` ms, or nil from an
+    /// older service that doesn't say (docs/protocol.md, "The Countdown").
+    case granted(limit: Int? = nil)
     /// Someone else, `who`, holds the Floor.
     case denied(who: UInt16)
-    /// A Turn has started: `who` is the Talker.
-    case talking(who: UInt16)
+    /// A Turn has started: `who` is the Talker, until the Turn ends at its limit in `limit` ms,
+    /// or nil from an older service that doesn't say.
+    case talking(who: UInt16, limit: Int? = nil)
     /// `who`'s Turn has ended.
     case end(who: UInt16, reason: EndReason)
     case transcript(Transcript)
@@ -354,8 +360,12 @@ private struct TypeOnly: Decodable {
 
 private enum Key: String, CodingKey {
     case t, v, you, members, talking, `private`, id, name, present, who, reason, spurt, text, at, list, on, resumes,
-         frames, ended, ref, event, turn, quiet, note
+         frames, ended, ref, event, turn, quiet, note, limit
 }
+
+/// The longest `limit` that is one: a day, as core/turns.h's PR_TURNS_LIMIT_MAX_MS. Anything
+/// else, or none, is no countdown for that Turn, and never makes the message unreadable.
+let limitMaxMilliseconds = 86_400_000
 
 /// One array entry, or nil if it isn't a `T`: so one bad entry doesn't lose the rest.
 private struct Lossy<T: Decodable>: Decodable {
@@ -368,6 +378,9 @@ extension ServiceMessage: Codable {
         let c = try decoder.container(keyedBy: Key.self)
         let t = try c.decode(String.self, forKey: .t)
         func who() throws -> UInt16 { try c.decode(UInt16.self, forKey: .who) }
+        func limit() -> Int? {
+            (try? c.decode(Int.self, forKey: .limit)).flatMap { (0...limitMaxMilliseconds).contains($0) ? $0 : nil }
+        }
         switch t {
         case "joined":
             self = .joined(Joined(
@@ -375,15 +388,16 @@ extension ServiceMessage: Codable {
                 you: try? c.decode(UInt16.self, forKey: .you),
                 members: (try? c.decode([Lossy<Member>].self, forKey: .members))?.compactMap(\.value) ?? [],
                 talking: try? c.decode(UInt16.self, forKey: .talking),
+                limit: limit(),
                 isPrivate: (try? c.decode(Bool.self, forKey: .private)) ?? false))
         case "member":
             self = .member(try Member(from: decoder), present: try c.decode(Bool.self, forKey: .present))
         case "granted":
-            self = .granted
+            self = .granted(limit: limit())
         case "denied":
             self = .denied(who: try who())
         case "talking":
-            self = .talking(who: try who())
+            self = .talking(who: try who(), limit: limit())
         case "end":
             // An end that can't say why still ends the Turn.
             let reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
@@ -445,12 +459,18 @@ extension ServiceMessage: Codable {
             try c.encodeIfPresent(j.you, forKey: .you)
             try c.encode(j.members, forKey: .members)
             try c.encode(j.talking, forKey: .talking) // null for nobody, as the spec shows
+            try c.encodeIfPresent(j.limit, forKey: .limit)
             try c.encode(j.isPrivate, forKey: .private)
         case .member(let m, let present):
             try m.encode(to: encoder)
             try c.encode(present, forKey: .present)
-        case .denied(let who), .talking(let who):
+        case .denied(let who):
             try c.encode(who, forKey: .who)
+        case .granted(let limit):
+            try c.encodeIfPresent(limit, forKey: .limit)
+        case .talking(let who, let limit):
+            try c.encode(who, forKey: .who)
+            try c.encodeIfPresent(limit, forKey: .limit)
         case .end(let who, let reason):
             try c.encode(who, forKey: .who)
             try c.encode(reason.rawValue, forKey: .reason)
@@ -488,7 +508,7 @@ extension ServiceMessage: Codable {
         case .open(let who, let on):
             try c.encode(who, forKey: .who)
             try c.encode(on, forKey: .on)
-        case .granted, .channels, .pong, .ignored:
+        case .channels, .pong, .ignored:
             break
         }
     }

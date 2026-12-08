@@ -20,7 +20,7 @@ final class TalkSoundsTests: XCTestCase {
         let t = controller()
         t.press()
         XCTAssertEqual(sounds, [], "nothing while waiting: the pale grey …")
-        t.heard(.granted)
+        t.heard(.granted())
         XCTAssertEqual(sounds, [.chirp])
         t.release()
         XCTAssertEqual(sounds, [.chirp], "no roger for your own Turn")
@@ -32,7 +32,7 @@ final class TalkSoundsTests: XCTestCase {
         let t = controller()
         t.press()
         t.release()
-        t.heard(.granted)
+        t.heard(.granted())
         XCTAssertEqual(sounds, [])
     }
 
@@ -67,7 +67,7 @@ final class TalkSoundsTests: XCTestCase {
         let t = controller()
         t.soundsUnderPushToTalk = true
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         t.release()
         t.heard(.talking(who: 3))
         t.press()
@@ -81,7 +81,7 @@ final class TalkSoundsTests: XCTestCase {
         let t = controller()
         t.press()
         capture.feedFrames(2, from: 1) // the Pre-roll, from before the chirp
-        t.heard(.granted)
+        t.heard(.granted())
         let muted = TalkController.chirpMuteSamples / TalkController.samplesPerFrame
         capture.feedFrames(muted + 2, from: 10)
         let values = sink.frames.map { f in Int16(bitPattern: UInt16(f.payload[0]) | UInt16(f.payload[1]) << 8) }
@@ -94,7 +94,7 @@ final class TalkSoundsTests: XCTestCase {
         let t = controller()
         t.soundsUnderPushToTalk = true
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         capture.feedFrames(2, from: 10)
         XCTAssertEqual(sink.frames.map { $0.payload[0] }, [10, 11])
     }

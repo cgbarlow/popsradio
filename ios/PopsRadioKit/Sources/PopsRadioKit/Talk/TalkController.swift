@@ -160,7 +160,7 @@ public final class TalkController {
             if let who = j.talking, who != j.you { handle(.otherTalking) }
         case .granted: handle(.granted)
         case .denied: handle(.denied)
-        case .talking(let who) where who != sink.you: handle(.otherTalking)
+        case .talking(let who, _) where who != sink.you: handle(.otherTalking)
         case .end(let who, _):
             let mine = who == sink.you
             handle(mine ? .endMine : .endOther)

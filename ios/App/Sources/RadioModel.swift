@@ -36,6 +36,9 @@ final class RadioModel: ObservableObject {
     /// What the screen shows, with its colour and word (#302): from the Channel, the Floor and
     /// who is heard, in PopsRadioKit's one place for it.
     @Published private(set) var state: RadioState = .connecting
+    /// The Turn's countdown from 10 s left (#697): the figures beside TALKING, or LISTENING's
+    /// "Pop · 8 s left". Never a sound.
+    @Published private(set) var countdown: Countdown.Shown?
     /// A paired iPhone's Channels in the Portal's order, and the one it's on (#308).
     @Published private(set) var channels: [ListedChannel] = []
     @Published private(set) var current: ListedChannel?
@@ -83,6 +86,12 @@ final class RadioModel: ObservableObject {
     private let testTurn: TestTurn?
     /// Debug builds in CI: one screen state shown in place of the real one, for its screenshot.
     private let testState = TestTurn.stateFromEnvironment()
+    /// Debug builds in CI: the countdown's seconds shown on the test state, for its screenshot.
+    private let testCountdown = TestTurn.countdownFromEnvironment()
+    /// The Turn's `limit`, counted by this iPhone's own clock.
+    private var turnCountdown = Countdown()
+    /// Ticks the countdown while a Turn with a `limit` has time left.
+    private var countdownTimer: Timer?
 
     init() {
         let loaded = SettingsStore.load()
@@ -223,6 +232,7 @@ final class RadioModel: ObservableObject {
             talkController?.release()
             playback.reset()
         }
+        turnCountdown = Countdown()
         let now = { ProcessInfo.processInfo.systemUptime }
         let capture: AudioCapture = testTurn == nil
             ? MicrophoneCapture()
@@ -256,6 +266,7 @@ final class RadioModel: ObservableObject {
         s.onChange = { [weak self, weak s, weak t] in
             MainActor.assumeIsolated {
                 if let s { t?.linkChanged(up: s.state == .onChannel) }
+                if s?.state != .onChannel { self?.turnCountdown.linkDown() }
                 self?.refresh()
             }
         }
@@ -263,6 +274,7 @@ final class RadioModel: ObservableObject {
             MainActor.assumeIsolated {
                 t?.heard(message)
                 self?.playback.heard(message)
+                self?.turnCountdown.heard(message, at: ProcessInfo.processInfo.systemUptime)
                 // Its own `note` is the receipt: off the outgoing ones, then into the list.
                 self?.noteSender.heard(message)
                 self?.transcriptsController.heard(message)
@@ -276,6 +288,7 @@ final class RadioModel: ObservableObject {
                                               self?.sendNote()
                                           })
                 }
+                self?.showCountdown()
             }
         }
         s.onFrame = { [weak self] frame in MainActor.assumeIsolated { self?.playback.heard(frame) } }
@@ -418,6 +431,40 @@ final class RadioModel: ObservableObject {
         isPrivate = transcriptsController.isPrivate
         privateChip = transcriptsController.chip
         privateLine = transcriptsController.privateLine()
+        showCountdown()
+    }
+
+    /// The countdown for the screen now (docs/client-behaviour.md, "The countdown"), ticking
+    /// while a Turn with a `limit` has time left. The service's `end` is what ends the Turn.
+    private func showCountdown() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let shown: Countdown.Shown?
+        if let seconds = testCountdown {
+            switch state {
+            case .talking: shown = .figures(seconds)
+            case .listening(let talker): shown = .line(Countdown.line(talker, seconds: seconds))
+            default: shown = nil
+            }
+        } else {
+            shown = turnCountdown.shown(in: state, members: members, at: now)
+        }
+        if shown != countdown {
+            switch shown {
+            case .figures(let n)?: AppLog.line("Countdown: TALKING \(n)")
+            case .line(let line)?: AppLog.line("Countdown: \(line)")
+            case nil: AppLog.line("Countdown: none")
+            }
+            countdown = shown
+        }
+        let ticking = testCountdown == nil && turnCountdown.counting(at: now)
+        if ticking, countdownTimer == nil {
+            countdownTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.showCountdown() }
+            }
+        } else if !ticking, let timer = countdownTimer {
+            timer.invalidate()
+            countdownTimer = nil
+        }
     }
 }
 
