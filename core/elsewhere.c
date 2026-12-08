@@ -15,7 +15,7 @@ _Static_assert(PR_CHANNEL_NAME_MAX + 4 + PR_ELSEWHERE_NAME_MAX + 2 + PR_ELSEWHER
 
 /* Each control character in s becomes a space, in place, for a one-line screen: C0 (below 0x20),
  * DEL, and C1 (U+0080 to U+009F, which UTF-8 writes as C2 80 to C2 9F). */
-static void one_line(char *s) {
+void pr_elsewhere_one_line(char *s) {
     char *w = s;
     for (const char *r = s; *r;) {
         unsigned char c = (unsigned char)*r;
@@ -49,7 +49,7 @@ static bool member_string(pr_json obj, const char *key, char *out, size_t cap) {
 }
 
 /* Absent is false. Present, it must be a boolean. */
-static bool member_quiet(pr_json obj, const char *key, bool *out) {
+static bool member_bool(pr_json obj, const char *key, bool *out) {
     pr_json v;
     *out = false;
     if (!pr_json_member(obj, key, &v)) return true;
@@ -69,7 +69,7 @@ int pr_parse_elsewhere(const char *json, size_t len, pr_elsewhere *out) {
     if (!member_string(root, "ref", out->ref, sizeof out->ref) || !is_hex(out->ref, PR_ELSEWHERE_REF_LEN)) return -1;
     if (!member_string(root, "turn", out->turn, sizeof out->turn) || !is_hex(out->turn, PR_ELSEWHERE_TURN_LEN)) return -1;
     if (!member_string(root, "name", out->name, sizeof out->name) || !out->name[0]) return -1;
-    one_line(out->name);
+    pr_elsewhere_one_line(out->name);
     if (!member_string(root, "event", event, sizeof event)) return -1;
     if (strcmp(event, "turn") == 0) {
         out->event = PR_ELSEWHERE_TURN;
@@ -80,13 +80,15 @@ int pr_parse_elsewhere(const char *json, size_t len, pr_elsewhere *out) {
             /* Cut while reading, with room left for the "…": long words are cut, not refused. */
             bool cut;
             if (!pr_json_string_cut(v, out->text, sizeof out->text - 3, PR_ELSEWHERE_WORDS_CHARS, &cut)) return -1;
-            one_line(out->text);
+            pr_elsewhere_one_line(out->text);
             if (cut) strcat(out->text, ELLIPSIS);
         }
     } else {
         return -1;
     }
-    return member_quiet(root, "quiet", &out->quiet) ? 0 : -1;
+    if (!member_bool(root, "note", &out->note)) return -1;
+    if (out->event == PR_ELSEWHERE_TURN) out->note = false; /* a Note is never a turn */
+    return member_bool(root, "quiet", &out->quiet) ? 0 : -1;
 }
 
 /* ---- the line */
@@ -131,7 +133,7 @@ static size_t put(char *out, size_t n, size_t cap, const char *s) {
 /* Copies line into out, cut to cap bytes, with "…" where the screen cuts it. A character is never
  * cut in two, nor is the cut left on a space or the separator's dot; when even the "…" doesn't
  * fit, the cut is empty. */
-static void fit(const char *line, char *out, size_t cap) {
+void pr_elsewhere_fit(const char *line, char *out, size_t cap) {
     size_t n = strlen(line);
     if (n + 1 <= cap) {
         memcpy(out, line, n + 1);
@@ -192,7 +194,7 @@ unsigned pr_elsewhere_apply(pr_elsewhere_line *l, const pr_elsewhere *msg, const
     if (msg->event == PR_ELSEWHERE_TURN) {
         put(built, n, sizeof built, " is talking");
     } else if (private_channel || !msg->text[0]) {
-        put(built, n, sizeof built, " spoke"); /* a Private Turn never shows words */
+        put(built, n, sizeof built, msg->note ? " wrote" : " spoke"); /* a Private Turn never shows words */
     } else {
         char words[PR_ELSEWHERE_WORDS_MAX];
         cut_chars(msg->text, PR_ELSEWHERE_WORDS_CHARS, words);
@@ -200,7 +202,7 @@ unsigned pr_elsewhere_apply(pr_elsewhere_line *l, const pr_elsewhere *msg, const
         put(built, n, sizeof built, words);
     }
 
-    one_line(built); /* the Channel name too, and a pr_elsewhere the caller filled itself */
+    pr_elsewhere_one_line(built); /* the Channel name too, and a pr_elsewhere the caller filled itself */
 
     l->up = true;
     size_t ref = strlen(channel);
@@ -225,6 +227,6 @@ bool pr_elsewhere_line_show(pr_elsewhere_line *l, const char *channel, uint32_t 
     }
     out[0] = '\0';
     if (!still_up(l, channel, now_ms)) return false;
-    fit(l->line, out, cap);
+    pr_elsewhere_fit(l->line, out, cap);
     return out[0] != '\0';
 }
