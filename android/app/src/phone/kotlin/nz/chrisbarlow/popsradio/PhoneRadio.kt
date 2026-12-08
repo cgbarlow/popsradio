@@ -155,6 +155,29 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** The Talker's name, for LISTENING and WAIT. */
     val talkerName get() = talker?.let { known[it] ?: "Someone" }
 
+    // The Turn's countdown (#693, docs/client-behaviour.md "The countdown"), kept by the
+    // ChannelClient: from 10 s left, the figures beside TALKING, or a listener's "Pop · 8 s left".
+    // By this phone's clock, and no sound: a tone would go out in the Talker's own Turn.
+
+    /** The seconds left in this Radio's own Turn, 10 down to 1, for beside TALKING; else null. */
+    fun ownCountdown(): Int? = client?.countdown?.takeIf { it.mine }
+        ?.seconds(SystemClock.elapsedRealtime())?.takeIf { it > 0 }
+
+    /** LISTENING's and WAIT's line: the Talker's name, or "Pop · 8 s left" (" · OPEN" too, while open) from 10 s left. */
+    val talkerLine: String? get() {
+        val name = talkerName ?: return null
+        val c = client?.countdown?.takeIf { !it.mine && it.talker == talker } ?: return name
+        val secs = c.seconds(SystemClock.elapsedRealtime()).takeIf { it > 0 } ?: return name
+        return TurnCountdown.leftLine(talker?.let(whosOn::nameLine) ?: name, secs)
+    }
+
+    /** Draws again each time the countdown's figure changes, and logs what it shows. */
+    private val countdownTick = Runnable {
+        refresh()
+        val shows = ownCountdown()?.let { "TALKING $it" } ?: talkerLine?.takeIf { it != talkerName }
+        shows?.let { Log.i(TAG, "Countdown: $it") }
+    }
+
     /** The steady line where the newest Transcript sits: the Account closed, else Transcripts paused, else none. */
     fun steadyLine(): String? = closed.line(client?.let { it.paused.line(it.serviceNow()) })
 
@@ -1003,6 +1026,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
             shown = it
         }
         focus.want(shown in BUSY && client != null)
+        main.removeCallbacks(countdownTick)
+        client?.countdown?.nextChange(SystemClock.elapsedRealtime())?.let { main.postDelayed(countdownTick, it) }
         screen?.draw()
         watchers.toList().forEach { it() }
     }

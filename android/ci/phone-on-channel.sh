@@ -15,7 +15,8 @@
 # 1. The app shows its Pairing code; an Admin adds it through the admin API, as ios.yml does,
 #    with two Channels; it joins the first by reference. Screenshots: pairing, READY.
 # 2. A scripted Member's Turn (service/test/tone-talker.mjs, 150 codec 0 Frames) is heard:
-#    the app logs each heard Turn's Frames. Screenshot: LISTENING.
+#    the app logs each heard Turn's Frames. Screenshot: LISTENING. A 56 s Turn shows the
+#    countdown, "Tone · 8 s left" (#693). Screenshot: countdown.
 # 3. The app's own Turn: the debug build's test tone in place of the microphone (`--es mic
 #    tone`; the emulator has none), the talk button held 3 s by touch. The scripted Member
 #    Nana (ios/ci/second-member.mjs) counts its Frames. Screenshot: TALKING.
@@ -133,6 +134,18 @@ sleep 2
 shot listening
 wait $talker || true
 seen 10 "Screen: READY$" || fail "no READY after the Turn" || fail "no READY after the Turn"
+
+# The Turn's countdown (#693): from 10 s left of the 60 s limit, LISTENING reads "Tone · 8 s left".
+# A 56 s Turn, so it shows from 50 s in; the app logs each figure. Screenshot: countdown, at 8.
+mark
+tone 56 > "$OUT/tone-talker-countdown.log" 2>&1 &
+talker=$!
+seen 10 "Screen: LISTENING$" || fail "no LISTENING for the countdown"
+seen 55 "Countdown: Tone · 8 s left$" || fail "no countdown on LISTENING"
+shot countdown
+grep -E "Countdown: " "$log"
+wait $talker || true
+seen 10 "Screen: READY$" || fail "no READY after the countdown's Turn"
 
 # 3. The app's own Turn: the talk button held 3 s, found on screen by its words.
 adb shell uiautomator dump /sdcard/ui.xml > /dev/null
