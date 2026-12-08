@@ -49,11 +49,13 @@ typedef struct {
     int64_t at;                           /* transcript only: when the Turn ended, ms since 1970 */
     char text[PR_ELSEWHERE_TEXT_MAX];     /* transcript only: the words as cut, or empty for none */
     bool quiet;                           /* a quiet update: no tone */
+    bool note;                            /* transcript only: a Note (RFC 0011), so turn is its id */
 } pr_elsewhere;
 
 /* Reads an `t`:`elsewhere` message. Returns 0, or -1 if it isn't one or a needed field is missing
  * or bad, in which case the caller ignores the message. A `turn` needs ref (32 hex), event, turn (16
- * hex) and name; a `transcript` also needs at, and may carry text. quiet is absent or a boolean.
+ * hex) and name; a `transcript` also needs at, and may carry text. quiet and note are absent or a
+ * boolean, and note counts only on a `transcript`.
  * Words longer than 200 characters are cut, never refused. For a one-line screen, each control
  * character in name and text (C0, DEL and C1) becomes a space. */
 int pr_parse_elsewhere(const char *json, size_t len, pr_elsewhere *out);
@@ -83,7 +85,8 @@ enum {
 
 /* Puts up the line for msg, given the Channel's name from the Radio's list (empty or NULL when the
  * ref isn't on the list, which shows nothing and does nothing), whether that Channel is Private,
- * the ref of the Radio's own Channel, its state, and the time. Private turns never show words.
+ * the ref of the Radio's own Channel, its state, and the time. Private turns never show words. A
+ * Note's words read as a Transcript's, "family · Bob: On my way", and with none it is "Bob wrote".
  *
  * One line, the newest, whatever the Channel. A `turn` always goes up: it is happening now. A
  * `transcript` goes up when the line is down, when the line is for the same Turn (it replaces the
@@ -99,5 +102,13 @@ unsigned pr_elsewhere_apply(pr_elsewhere_line *l, const pr_elsewhere *msg, const
  * no line is up or cap is too small to hold any of it. The line goes once the Radio's own Channel
  * (by ref) isn't the one it went up on, or ten minutes have passed. */
 bool pr_elsewhere_line_show(pr_elsewhere_line *l, const char *channel, uint32_t now_ms, char *out, size_t cap);
+
+/* Each control character in s becomes a space, in place, for a one-line screen: C0, DEL and C1. */
+void pr_elsewhere_one_line(char *s);
+
+/* Copies line into out, cut to cap bytes with "…" where the screen cuts it, as the line is shown: a
+ * character is never cut in two, nor is the cut left on a space or the " · " separator's dot. When
+ * even the "…" doesn't fit, out is empty. cap is at least 1. core/note.h cuts a Note's line so too. */
+void pr_elsewhere_fit(const char *line, char *out, size_t cap);
 
 #endif
