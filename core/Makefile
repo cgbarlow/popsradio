@@ -23,7 +23,11 @@ test:
 wavs:
 	@mkdir -p out && $(CC) $(CFLAGS) -I. -o out/wavs $(SRCS) tools/wavs.c -lm && ./out/wavs out
 
+# Writes the voice-activity vectors into vectors/vad/ again, with core/vad.c's Turns for each.
+vad-vectors:
+	@mkdir -p out vectors/vad && $(CC) $(CFLAGS) -I. -o out/vad-vectors $(SRCS) tools/vad_vectors.c -lm && ./out/vad-vectors vectors/vad
+
 clean:
 	rm -rf $(TESTS) *.dSYM out
 
-.PHONY: test wavs clean
+.PHONY: test wavs vad-vectors clean
