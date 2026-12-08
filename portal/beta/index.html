@@ -12,7 +12,8 @@
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,800;1,9..144,600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
 <!-- The Portal's Beta area (#331, #332), for Stewards, behind Cloudflare Access on /portal like
      the rest. It uses /portal/api/beta, which answers 404 to anyone but a Steward.
-     ?v=: bump when the CSS or the scripts change (GitHub Pages caches 10 min). -->
+     ?v=: bump when the CSS or the scripts change (GitHub Pages caches 10 min). Every module
+     imports the next with this ?v= (#625): node talk/module-versions.mjs portal/index.html <new>. -->
 <link rel="stylesheet" href="/site.css">
 <link rel="stylesheet" href="/portal/portal.css?v=626-card">
 <script type="module" src="/portal/beta-page.js?v=626-card"></script>

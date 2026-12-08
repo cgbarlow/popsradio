@@ -3,11 +3,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Radio, STATES } from "./talk-radio.js";
-import { AccountClosed, AccountIsClosed, CLOSED_LINE, closedWait, steadyLine } from "./talk-closed.js";
+import { pageVersion } from "./module-versions.mjs";
 import { sendTurn, postTurn, fetchOlder } from "./talk-transcript.js";
 import { RadioService } from "./talk-pairing.js";
 import { fakeService } from "./fake-radio-service.mjs";
 import { readFrame, PCM_BYTES } from "./talk-wire.js";
+
+// The same module the others import, with talk.html's ?v= (#625): a URL without it is another
+// copy of the module to Node, and its AccountIsClosed another class, so instanceof would fail.
+const { AccountClosed, AccountIsClosed, CLOSED_LINE, closedWait, steadyLine } = await import(`./talk-closed.js?v=${pageVersion("talk.html")}`);
 
 class FakeWS {
   static made = [];

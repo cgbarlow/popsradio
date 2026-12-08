@@ -7,7 +7,9 @@
 <meta name="description" content="A browser Radio for Pop's Radio: join a Channel and hold to talk.">
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
-<!-- ?v=: bump when talk/talk.css, talk/talk.js or talk-sw.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page. -->
+<!-- ?v=: bump when anything in talk/ or talk-sw.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page.
+     Every module imports the next with this same ?v= (#625), so a deploy loads as one set:
+     node talk/module-versions.mjs talk.html <new> bumps them all, and talk/module-versions.test.mjs checks it. -->
 <link rel="stylesheet" href="talk/talk.css?v=604">
 <script type="module" src="talk/talk.js?v=604"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
