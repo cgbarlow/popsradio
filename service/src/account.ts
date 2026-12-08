@@ -1,6 +1,7 @@
 // An Account's register of Channels (#203, spec #200, ADR 0001). Each Channel has an
 // opaque reference, which never changes; a Channel name, unique within the Account,
-// which an Admin can change; an order; and an archived flag.
+// which an Admin can change; an order; an archived flag; and its Taking turns (RFC 0013,
+// #687), which the Channel's object is told of by RPC, numbered as an archive change is.
 //
 // Each Account has its own register (#334, ADR 0002): one Durable Object, keyed by the
 // Account's id, with SQLite tables. The directory (src/directory.ts) says which Account
@@ -58,6 +59,7 @@ import { CODE_MISSES_AN_HOUR, MOST_PERSONS } from "./limits.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
 import { ELSEWHERE_COUNTS_WITH_PUSHES, familyOf, isQuiet, PUSH_LIMIT, QUIET_MS, startsQuietTimer, wants, wantsElsewhere } from "./push-rules.ts";
 import type { PushEvent } from "./notifier.ts";
+import { isTurns, type Turns } from "./params.ts";
 import { Radios, type KeptPush, type PushKind, type PushToken, type WebPushSubscription, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
@@ -67,6 +69,8 @@ export interface ChannelEntry {
   archived: boolean;
   /** Where its Channel object was made (#414): one of src/region.ts's hints; null only in a register with no region yet. */
   region: string | null;
+  /** Its Taking turns (RFC 0013, #687): "break-in" unless an Owner or Admin set it. */
+  turns: Turns;
 }
 
 /** What a Channel name means in the Account: its Durable Object, or why there is none; "closed" while the Account is (#447). */
@@ -98,6 +102,7 @@ export type Action =
   | "quota changed"
   | "created Account"
   | "region changed"
+  | "turns changed"
   | "suspended"
   | "restored"
   | "deletion started"
@@ -162,6 +167,9 @@ export interface PersonEntry {
  * Channel moved to another region (#415), by the Owner or Admin who moved it, has the same
  * entry with the Channel's `ref` and `name`.
  *
+ * `turns changed` (#687), by the Owner or Admin who changed a Channel's Taking turns, has
+ * the Channel's `ref` and `name`, the setting before in `from` and after in `turns`.
+ *
  * `suspended` and `restored` (#343), by the Steward who did it, have `ref` and `name` null.
  *
  * `deletion started` and `deletion cancelled` (#345), by the Owner who did it, have `ref` and
@@ -179,6 +187,7 @@ export interface ChangeEntry {
   person?: string;
   minutes?: number;
   region?: string;
+  turns?: Turns;
 }
 
 /**
@@ -258,6 +267,7 @@ interface ChangeRow {
   person: string | null;
   minutes: number | null;
   region: string | null;
+  turns: string | null;
   [key: string]: SqlStorageValue;
 }
 
@@ -273,6 +283,7 @@ const changeEntry = (r: ChangeRow): ChangeEntry => ({
   ...(r.person !== null && { person: r.person }),
   ...(r.minutes !== null && { minutes: r.minutes }),
   ...(r.region !== null && { region: r.region }),
+  ...(r.turns !== null && { turns: r.turns as Turns }),
 });
 
 interface Row {
@@ -282,6 +293,7 @@ interface Row {
   archived: number;
   object: string;
   region: string | null;
+  turns: string;
   [key: string]: SqlStorageValue;
 }
 
@@ -305,7 +317,7 @@ function overLimit(times: Map<string, number[]>, who: string, limit: number, now
   return null;
 }
 
-const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE, region: r.region });
+const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE, region: r.region, turns: isTurns(r.turns) ? r.turns : "break-in" });
 
 export class Account extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -326,7 +338,7 @@ export class Account extends DurableObject<Env> {
       position INTEGER NOT NULL,
       archived INTEGER NOT NULL DEFAULT 0,
       object TEXT NOT NULL UNIQUE)`);
-    // One number for every archive change, so each Channel's object can tell the newest (#256).
+    // One number for every archive change, and Taking turns change (#687), so each Channel's object can tell the newest (#256).
     this.sql.exec("CREATE TABLE IF NOT EXISTS changes (n INTEGER NOT NULL)");
     // The record of Admins' changes, newest last (#252). Not `changes`, which #256 took for
     // its counter. Added after the register: CREATE TABLE IF NOT EXISTS adds it to an
@@ -356,6 +368,10 @@ export class Account extends DurableObject<Env> {
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "region")) {
       this.sql.exec("ALTER TABLE audit ADD COLUMN region TEXT");
     }
+    // The Taking turns a `turns changed` entry set (#687).
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "turns")) {
+      this.sql.exec("ALTER TABLE audit ADD COLUMN turns TEXT");
+    }
     // Today's use of the quota (#342): the UTC day, by its first ms, and the ms of audio transcribed on it.
     this.sql.exec("CREATE TABLE IF NOT EXISTS usage (day INTEGER PRIMARY KEY, ms INTEGER NOT NULL)");
     // How many Turns were transcribed each day (#343): added to a table made before it.
@@ -373,6 +389,10 @@ export class Account extends DurableObject<Env> {
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(channels)").toArray().some((c) => c.name === "region")) {
       this.sql.exec("ALTER TABLE channels ADD COLUMN region TEXT");
       this.sql.exec("UPDATE channels SET region = (SELECT value FROM settings WHERE key = 'region') WHERE region IS NULL");
+    }
+    // Each Channel's Taking turns (RFC 0013, #687): Break in for every Channel until an Owner or Admin sets it.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(channels)").toArray().some((c) => c.name === "turns")) {
+      this.sql.exec("ALTER TABLE channels ADD COLUMN turns TEXT NOT NULL DEFAULT 'break-in'");
     }
     // A Person's Channels (#338), by ref: for a Person with no role.
     this.sql.exec("CREATE TABLE IF NOT EXISTS person_channels (who TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (who, ref))");
@@ -1000,10 +1020,30 @@ export class Account extends DurableObject<Env> {
     if (row.archived === DELETING) return "deleting";
     if (this.moveOf(ref)) return "moving"; // its objects are changing hands (#415): finish the move first
     this.sql.exec("UPDATE channels SET archived = ? WHERE ref = ?", archived ? ARCHIVED : IN_USE, ref);
-    this.sql.exec("INSERT INTO changes (n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM changes)");
-    const change = this.sql.exec<{ n: number }>("UPDATE changes SET n = n + 1 RETURNING n").one().n;
+    const change = this.nextChange();
     this.record(admin, archived ? "archived" : "brought back", { ref, name: row.name });
     return { entry: entry(this.byRef(ref)!), object: row.object, change };
+  }
+
+  /**
+   * Sets a Channel's Taking turns (RFC 0013, #687), archived or in use; not one being deleted
+   * or moved. Returns its object and this change's number, from the same count as archiving,
+   * which the caller passes on: the object applies only the newest, as setArchived()'s (#256).
+   */
+  setTurns(ref: string, turns: Turns, admin: string): { entry: ChannelEntry; object: string; change: number } | "unknown" | "deleting" | "moving" {
+    const row = this.byRef(ref);
+    if (!row) return "unknown";
+    if (row.archived === DELETING) return "deleting";
+    if (this.moveOf(ref)) return "moving"; // its objects are changing hands (#415): finish the move first
+    this.sql.exec("UPDATE channels SET turns = ? WHERE ref = ?", turns, ref);
+    this.record(admin, "turns changed", { ref, name: row.name, from: entry(row).turns, turns });
+    return { entry: entry(this.byRef(ref)!), object: row.object, change: this.nextChange() };
+  }
+
+  /** The next number in the count of changes a Channel's object is told of (#256). */
+  private nextChange(): number {
+    this.sql.exec("INSERT INTO changes (n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM changes)");
+    return this.sql.exec<{ n: number }>("UPDATE changes SET n = n + 1 RETURNING n").one().n;
   }
 
   /** The new order: every Channel's reference, each once. */
@@ -1293,9 +1333,9 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Writes one entry in the record of changes, and a line in the Worker's logs. */
-  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role; person?: string; minutes?: number; region?: string }): void {
+  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role; person?: string; minutes?: number; region?: string; turns?: Turns }): void {
     this.sql.exec(
-      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role, person, minutes, region) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role, person, minutes, region, turns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       Date.now(),
       admin,
       action,
@@ -1307,6 +1347,7 @@ export class Account extends DurableObject<Env> {
       c.person ?? null,
       c.minutes ?? null,
       c.region ?? null,
+      c.turns ?? null,
     );
     // The log says what was done and to which ref, never who did it or any name or email:
     // those stay in the record, which only the Account's Owners and Admins read.

@@ -10,6 +10,11 @@
 // The Channel's mode, Transcribe or Private (protocol, "Private", #123), lives
 // only in storage, so it outlasts this object and everyone going off.
 //
+// So does its Taking turns (RFC 0013, #687; protocol "Taking Turns"), Break in or Line up,
+// which only the register sets: an Owner or Admin changes it through the Portal API, and the
+// register tells this object by RPC with the change's number, as an archive change. `joined`
+// gives it in `turns`, and a change goes to every Member as `turns`. A move carries it over.
+//
 // Every Transcript is kept in storage too (protocol, "Transcripts", #119): one
 // record per Turn under a key made from `at`, when the Turn ended. A new Turn
 // adds a record and rewrites none, and the keys sort by time, so the last 20,
@@ -84,6 +89,7 @@ import { newTurnId } from "./random";
 import { registerOf } from "./which-account";
 import { CLOSE_REASON, closedJoin } from "./closed";
 import { JSON_BODY_MOST } from "./limits";
+import type { Turns } from "./params";
 
 const MAX_MEMBERS = 10;
 /** The most Frames of a Turn kept for a late Radio: 60 s of them, the Turn limit. */
@@ -250,6 +256,10 @@ interface Home {
   account: string;
   ref: string;
 }
+// The Channel's Taking turns (RFC 0013, #687), and the register's number for the change that
+// set it: absent until an Owner or Admin sets it, which is Break in.
+const TURNS_KEY = "turns";
+const TURNS_CHANGE_KEY = "turns-change";
 // Set once a Member flips the mode here (#415): a move's copy then leaves the mode alone.
 const FLIPPED_KEY = "private-flipped";
 // When each paired Radio last took a Turn or sent a Note here (#636): its reference -> ms.
@@ -319,6 +329,7 @@ export interface KeptForMove {
   transcripts: KeptTranscript[]; // and Notes, each with its Turn's or Note's id, if it has one (#533)
   home: Home | null;
   last?: LastUsed; // absent from an object that kept none (#636)
+  turns?: { mode: Turns; change: number }; // absent from an object never told one (#687)
 }
 
 /** What became of a Turn's words: sent to the Channel, or why not. */
@@ -379,6 +390,7 @@ export class Channel extends DurableObject<Env> {
     if (account && ref) await this.setHome({ account, ref });
     await this.dropSilent(); // so joined never lists a Member that's gone
     const isPrivate = await this.isPrivate();
+    const turns = await this.turns();
     const kept = await this.transcripts();
     const members = this.membersWithOpen(); // each open one with `open: true` (RFC 0012)
     if (members.length >= MAX_MEMBERS) return new Response("Channel full\n", { status: 409 });
@@ -399,6 +411,7 @@ export class Channel extends DurableObject<Env> {
       members: [...members, me], // a joiner is never open yet
       talking: this.floor?.who ?? null,
       private: isPrivate,
+      turns,
     });
     send(server, { t: "transcripts", list: kept });
     if (paused !== null) send(server, pausedMessage(paused));
@@ -590,7 +603,9 @@ export class Channel extends DurableObject<Env> {
     if ((await this.ctx.storage.get(CLOSED_KEY)) === "deleted") return null;
     const all = await this.ctx.storage.list<KeptTranscript>({ prefix: TRANSCRIPT_PREFIX });
     const home = this.home ?? (await this.ctx.storage.get<Home>(HOME_KEY)) ?? null;
-    return { private: await this.isPrivate(), transcripts: [...all.values()], home, last: await this.lastUsed() };
+    const mode = await this.ctx.storage.get<Turns>(TURNS_KEY);
+    const turns = mode && { mode, change: (await this.ctx.storage.get<number>(TURNS_CHANGE_KEY)) ?? 0 };
+    return { private: await this.isPrivate(), transcripts: [...all.values()], home, last: await this.lastUsed(), ...(turns && { turns }) };
   }
 
   /**
@@ -606,13 +621,15 @@ export class Channel extends DurableObject<Env> {
    * The new object of a Channel moved to `region` (#415) takes over what the old one kept.
    * Run again, it adds only what it hasn't got: a Transcript it has is skipped, and one
    * whose time is taken by another of its own is kept just after, as transcript() does.
-   * The mode is the old one's unless a Member has flipped it here since.
+   * The mode is the old one's unless a Member has flipped it here since; the Taking turns
+   * the old one's unless a newer change has reached this one.
    */
   async takeOver(kept: KeptForMove | null, region: string): Promise<void> {
     await this.place(region);
     if (!kept) return; // the old object was erased: it handed everything over before
     if (!(await this.ctx.storage.get(FLIPPED_KEY))) await this.ctx.storage.put("private", kept.private);
     if (kept.home && !(await this.ctx.storage.get(HOME_KEY))) await this.ctx.storage.put(HOME_KEY, kept.home);
+    if (kept.turns) await this.keepTurns(kept.turns.mode, kept.turns.change);
     for (const [radio, at] of Object.entries(kept.last ?? {})) await this.used(radio, at);
     for (const t of kept.transcripts) {
       let at = t.at;
@@ -625,6 +642,32 @@ export class Channel extends DurableObject<Env> {
   /** The Channel's mode: true for Private, false for Transcribe, which it starts as. */
   async isPrivate(): Promise<boolean> {
     return (await this.ctx.storage.get<boolean>("private")) ?? false;
+  }
+
+  /** The Channel's Taking turns (RFC 0013): Break in until an Owner or Admin sets it. */
+  async turns(): Promise<Turns> {
+    return (await this.ctx.storage.get<Turns>(TURNS_KEY)) ?? "break-in";
+  }
+
+  /**
+   * Its Taking turns, set by an Owner or Admin in the register (#687), with the register's
+   * change number `change`: kept, and told to every Member with `turns` if it changed. A
+   * change no newer than the last one applied is ignored, as setArchived()'s is (#256).
+   * Archived, it keeps it for when it is brought back; deleted, it keeps nothing.
+   */
+  async setTurns(mode: Turns, change: number): Promise<void> {
+    if ((await this.ctx.storage.get(CLOSED_KEY)) === "deleted") return;
+    const was = await this.turns();
+    if (!(await this.keepTurns(mode, change)) || mode === was) return;
+    this.broadcast({ t: "turns", mode });
+  }
+
+  /** Keeps `mode` as its Taking turns if `change` is newer than the last applied; true if it did. */
+  private async keepTurns(mode: Turns, change: number): Promise<boolean> {
+    if (change <= ((await this.ctx.storage.get<number>(TURNS_CHANGE_KEY)) ?? 0)) return false;
+    await this.ctx.storage.put(TURNS_CHANGE_KEY, change);
+    await this.ctx.storage.put(TURNS_KEY, mode);
+    return true;
   }
 
   /**

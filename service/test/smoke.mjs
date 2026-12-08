@@ -508,10 +508,21 @@ check((await named(pantry))?.archived === true, "it is still listed, as archived
 const back = await adminApi(`/${k.ref}`, "PATCH", { archived: false });
 check(back.status === 200 && (await back.json()).archived === false, "brought back: 200");
 const kr2 = radio(pantry, "Kit again");
-check((await kr2.opened) && !!(await kr2.waitFor((m) => m.t === "joined")), "and it joins again");
+const kr2Joined = (await kr2.opened) && (await kr2.waitFor((m) => m.t === "joined"));
+check(!!kr2Joined, "and it joins again");
 check((await kept(pantry)).list?.[0]?.spurt === 3, "with its Transcripts");
+// Taking turns (RFC 0013, #687): Break in by default, set only through the admin API.
+check(kr2Joined?.turns === "break-in" && (await named(pantry))?.turns === "break-in", "joined and the list say Taking turns is Break in by default");
+check((await adminApi(`/${k.ref}`, "PATCH", { turns: "Line up" })).status === 400, "a Taking turns other than break-in or line-up is 400");
+const lineUp = await adminApi(`/${k.ref}`, "PATCH", { turns: "line-up" });
+check(lineUp.status === 200 && (await lineUp.json()).turns === "line-up", "setting Taking turns to Line up: 200");
+check(!!(await kr2.waitFor((m) => m.t === "turns" && m.mode === "line-up")), "and the Member on it is told, with turns");
+const kr3 = radio(pantry, "Kit three");
+check((await kr3.opened) && (await kr3.waitFor((m) => m.t === "joined"))?.turns === "line-up", "a Member coming on gets Line up in joined");
+await kr3.close();
 await kr2.close();
 await adminApi(`/${k.ref}`, "PATCH", { archived: true });
+check((await named(pantry))?.turns === "line-up", "archived, it keeps its Taking turns");
 check((await adminApi(`/${k.ref}`, "DELETE")).status === 204, "delete once archived: 204");
 check(!(await named(pantry)), "and it is gone from the list");
 check((await adminApi(`/${k.ref}`, "DELETE")).status === 404, "deleting it again is 404");
@@ -536,7 +547,7 @@ check(entries.every((e, i) => typeof e.at === "string" && !isNaN(Date.parse(e.at
 const told = (e) => [e.action, e.name, e.from].filter((x) => x !== undefined).join(" ");
 const ofK = entries.filter((e) => e.ref === k.ref).reverse().map(told);
 check(
-  ofK.join(", ") === `created ${kitchen}, renamed ${pantry} ${kitchen}, archived ${pantry}, brought back ${pantry}, archived ${pantry}, deleted ${pantry}`,
+  ofK.join(", ") === `created ${kitchen}, renamed ${pantry} ${kitchen}, archived ${pantry}, brought back ${pantry}, turns changed ${pantry} break-in, archived ${pantry}, deleted ${pantry}`,
   `each change to it is one entry, and the refused ones (409, 400, 404) none: ${ofK.join(", ")}`,
 );
 const ofNew = entries.filter((e) => e.ref === anew.ref).reverse().map(told);

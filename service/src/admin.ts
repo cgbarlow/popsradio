@@ -52,11 +52,15 @@
 //                                   in "region" (#414), or with none the Account's region. 400
 //                                   for a region not one of src/region.ts's; 409 if taken
 //   PATCH  /channels/<ref>          {"name"} renames; {"archived": true|false}                  Owner, Admin
+//                                   archives or brings back; {"turns": "break-in"|"line-up"}
+//                                   sets its Taking turns (RFC 0013, #687): recorded, and every
+//                                   Member is told with `turns`. 400 for any other value; 409
+//                                   while it is moving. One of the three only: 400 otherwise
 //   PUT    /channels/order          {"refs": [every Channel's ref, each once]} → {"list"}       Owner, Admin
 //   DELETE /channels/<ref>          204; 409 unless archived. Removes its Transcripts           Owner, Admin
 //   PUT    /channels/<ref>/region   {"region"} → Channel: moves the Channel in use to another     Owner, Admin
 //                                   region (#415). Its new object there keeps its reference, name,
-//                                   Transcripts and Private; its Members are closed and join again
+//                                   Transcripts, Private and Taking turns; its Members are closed and join again
 //                                   at once. 400 for a region not one of src/region.ts's; 409 if
 //                                   it is in that region already, archived, or still moving to
 //                                   another region; 503 if the move stopped part way: send it
@@ -122,9 +126,10 @@
 //                                   today's use (the UTC day), and the next 00:00 UTC. Only a
 //                                   Steward sets the quota
 //
-// A Channel is {"ref", "name", "position", "archived", "region"}: "region" is where its
+// A Channel is {"ref", "name", "position", "archived", "region", "turns"}: "region" is where its
 // object is (#414), which changes only when an Owner or Admin moves it (#415); Channels
-// made before #414 have the Account's region then. Names follow the join URL's rule: 1 to 32 of a-z, 0-9 and '-'.
+// made before #414 have the Account's region then. "turns" is its Taking turns, "break-in"
+// (the default) or "line-up" (RFC 0013), kept through archiving and moves. Names follow the join URL's rule: 1 to 32 of a-z, 0-9 and '-'.
 // 400 for a bad body, 404 for an unknown ref or Person, 405 for a method a path doesn't have. <who> is the Person's email (or
 // `service:<client id>`), URL-encoded. An Account always has an Owner: making the last
 // Owner anything else, or the last Owner leaving, is 409.
@@ -209,7 +214,7 @@
 import type { Account, AddRefusal, Change, ChannelEntry, Deleting, Move, MoveRefusal, PersonRefusal, Role } from "./account.ts";
 import type { Refused } from "./radios.ts";
 import { paired } from "./radio.ts";
-import { CHANNEL_RE, plainText } from "./params.ts";
+import { CHANNEL_RE, isTurns, plainText } from "./params.ts";
 import { MOST_INVITES, MOST_PERSONS } from "./limits.ts";
 import { hasTestToken, identify } from "./identity.ts";
 import { notFromSite } from "./from-site.ts";
@@ -726,7 +731,8 @@ async function reorder(c: Ctx): Promise<Response> {
 
 async function patchChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
   const b = await body(c.request);
-  if (!b || (b.name === undefined) === (b.archived === undefined)) return json({ error: "Give one of name or archived" }, 400);
+  if (!b || [b.name, b.archived, b.turns].filter((v) => v !== undefined).length !== 1) return json({ error: "Give one of name, archived or turns" }, 400);
+  if (b.turns !== undefined) return setTurns(c, ref, b.turns);
   if (b.name !== undefined) return goodName(b.name) ? answer(await c.reg.rename(ref, b.name, c.by)) : json({ error: "Give a name: 1 to 32 of a-z, 0-9 and -" }, 400);
   if (typeof b.archived !== "boolean") return json({ error: "archived is true or false" }, 400);
   const done = await c.reg.setArchived(ref, b.archived, c.by);
@@ -736,6 +742,19 @@ async function patchChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response>
   // only the newest change, so two requests that cross leave it as the register is
   // (#256). Brought back, joins are refused until this call lands: a Radio tries again.
   await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(done.object)).setArchived(b.archived, done.change);
+  return json(done.entry);
+}
+
+/**
+ * Sets a Channel's Taking turns (RFC 0013, #687): the register keeps it and records it, then
+ * the object keeps it and tells every Member with `turns`. Numbered as an archive change, so
+ * the object applies only the newest, and two requests that cross leave it as the register is.
+ */
+async function setTurns(c: Ctx, ref: string, turns: unknown): Promise<Response> {
+  if (!isTurns(turns)) return json({ error: 'turns is "break-in" or "line-up"' }, 400);
+  const done = await c.reg.setTurns(ref, turns, c.by);
+  if (typeof done === "string") return done === "moving" ? refused(done) : answer(done);
+  await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(done.object)).setTurns(turns, done.change);
   return json(done.entry);
 }
 
@@ -754,7 +773,7 @@ async function deleteChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response
  *
  * 1. The register names the new object (once: a move started again gets the same one).
  * 2. The new object, got first with the region as its hint so it is made there, takes over
- *    what the old one keeps: its Transcripts, Private and Account. The Channel stays on the
+ *    what the old one keeps: its Transcripts, Private, Taking turns and Account. The Channel stays on the
  *    air meanwhile, in the old object.
  * 3. The register switches the Channel's row to the new object, with its `region changed`
  *    entry: joins and Transcripts go there from now.
