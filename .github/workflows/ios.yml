@@ -399,6 +399,27 @@ jobs:
           grep -q '"t":"private","on":false,"who":[0-9]*,"name":"Pop"' build/second-member.log || { echo "The app's tap didn't reach Nana"; exit 1; }
           grep -q "^PopsRadio: Pop turned transcripts back on$" build/app-private.log || { echo "The app didn't show its own flip"; exit 1; }
 
+      # Notes (#609): the app joins again, with the Transcripts from above, and the debug build's
+      # POPSRADIO_TEST_NOTE hears a Note from Bob, "On my way", as if the service had sent it. It
+      # shows as "✎ Bob: On my way" on top, with its time, and plays the notice tone, the app
+      # being READY.
+      - name: A Note among the Transcripts, with the notice tone
+        shell: bash
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_TEST_NOTE=3 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-note.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          for i in $(seq 1 40); do grep -q "^PopsRadio: Sound: notice$" build/app-note.log && break; sleep 0.5; done
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-note.png
+          echo "--- the app"; grep -E "^PopsRadio: (Note|Sound|Screen)" build/app-note.log || true
+          grep -q "^PopsRadio: Note heard: Bob: On my way$" build/app-note.log || { echo "The app didn't hear the Note"; exit 1; }
+          grep -q "^PopsRadio: Sound: notice$" build/app-note.log || { echo "No notice tone for the Note"; exit 1; }
+
       # Every screen state (#302), each with RadioState's colour and word: the debug build's
       # POPSRADIO_TEST_STATE shows one in place of the real one, on the Channel with Nana on.
       # Then LISTENING again at the largest text size: the names follow Dynamic Type, and the
@@ -653,6 +674,8 @@ jobs:
             ios/build/pops-radio-private-off.png
             ios/build/app-private.log
             ios/build/flip-private.log
+            ios/build/pops-radio-note.png
+            ios/build/app-note.log
             ios/build/recorder.log
             ios/build/app-turn.log
             ios/build/recordings/

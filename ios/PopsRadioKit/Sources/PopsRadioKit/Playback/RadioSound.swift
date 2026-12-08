@@ -1,6 +1,7 @@
 import Foundation
 
-/// The five Radio sounds (#302; docs/client-behaviour.md, "States and sounds"), made in code
+/// The Radio sounds (#302; docs/client-behaviour.md, "States and sounds"), and the notice tone
+/// (docs/client-behaviour.md, "Notifications" and "Notes"), made in code
 /// as 16 kHz mono 16-bit samples. A port of core/sounds.c, so the iPhone sounds like the ESP32
 /// Radio: the same notes, lengths, 5 ms fades and 0.3 gain, worked in single precision as the C
 /// does. Its tests check the values against core/sounds.h and a few samples against
@@ -13,8 +14,9 @@ import Foundation
 /// | noLink | button down with no connection | `TalkController.onSound` |
 /// | kerchunk | before the first Frame of a heard Turn | `Playback`, in line with the speech |
 /// | roger | after a heard Turn has played out; never for the Talker's own | `Playback`, in line with the speech |
+/// | notice | another Member's Note, while READY (#609) | the app, from `TranscriptsController.onNote` |
 public enum RadioSound: CaseIterable, Hashable, Sendable {
-    case chirp, kerchunk, busy, noLink, roger
+    case chirp, kerchunk, busy, noLink, roger, notice
 
     public static let rate = 16_000
     /// The peak of every sound, as a part of full scale (PR_SOUND_GAIN).
@@ -23,6 +25,8 @@ public enum RadioSound: CaseIterable, Hashable, Sendable {
     public static let fadeMs = 5
     /// The noise's band-pass Q.
     public static let noiseQ: Float = 1.5
+    /// The notice tone's level, on top of `gain`: a chime, not a signal (PR_NOTICE_LEVEL).
+    public static let noticeLevel: Float = 0.5
 
     /// The name for the log, as core/tools/wavs.c names its files.
     public var name: String {
@@ -32,7 +36,15 @@ public enum RadioSound: CaseIterable, Hashable, Sendable {
         case .busy: return "busy"
         case .noLink: return "no-link"
         case .roger: return "roger"
+        case .notice: return "notice"
         }
+    }
+
+    /// Whether the notice tone plays for another Member's Note in this screen state: only when
+    /// READY, never while hearing a Turn, talking or waiting for `granted` (docs/client-behaviour.md,
+    /// "Notes"). Otherwise the Note only shows.
+    public static func noticePlays(in state: RadioState) -> Bool {
+        state == .ready
     }
 
     /// The sound a Floor action plays, or nil. The Floor's own `roger` (at `end`) plays nothing
@@ -77,6 +89,9 @@ public enum RadioSound: CaseIterable, Hashable, Sendable {
             return out
         case .roger: // a beep, then a squelch tail of noise fading to silence
             return Self.tone(ms(80), hz: 1200) + Self.noise(ms(150), hz: 2000, fadeAway: true)
+        case .notice: // two soft notes rising a fourth, 40 ms apart
+            return Self.tone(ms(90), hz: 784, level: Self.noticeLevel) + [Int16](repeating: 0, count: ms(40))
+                + Self.tone(ms(90), hz: 1047, level: Self.noticeLevel)
         }
     }
 
@@ -97,11 +112,13 @@ public enum RadioSound: CaseIterable, Hashable, Sendable {
         Int16((x * envelope(i, n, fadeAway: fadeAway) * gain * 32767).rounded(.towardZero))
     }
 
-    private static func tone(_ n: Int, hz: Int, square: Bool = false) -> [Int16] {
+    /// Below a `level` of 1, each sample is scaled again and rounded towards zero, as core's `tone_at`.
+    private static func tone(_ n: Int, hz: Int, square: Bool = false, level: Float = 1) -> [Int16] {
         (0..<n).map { i in
             let phase = i * hz % rate // where in the cycle, in 1/rate of a turn
             let x: Float = square ? (phase < rate / 2 ? 1 : -1) : sinf(twoPi * Float(phase) / Float(rate))
-            return sample(x, i, n, fadeAway: false)
+            let s = sample(x, i, n, fadeAway: false)
+            return level == 1 ? s : Int16((Float(s) * level).rounded(.towardZero))
         }
     }
 

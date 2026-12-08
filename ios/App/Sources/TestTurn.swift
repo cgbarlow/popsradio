@@ -11,22 +11,27 @@ import PopsRadioKit
 /// once for each pair, each that long after joining; POPSRADIO_TEST_PRESS_OFFLINE=<after> presses
 /// for 1 s that long after the app starts, joined or not; POPSRADIO_TEST_STATE=<state> shows that
 /// screen state ("listening:Nana" for LISTENING) in place of the real one, for its screenshot.
+///
+/// For Notes (#609): POPSRADIO_TEST_NOTE=<seconds> hears a Note from Bob, "On my way", that long
+/// after joining, as if the service had sent it, for its screenshot and the notice tone.
 @MainActor
 final class TestTurn {
     let seconds: Double?
     let after: Double
     let tapPrivate: Double?
+    let note: Double?
     /// Each press: seconds after joining, and how long it's held.
     let presses: [(after: Double, hold: Double)]
     let offlinePress: Double?
     private var done = false
     private var offlineDone = false
 
-    private init(seconds: Double?, after: Double, tapPrivate: Double?, presses: [(after: Double, hold: Double)],
-                 offlinePress: Double?) {
+    private init(seconds: Double?, after: Double, tapPrivate: Double?, note: Double?,
+                 presses: [(after: Double, hold: Double)], offlinePress: Double?) {
         self.seconds = seconds
         self.after = after
         self.tapPrivate = tapPrivate
+        self.note = note
         self.presses = presses
         self.offlinePress = offlinePress
     }
@@ -36,15 +41,16 @@ final class TestTurn {
         let env = ProcessInfo.processInfo.environment
         func seconds(_ name: String) -> Double? { env[name].flatMap(Double.init).flatMap { $0 > 0 ? $0 : nil } }
         let turn = seconds("POPSRADIO_TEST_TURN"), tap = seconds("POPSRADIO_TEST_TAP_PRIVATE")
+        let note = seconds("POPSRADIO_TEST_NOTE")
         let presses: [(after: Double, hold: Double)] = (env["POPSRADIO_TEST_PRESSES"] ?? "")
             .split(separator: ",").compactMap { pair in
                 let p = pair.split(separator: ":").compactMap { Double($0) }
                 return p.count == 2 ? (after: p[0], hold: p[1]) : nil
             }
         let offline = seconds("POPSRADIO_TEST_PRESS_OFFLINE")
-        if turn != nil || tap != nil || !presses.isEmpty || offline != nil {
+        if turn != nil || tap != nil || note != nil || !presses.isEmpty || offline != nil {
             return TestTurn(seconds: turn, after: seconds("POPSRADIO_TEST_TURN_AFTER") ?? 1, tapPrivate: tap,
-                            presses: presses, offlinePress: offline)
+                            note: note, presses: presses, offlinePress: offline)
         }
         #endif
         return nil
@@ -70,9 +76,19 @@ final class TestTurn {
     }
 
     func begin(press: @escaping @MainActor () -> Void, release: @escaping @MainActor () -> Void,
-               togglePrivate: @escaping @MainActor () -> Void) {
+               togglePrivate: @escaping @MainActor () -> Void,
+               note hear: @escaping @MainActor (Transcript) -> Void) {
         guard !done else { return }
         done = true
+        if let note {
+            DispatchQueue.main.asyncAfter(deadline: .now() + note) {
+                MainActor.assumeIsolated {
+                    NSLog("PopsRadio: test: a Note from Bob")
+                    let at = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+                    hear(.note(who: 999, name: "Bob", text: "On my way", at: at))
+                }
+            }
+        }
         if let seconds {
             NSLog("PopsRadio: test Turn: holding the button for %.1f s, with a tone for the microphone", seconds)
             hold(after: after, for: seconds, press: press, release: release)
