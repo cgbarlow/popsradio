@@ -1,6 +1,6 @@
 # RFC 0012: Open mode, hands-free Turns
 
-Status: draft
+Status: accepted
 Issue: #641
 Authors: Chris Barlow (drafted by Chris's agent, for #640)
 
@@ -216,3 +216,17 @@ Each with a recommendation. Chris and Richard settle them in the PR.
 
 ## Decision
 
+Accepted on 8 December 2026 by Chris Barlow and Richard Fortune. PR #642 brought it in as a draft.
+
+The open questions, each settled as recommended:
+
+1. A `floor` from a Member that isn't open ends an open Turn, with `yield`.
+2. An open Turn lasts at most 30 s, and an open Member waits 2 s after its own open Turn before it can take the Floor again. Both are tuned after the week with Pop.
+3. Open mode is allowed on group Channels, and the Channel is named aloud on going open.
+4. On the R1, a 2 s touch-hold on the screen's state word turns OPEN on, and the side button pauses and resumes it.
+5. talk.html, the phone and the iPhone close OPEN when they leave the screen, for now.
+6. An open Turn is transcribed as any Turn is, unless the Channel is Private.
+7. An open Turn sends wake pushes as any Turn does, within the 20-a-minute limit.
+8. The quiet pause comes after 10 minutes with no Turn, the Radio's own or anyone's.
+9. The voice settings' starting values live in `docs/client-behaviour.md`, not the wire, and are tuned with Pop.
+10. The word is **open**, with **open Turn**.
