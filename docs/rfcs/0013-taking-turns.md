@@ -1,6 +1,6 @@
 # RFC 0013: Taking turns, Break in or Line up, and the Turn's countdown
 
-Status: accepted
+Status: accepted; folded into the spec by #705
 Issue: #682
 Authors: Chris Barlow (drafted by Chris's agent, for #681)
 

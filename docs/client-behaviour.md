@@ -135,6 +135,30 @@ A Radio switched to OPEN by the person with it takes Turns by voice ([Overline](
 - **Group Channels too:** open mode is allowed on any Channel, and the Channel is named as it opens, so everyone knows who can hear.
 - **Leaving the screen:** talk.html, the phone and the iPhone close OPEN (`on:false`, "Channel closed") when the page or app leaves the screen, and do not reopen by themselves, for now. A Radio off its Channel is not open, and on rejoining reopens only if its switch is still at OPEN and it was not paused.
 
+## The countdown
+
+Every Turn ends at its limit, 60 s, or 30 s for an open Turn, and `granted`, `talking` and `joined` say how long it has left ([Overline](protocol.md#the-countdown)). From [RFC 0013](rfcs/0013-taking-turns.md), #681.
+
+- **On every Radio and every Channel,** whatever its Taking turns, and for open Turns too, on the open Radio's screen.
+- **From 10 seconds left:** the Talker's TALKING band shows the seconds left, "10", "9" … in large figures beside TALKING; every listener's LISTENING shows "Pop · 8 s left". The puck and the radio show the figures on their screens.
+- **By the Radio's own clock,** from the last `limit` it got. The service's deadline is what ends the Turn, so a Radio never ends a Turn by its count.
+- **No sound:** a tone would be heard by the Talker's own microphone and sent.
+
+## Taking turns
+
+Each Channel's Taking turns is **Break in** or **Line up** ([Overline](protocol.md#taking-turns)), chosen by an Owner or Admin in the Portal. From [RFC 0013](rfcs/0013-taking-turns.md), #681.
+
+- **Break in,** the default, is the Floor as Open mode (above) has it: a pressed button ends an open Turn, and a press during any other Turn gets the busy tone and WAIT.
+- **Line up: pressing while someone talks** joins the Line, and the Radio sends `floor` with `line:true`. No busy tone: one soft tick, the in-line tone. LISTENING stays green with the Talker's name, plus a line: "You're next. Keep holding" or "You're 2nd in line. Keep holding". The talk button reads IN LINE. The Radio plays the Talker's Turn as usual; it does not capture while it waits, and its Pre-roll starts afresh on `granted`.
+- **Letting go while in line** leaves it, quietly: the Radio sends `end`.
+- **`granted` from the Line:** the squelch chirp and TALKING, as any grant. The chirp is the cue to talk. The roger beep of the Turn that just ended is skipped on that Radio, so the chirp is heard clearly.
+- **Everyone sees the Line:** LISTENING's line reads "Next: Bob, Cat"; the Talker's TALKING reads "Bob is waiting", so they can wrap up. An open Radio shows the same.
+- **A full Line** (5) gives the busy tone and WAIT, as `denied` always has.
+- **An open Radio never waits in the Line:** on a Line up Channel its `floor` during another's Turn is `denied`, and it drops its Pre-roll and listens again, as in Open mode.
+- **A Radio that doesn't show the Line yet** sends `floor` without `line:true`, and gets the busy tone and WAIT on a Line up Channel, as on a Break in Channel during a pressed Turn.
+- **A change of setting** shows "Taking turns is now Line up" (or "Break in") for 5 s, with no sound.
+- **In the Portal,** each Channel's card has **Taking turns** with two choices: "Break in: pressing the button cuts into hands-free talk" and "Line up: pressing the button waits its turn". The record of changes says "set kitchen's Taking turns to Line up".
+
 ## Account closed
 
 When the Radio's Account is closed ([Overline](protocol.md#closed-accounts)): it is closed with the reason `closed`, or a request gets 423 `Account closed`. From [RFC 0008](rfcs/0008-account-closed.md), #390.
@@ -176,5 +200,6 @@ Only a Radio that a person can sign in on (talk.html, the phone apps) does these
 What a Radio's settings show, from spec #510. How each platform opens them is its own; #510 still has the R1's way in to decide. So far this section has talk.html's settings (#614) in it.
 
 - **Every Radio's settings show** the Channel and the Radio's name, as READY's line has them, and which build this is, the version stamp.
+- **Every Radio with a settings panel shows the Channel's Taking turns,** read only: "Taking turns: Break in" or "Taking turns: Line up", with "An Owner or Admin can change this in the Portal". talk.html links that to the Portal's Channels tab. From [RFC 0013](rfcs/0013-taking-turns.md).
 - **Touching settings never starts a Turn.** A Turn coming in closes them and shows LISTENING: the Channel always wins.
 - **talk.html:** a gear on the radio screen, beside **change**, opens them over the Channel. The Radio stays on the Channel the whole time, and closing them (**Done** or Escape) needs no rejoin. They show the Channel line, **Change Channel** (the same picker as **change**), **Notify me of** for a paired Radio (#482), **Signed in as … in …** with **Sign out**, or **Log out of this Radio** for one paired by code (#595), and "Version" with the page's `?v=`. The space bar there works the control it's on and never talks. They stay open until closed. No volume (the browser and the OS own it) and no codec (`?codec=` stays a test switch).
