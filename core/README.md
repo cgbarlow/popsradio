@@ -55,7 +55,17 @@ The recordings are made by [`tools/vad_vectors.c`](tools/vad_vectors.c), the sam
 
 `open.c` is the state machine of an open Radio ([Overline, Open Mode](../docs/protocol.md#open-mode); [client-behaviour.md, Open mode](../docs/client-behaviour.md#open-mode)): events in, actions out, like `ptt.c`, with the time in milliseconds on every event. talk.html, the Android Radios and the iPhone follow it exactly, and their tests can be `test_open.c`'s.
 
-While the switch is at OPEN, the talk button goes to it and not to `ptt.c`. The microphone goes into `vad.c` only while `pr_open_hearing()` is true, and what `vad.c` hears comes back as `SPEECH_STARTED` and `SPEECH_ENDED`. `members.c`'s `PR_MEMBERS_ACT_MINE` on an `open` with `on` true is the `RECEIPT`.
+While the switch is at OPEN, the talk button goes to it and not to `ptt.c`, as `BUTTON_DOWN` and `BUTTON_UP`. The microphone goes into `vad.c` only while `pr_open_hearing()` is true, and what `vad.c` hears comes back as `SPEECH_STARTED` and `SPEECH_ENDED`. `members.c`'s `PR_MEMBERS_ACT_MINE` on an `open` with `on` true is the `RECEIPT`.
+
+**The talk button** ([client-behaviour.md, Open mode and Taking turns](../docs/client-behaviour.md#open-mode); RFC 0014). Held for 3 s it pauses, or carries on when paused, at 3 s and not on the release; `pr_open_hold_ms` is how far the hold has gone, for a ring or bar to fill over the 3 s, with no sound. Let go before 3 s, it is a tap, and an open Radio acts on the release, so a 3 s hold never lines it up first. A tap:
+
+- on a Line up Channel while another Member talks, joins the Line: `SEND_FLOOR` with `FLOOR_LINE`, `{"t":"floor","line":true}`, and no capture;
+- in the Line, leaves it: `SEND_END`, quietly; granted from it and not yet talking, gives the turn up the same way;
+- paused, shows `PAUSED_HINT`, "Paused. Hold for 3 seconds to carry on", for 3 s, and starts nothing;
+- after no receipt came, tries again, as a 3 s hold does;
+- anything else (a Break in Channel, Line up with nobody talking, its own Turn, waiting for the receipt) shows `TAP_HINT`, "Just talk. Hold for 3 seconds to pause", for 3 s, with no sound.
+
+Turn `pr_open_line_up` on while `pr_turns.line_up` is true, and only on a Radio that shows the 3 s hold, as RFC 0014's rollout asks: the hold and the tap come in one change. After every `line` and `joined`, send `pr_turns_ptt_event`'s event as `NEXT_IN_LINE`, `IN_LINE` or `NOT_IN_LINE`; after every `granted`, `YOUR_TURN` when `pr_turns_grant_event` gives `PR_EV_YOUR_TURN`, and `GRANTED` otherwise; while `your_turn`, `WINDOW_PASSED` once `pr_turns_window` gives 0. While `next` is true, skip the roger of the Turn that ends, so the chirps are heard clearly. Your turn shows "Your turn: go ahead" (`PR_OPEN_YOUR_TURN_WORDS`) with `pr_turns_window`'s seconds; `MISSED_TURN` calls `pr_turns_missed`.
 
 | State | Meaning | Hears | Shows OPEN |
 |---|---|---|---|
@@ -65,11 +75,12 @@ While the switch is at OPEN, the talk button goes to it and not to `ptt.c`. The 
 | `ASKING` | Sent `floor`; capturing into the Pre-roll | yes | yes |
 | `TALKING` | An open Turn: sending Frames | yes | yes |
 | `MUTED` | Open, but hearing nothing: something is playing, or it's within 300 ms of the speaker going quiet, or 2 s of its own Turn ending | no | yes |
-| `PAUSED` | The talk button, or 10 quiet minutes: `open` off | no | PAUSED |
+| `PAUSED` | A 3 s hold, or 10 quiet minutes: `open` off; "Paused. Hold for 3 seconds to carry on" | no | PAUSED |
+| `YOUR_TURN` | Granted from the Line, its chirps played: speech starts the open Turn | yes | yes |
 
 | From | Event | Actions | To |
 |---|---|---|---|
-| `CLOSED` (switch at OPEN, on the Channel) | `SWITCH_ON`, `LINK_UP`, or `BUTTON` after no receipt | `SHOW_OPEN`, `SEND_OPEN_ON` | `WAITING` |
+| `CLOSED` (switch at OPEN, on the Channel) | `SWITCH_ON`, `LINK_UP`, or a tap or 3 s hold after no receipt | `SHOW_OPEN`, `SEND_OPEN_ON` | `WAITING` |
 | `WAITING` | `RECEIPT` | `CHIME_OPEN` (or the spoken words) | `MUTED`, until `PLAYED` and 300 ms |
 | `WAITING` | 5 s pass | `SEND_OPEN_OFF`, `SHOW_CLOSED`, `NO_RECEIPT` | `CLOSED` |
 | `LISTENING` | `SPEECH_STARTED` | `SEND_FLOOR`, `START_CAPTURE` | `ASKING` |
@@ -79,16 +90,28 @@ While the switch is at OPEN, the talk button goes to it and not to `ptt.c`. The 
 | `TALKING` | `SPEECH_ENDED`, or 29 s from `GRANTED` | `STOP_CAPTURE`, `SEND_END` | `MUTED` for 2 s |
 | `TALKING` | `END_MINE` (`limit`, `silence`, `yield`: any reason) | `STOP_CAPTURE`, and nothing plays | `MUTED` for 2 s |
 | `LISTENING` | `OTHER_TALKING` | none | `MUTED` until `OTHER_END`, then `PLAYED` (or 8 s), then 300 ms |
-| `MUTED` | all of the above has passed | `RESET_VAD` | `LISTENING` |
-| any open state | `BUTTON` | `end` and the Pre-roll as needed, `SEND_OPEN_OFF`, `SHOW_PAUSED` | `PAUSED` |
+| `MUTED` | all of the above has passed | `RESET_VAD` | `LISTENING`, or `YOUR_TURN` |
+| any open state | 3 s from `BUTTON_DOWN`, still held | `end` and the Pre-roll as needed (`SEND_END` too in the Line or its turn), `SEND_OPEN_OFF`, `SHOW_PAUSED` | `PAUSED` |
 | `LISTENING`, `MUTED` | 10 minutes since the last Turn, anyone's, or since the receipt | `SEND_OPEN_OFF`, `SHOW_PAUSED` | `PAUSED` |
-| `PAUSED` | `BUTTON` | `SHOW_OPEN`, `SEND_OPEN_ON` | `WAITING` |
+| `PAUSED` | 3 s from `BUTTON_DOWN`, still held | `SHOW_OPEN`, `SEND_OPEN_ON` | `WAITING` |
+| `PAUSED` | `BUTTON_UP` before 3 s | `PAUSED_HINT` | `PAUSED` |
+| `LISTENING`, `MUTED`, Line up, another talking | `BUTTON_UP` before 3 s | `SEND_FLOOR` with `FLOOR_LINE`. No capture | the same, in the Line |
+| any open state, not in the Line, nothing above | `BUTTON_UP` before 3 s | `TAP_HINT` | the same |
+| in the Line | `IN_LINE`, `NEXT_IN_LINE` | `IN_LINE_TONE` the first time only | in the Line |
+| in the Line, or its turn | `BUTTON_UP` before 3 s | `SEND_END`, quietly | out of it; `YOUR_TURN` to `LISTENING` |
+| in the Line, after its own id came | `NOT_IN_LINE` | none | out of it |
+| in the Line | `DENIED` (the Line is full, or a service with no open Members in it) | `BUSY`: the busy tone and WAIT | out of it |
+| in the Line, `LISTENING` | `SPEECH_STARTED` | none: in the Line its voice sends no `floor` | `LISTENING` |
+| in the Line | `YOUR_TURN` | `CHIRP_TWICE` | `MUTED` until `PLAYED` (or 8 s) and 300 ms, then `YOUR_TURN` |
+| in the Line | `GRANTED` (a service with no `within`) | `SEND_END`, `MISSED_TURN` | out of it |
+| `YOUR_TURN` | `SPEECH_STARTED` | `START_CAPTURE`, `FLUSH_PREROLL`: the ring as Pre-roll, then live; no `floor` | `TALKING`, to 29 s from `granted` |
+| `YOUR_TURN`, or `MUTED` for its chirps | `END_MINE` (`silence`), or `WINDOW_PASSED` | `MISSED_TURN`; nothing sent | `LISTENING`, or `MUTED` |
 | any open state | `SWITCH_OFF` | `end` and the Pre-roll as needed, `SEND_OPEN_OFF`, `SHOW_CLOSED`, `CHIME_CLOSED` (only `SHOW_CLOSED` from `PAUSED`) | `CLOSED` |
 | any open state | `LINK_DOWN` | `STOP_CAPTURE` and `DISCARD_PREROLL` as needed, `SHOW_CLOSED`; nothing sent | `CLOSED`, reopened by `LINK_UP` (a `PAUSED` Radio stays `PAUSED`) |
 
 Carry out a call's actions in ascending bit order, as `open.h` numbers them: OPEN shows before `open` on goes, capture stops before `end`, and `end` goes before `open` off. `PLAYED` is the caller's: the speaker has gone quiet, with the playout drained and the roger tail or the announcement done. A `PLAYED` during another's Turn is a gap in the playout and doesn't count. Send `TICK` at least every 100 ms; the timers are checked after every event, so a port may check them on any event instead.
 
-Nothing but `SWITCH_ON`, a `BUTTON` with the switch at OPEN, and a `LINK_UP` with the switch at OPEN and not paused ever gives `SEND_OPEN_ON`; `test_open.c` checks that nothing received does.
+Nothing but `SWITCH_ON`, the talk button with the switch at OPEN (a 3 s hold, or a tap after no receipt), and a `LINK_UP` with the switch at OPEN and not paused ever gives `SEND_OPEN_ON`; `test_open.c` checks that nothing received does.
 
 ## Taking turns, the Line and the countdown
 
@@ -129,4 +152,4 @@ A PUSH Radio acts on the press: a tap joins the Line, letting go stays in it, an
 | `YOUR_TURN` | `END_MINE` (`silence`: the service had no Frame in the window), or `WINDOW_PASSED` | `MISSED_TURN`; nothing sent | `READY` |
 | `YOUR_TURN` | `LINK_DOWN` | none | `NO_LINK` |
 
-`IN_LINE` shows as LISTENING, green with the Talker's name, plus the place line; the talk button reads IN LINE, with "Tap to leave", where it has words. `YOUR_TURN` shows as TALKING, red, with "Your turn: hold to talk" and the window's seconds; it captures nothing until a press. `CHIRP_TWICE` is the squelch chirp twice, 120 ms apart, in place of `CHIRP`; `MISSED_TURN` makes no sound. `PR_IN_LINE` and `PR_YOUR_TURN` come last in `pr_state`, after `PR_LISTENING`, so a port's table of screens by state (the puck's `SCREEN_CONNECTING` is `PR_LISTENING + 1`) has to make room for them when it turns `pr_ptt_line_up` on. An open Radio doesn't wait in the Line yet: `open.c` sends `floor` without `line`, and is `denied` as before, until its own tap to line up and 3 s hold to pause come in one change, as RFC 0014's rollout asks.
+`IN_LINE` shows as LISTENING, green with the Talker's name, plus the place line; the talk button reads IN LINE, with "Tap to leave", where it has words. `YOUR_TURN` shows as TALKING, red, with "Your turn: hold to talk" and the window's seconds; it captures nothing until a press. `CHIRP_TWICE` is the squelch chirp twice, 120 ms apart, in place of `CHIRP`; `MISSED_TURN` makes no sound. `PR_IN_LINE` and `PR_YOUR_TURN` come last in `pr_state`, after `PR_LISTENING`, so a port's table of screens by state (the puck's `SCREEN_CONNECTING` is `PR_LISTENING + 1`) has to make room for them when it turns `pr_ptt_line_up` on. An open Radio taps to wait in the Line too, with `open.c`'s own table above (Open mode).
