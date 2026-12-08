@@ -43,6 +43,10 @@ static void start_turn(pr_turns *t, pr_json root, bool mine, uint16_t talker, ui
     t->counting = pr_json_member(root, "limit", &v) && pr_json_int(v, &limit) && limit >= 0 &&
                   limit <= PR_TURNS_LIMIT_MAX_MS;
     t->ends_at = t->counting ? now_ms + (uint32_t)limit : 0;
+    int64_t within;
+    t->window = mine && pr_json_member(root, "within", &v) && pr_json_int(v, &within) && within >= 0 &&
+                within <= PR_TURNS_LIMIT_MAX_MS;
+    t->window_ends = t->window ? now_ms + (uint32_t)within : 0;
 }
 
 static void end_turn(pr_turns *t) {
@@ -51,6 +55,8 @@ static void end_turn(pr_turns *t) {
     t->talker = 0;
     t->counting = false;
     t->ends_at = 0;
+    t->window = false;
+    t->window_ends = 0;
 }
 
 /* The Line from an array of sender ids, in place of what was there. */
@@ -162,14 +168,14 @@ bool pr_turns_place_line(const pr_turns *t, char *out, size_t cap) {
     if (cap > 0) out[0] = '\0';
     unsigned place = pr_turns_place(t);
     if (place == 0 || cap == 0) return false;
-    /* Cut from the end: the place matters more than the reminder. */
+    /* Cut from the end. */
     char line[64];
     if (place == 1) {
-        snprintf(line, sizeof line, "You're next. Keep holding");
+        snprintf(line, sizeof line, "You're next");
     } else {
         const char *suffix = place % 100 / 10 == 1 ? "th" : place % 10 == 1 ? "st" : place % 10 == 2 ? "nd"
                              : place % 10 == 3 ? "rd" : "th";
-        snprintf(line, sizeof line, "You're %u%s in line. Keep holding", place, suffix);
+        snprintf(line, sizeof line, "You're %u%s in line", place, suffix);
     }
     pr_elsewhere_fit(line, out, cap);
     return out[0] != '\0';
@@ -222,5 +228,38 @@ bool pr_turns_notice_show(pr_turns *t, uint32_t now_ms, char *out, size_t cap) {
     if (t->notice_up && (uint32_t)(now_ms - t->notice_at) >= PR_TURNS_NOTICE_MS) t->notice_up = false;
     if (!t->notice_up || cap == 0) return false;
     pr_elsewhere_fit(t->line_up ? "Taking turns is now Line up" : "Taking turns is now Break in", out, cap);
+    return out[0] != '\0';
+}
+
+/* ---- your turn */
+
+pr_event pr_turns_grant_event(const pr_turns *t) {
+    return t->turn && t->mine && t->window ? PR_EV_YOUR_TURN : PR_EV_GRANTED;
+}
+
+unsigned pr_turns_window(const pr_turns *t, uint32_t now_ms) {
+    if (!t->turn || !t->mine || !t->window) return 0;
+    int32_t left = (int32_t)(t->window_ends - now_ms);
+    if (left <= 0) return 0;
+    return ((unsigned)left + 999u) / 1000u;
+}
+
+bool pr_turns_your_turn_line(const pr_turns *t, uint32_t now_ms, char *out, size_t cap) {
+    if (cap > 0) out[0] = '\0';
+    if (pr_turns_window(t, now_ms) == 0 || cap == 0) return false;
+    pr_elsewhere_fit("Your turn: hold to talk", out, cap);
+    return out[0] != '\0';
+}
+
+void pr_turns_missed(pr_turns *t, uint32_t now_ms) {
+    t->missed_up = true;
+    t->missed_at = now_ms;
+}
+
+bool pr_turns_missed_show(pr_turns *t, uint32_t now_ms, char *out, size_t cap) {
+    if (cap > 0) out[0] = '\0';
+    if (t->missed_up && (uint32_t)(now_ms - t->missed_at) >= PR_TURNS_NOTICE_MS) t->missed_up = false;
+    if (!t->missed_up || cap == 0) return false;
+    pr_elsewhere_fit("Missed your turn", out, cap);
     return out[0] != '\0';
 }
