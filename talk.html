@@ -8,8 +8,8 @@
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
 <!-- ?v=: bump when talk/talk.css, talk/talk.js or talk-sw.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page. -->
-<link rel="stylesheet" href="talk/talk.css?v=538">
-<script type="module" src="talk/talk.js?v=559"></script>
+<link rel="stylesheet" href="talk/talk.css?v=595">
+<script type="module" src="talk/talk.js?v=595"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -68,6 +68,9 @@
     <button id="join" type="submit">Join</button>
     <p id="token-note" class="small">The token stays in this browser. Ask Chris for it.</p>
     <p id="signed-in" class="small" hidden><span id="signed-in-line"></span> · <button class="sign-out quiet" type="button">Sign out</button></p>
+    <!-- Logging out of this Radio (#595): a paired Radio that isn't signed in. Paired by code,
+         only an Admin removes it from the Account, so this browser forgets its key. -->
+    <p id="log-out-line" class="small" hidden><button id="log-out" class="quiet" type="button">Log out of this Radio</button></p>
   </form>
 
   <section id="radio" hidden>

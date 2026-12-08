@@ -151,6 +151,12 @@ dialog .row { justify-content: flex-end; }
 .radios .model { font: 600 0.8rem "IBM Plex Mono", monospace; color: var(--muted); }
 .radios p { margin: 0; }
 .radios .on { overflow-wrap: anywhere; }
+/* More about a Radio (#595): closed at first, opened with a tap on its line. */
+.radios .more > summary { cursor: pointer; font-weight: 700; font-size: 0.9rem; color: var(--muted); padding: 6px 0; }
+.radios .more > summary:hover { color: var(--ink); }
+.radios .more dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 4px 0 0; font-size: 0.95rem; }
+.radios .more dt { color: var(--muted); }
+.radios .more dd { margin: 0; overflow-wrap: anywhere; }
 
 /* An Admin's changes to a Radio (#280). A Radio's name is a person's words, not a Channel name, so it isn't set in mono. */
 .radio-name { font-weight: 700; overflow-wrap: anywhere; }

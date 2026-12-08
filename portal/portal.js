@@ -5,9 +5,9 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=559-names";
+import { regionText } from "./region.js?v=595-radios";
 // Radio and Channel names go in the words as {name}, for the page to draw in a <bdi> (#559).
-import { named, nameList } from "../talk/talk-names.js?v=559-names";
+import { named, nameList } from "../talk/talk-names.js?v=595-radios";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -632,6 +632,34 @@ export function radioChannelsText(radio) {
 /** The words of the remove confirm. */
 export function removeWarning(name) {
   return named`Remove ${name}? It comes off every Channel and goes back to its pairing screen. Its key is refused from now on, so it has to be paired again with a new code. This can't be undone.`;
+}
+
+// More on a Radio's card (#595), so one browser Radio can be told from another: what it is
+// (a browser Radio's `model` is coarse, "Chrome on Android", and never its User-Agent), when
+// it was added, and, opened, who it follows and the Channels it is on now.
+
+/** The Channels the Radio is on now, by name, from each Channel's Members; null when they aren't known. */
+export function onNow(radio, members) {
+  if (!members) return null;
+  return radio.channels.filter((c) => members.get(c.ref)?.some((m) => m.ref === radio.ref && m.on)).map((c) => c.name);
+}
+
+/** What kind of Radio it is, in words. A browser that paired before it said which is plain "browser". */
+export function kindText(model) {
+  if (model == null) return "Not given";
+  if (model === "browser") return "A web browser. Which one wasn't kept when it paired";
+  return model;
+}
+
+/** A Radio opened: [term, words] rows. "On now" only when `on` (onNow's answer) is known. */
+export function radioFacts(radio, { on = null, now = new Date() } = {}) {
+  const facts = [
+    ["What it is", kindText(radio.model)],
+    ["Added", `${whenText(radio.addedAt, now)}, by ${adminText(radio.addedBy)}`],
+    ["Follows", radio.person ?? "No one: it has its own Channels"],
+  ];
+  if (on) facts.push(["On now", on.length ? nameList(on) : "Not on a Channel now"]);
+  return facts;
 }
 
 // An Admin's changes to a paired Radio (#280): its Channels and its name, and a Channel's

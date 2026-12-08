@@ -106,6 +106,11 @@ if (!(await evaluate(`document.getElementById("token-label").hidden`))) throw ne
 await evaluate(`document.getElementById("token").value = ""; document.getElementById("setup").requestSubmit(); true`);
 await until(`document.getElementById("word").textContent === "READY"`);
 log("4. joined:", await evaluate(`document.getElementById("where").textContent`));
+// READY sits in the middle of the face (#595): no empty lines under it push it up.
+const face = await evaluate(`(() => { const f = document.getElementById("face").getBoundingClientRect(), w = document.getElementById("word").getBoundingClientRect(); return Math.round((w.top + w.bottom) / 2 - (f.top + f.bottom) / 2) + 0; })()`); // + 0: never -0, which comes back as no value
+if (typeof face !== "number" || Math.abs(face) > 2) throw new Error(`READY is ${face} px off the face's middle`);
+log("   READY is", face, "px off the face's middle");
+await shot("talk-e2e-ready.png");
 // Names in <bdi> (#559): the Channel's name and the Radio's, each isolated from the line.
 const isolated = await evaluate(`[...document.querySelectorAll("#where bdi, #members bdi")].map((b) => b.textContent)`);
 if (!isolated.includes(name)) throw new Error(`the Channel's name isn't in a <bdi>: ${JSON.stringify(isolated)}`);
@@ -247,6 +252,29 @@ await evaluate(`document.getElementById("by-name").click(); true`);
 await until(`!document.getElementById("setup").hidden && !document.getElementById("token-label").hidden && document.getElementById("channel").value === ${JSON.stringify(name)}`, 10000);
 log("   by name:", await evaluate(`document.getElementById("intro").textContent`));
 await shot("talk-e2e-by-name.png");
+
+// 10. Paired by code again, it told the Admin what kind of browser it is (#595), coarsely, and
+// logging out of it forgets the key here: a new key's pairing screen. Paired by code, only an
+// Admin removes it, so it stays in the Account.
+await cdp("Page.navigate", { url: PAGE });
+const code3 = await until(`!document.getElementById("pairing").hidden && /^[2-9A-Z]{3} [2-9A-Z]{3}$/.test(document.getElementById("code").textContent) && document.getElementById("code").textContent`, 15000);
+const again = await (await admin("radios", { method: "POST", body: JSON.stringify({ code: code3.replace(" ", ""), name: `E2E logout ${name.slice(4)}`, channels: [ref] }) })).json();
+await until(`!document.getElementById("setup").hidden && !document.getElementById("log-out-line").hidden`, 12000);
+const model = (await (await admin("radios")).json()).list.find((r) => r.ref === again.ref)?.model;
+if (!/^[A-Za-z ]+ on [A-Za-z]+$/.test(model ?? "")) throw new Error(`the Radio said it is ${JSON.stringify(model)}, not a browser on a system`);
+log("10. paired again, as", JSON.stringify(model), "| the setup offers", JSON.stringify(await evaluate(`document.getElementById("log-out").textContent`)));
+await shot("talk-e2e-log-out.png");
+const keyBefore = await keyPub();
+await evaluate(`window.confirm = () => true; document.getElementById("log-out").click(); true`);
+log("   Log out tapped, and confirmed");
+await until(`!document.getElementById("pairing").hidden && /^[2-9A-Z]{3} [2-9A-Z]{3}$/.test(document.getElementById("code").textContent)`, 15000);
+const keyAfter = await keyPub();
+if (keyAfter === keyBefore) throw new Error("logged out, but the key is the same");
+const still = (await (await admin("radios")).json()).list.some((r) => r.ref === again.ref);
+if (!still) throw new Error("a Radio paired by code left the Account by itself");
+log("   logged out: the pairing screen, a new key", keyAfter.slice(0, 8) + "…", "| still in the Account for an Admin to remove:", still);
+await shot("talk-e2e-logged-out.png");
+await admin(`radios/${again.ref}`, { method: "DELETE" });
 
 console.log("--- page console ---\n" + consoleLines.join("\n"));
 await other.close();

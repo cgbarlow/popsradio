@@ -261,9 +261,53 @@ test("a Radio paired by code can't sign itself out: only an Admin removes it", a
   const { code } = await radio.pair();
   service.claim(code, "Kitchen browser", [KITCHEN]);
   await new Promise((r) => setTimeout(r, 5));
-  const out = await radio.signOut();
+  const old = (await radio.key()).pub;
+  assert.deepEqual(await radio.signOut(), { state: "not-signed-in" });
+  assert.equal((await radio.key()).pub, old, "the key is kept: signing out isn't logging out");
+});
+
+// Logging out of this Radio (#595): signed in, it signs out; paired by code, which only an
+// Admin can remove, this browser forgets the key and the Radio stays in the Account.
+
+test("logging out of a signed-in Radio signs it out: removed at the service, and a new key", async () => {
+  const { radio, service } = patSignedIn();
+  await signInStep(radio, {});
+  const old = (await radio.key()).pub;
+  assert.deepEqual(await radio.logOut(), { state: "signed-out" });
+  assert.equal(service.radio(old).state, "removed");
+  assert.notEqual((await radio.key()).pub, old);
+});
+
+test("logging out of a Radio paired by code forgets its key here only: it stays paired until an Admin removes it", async () => {
+  const { radio, service } = setup();
+  const { code } = await radio.pair();
+  service.claim(code, "Kitchen browser", [KITCHEN]);
+  await new Promise((r) => setTimeout(r, 5));
+  const old = (await radio.key()).pub;
+  assert.deepEqual(await radio.logOut(), { state: "forgotten" });
+  assert.equal(service.radio(old).state, "paired", "only an Admin removes it from the Account");
+  const fresh = (await radio.key()).pub;
+  assert.notEqual(fresh, old);
+  assert.deepEqual(await radio.channels(), { state: "pairing" }, "the new key is no one's: the pairing screen");
+});
+
+test("logging out with no answer from the service keeps the key, to try again", async () => {
+  const radio = new RadioService({ base: "http://x", store: memoryStore(), fetchImpl: async () => { throw new Error("offline"); } });
+  const old = (await radio.key()).pub;
+  const out = await radio.logOut();
   assert.equal(out.state, "error");
-  assert.match(out.why, /Not signed in/);
+  assert.equal((await radio.key()).pub, old);
+});
+
+test("the model it gives when it pairs and signs in is the one it was made with", async () => {
+  const service = fakeService();
+  service.addPerson(PAT, BARLOWS, [KITCHEN]);
+  service.provider(PAT);
+  const radio = new RadioService({ base: "http://127.0.0.1:8787", signInUrl: "http://127.0.0.1:8091/radio/sign-in", store: memoryStore(), fetchImpl: service.fetch, model: "Firefox on Linux" });
+  await radio.pair();
+  await radio.signIn();
+  const sent = service.calls.filter((c) => /\/radio\/(pair|sign-in)$/.test(c.path)).map((c) => JSON.parse(c.body).model);
+  assert.deepEqual(sent, ["Firefox on Linux", "Firefox on Linux"]);
 });
 
 // Removed.

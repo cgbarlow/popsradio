@@ -42,6 +42,7 @@ import { privateChip } from "./talk-private.js";
 import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js";
 import { opusCodecs } from "./talk-opus.js";
 import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js";
+import { browserModel } from "./talk-model.js";
 import { idbStore } from "./talk-key.js";
 import { qrSvg } from "./talk-qr.js";
 import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js";
@@ -299,7 +300,9 @@ function pageLink(channel) {
 // A paired browser (#284): its key, the Pairing code while it waits, its Channel list.
 // The sign-in URL is the site's own, so the browser's Access cookie goes with it (RFC 0006).
 const SIGN_IN_PATH = "/radio/sign-in";
-const service = new RadioService({ base, signInUrl: new URL(SIGN_IN_PATH, location.href).href, store: idbStore() });
+// It tells the Portal what kind of browser it is, coarsely ("Chrome on Android", #595), never the User-Agent.
+const model = browserModel(navigator.userAgent, navigator.maxTouchPoints);
+const service = new RadioService({ base, signInUrl: new URL(SIGN_IN_PATH, location.href).href, store: idbStore(), model });
 /** { radio, list, ref } once paired: its name, its Channels in the Portal's order, the one chosen. */
 let paired = null;
 let pairing = null;
@@ -496,6 +499,25 @@ async function signOut() {
   showPairing();
 }
 
+/**
+ * Logs out of this Radio (#595), from its setup: notifications off first, while the key can
+ * still clear the token, then signed out at the service, or, paired by code, which only an
+ * Admin can remove, the key forgotten in this browser. A new key's pairing screen follows.
+ */
+async function logOut() {
+  const name = paired?.radio ?? "this Radio";
+  if (!confirm(`Log out of ${name}? This browser forgets it, leaves its Channels and goes back to the pairing screen. If it was added by a Pairing code, it stays in the Account until an Admin removes it in the Portal. This can't be undone.`)) return;
+  $("log-out").disabled = true;
+  await notifier?.off().catch(() => {}); // the token cleared, and the browser's subscription
+  const out = await service.logOut().catch((e) => ({ state: "error", why: e.message || String(e) }));
+  $("log-out").disabled = false;
+  if (out.state === "error") return alert(`Can't log out: ${out.why}`);
+  console.info(`talk: logged out (${out.state}): a new key`);
+  keepSignedIn(null);
+  for (const k of ["radio-name", "channel-name"]) store.set(k, "");
+  showPairing();
+}
+
 /** Fetches the Channel list and shows what it means: Channels, none yet, or the pairing screen. */
 async function toList() {
   showOnly("starting");
@@ -586,6 +608,7 @@ function showPairedSetup({ radio: name, list }, { join = false } = {}) {
   showToken(false);
   $("signed-in").hidden = !signedIn;
   $("signed-in-line").textContent = signedIn ? signedInLine(signedIn) : "";
+  $("log-out-line").hidden = !!signedIn; // signed in, Sign out is the way out
   $("join").textContent = "Join";
   // A Channel link (#521): a Channel this Radio is a Member of is joined at once, with no
   // Join tap. The picker stays when the link names none, or one this Radio isn't a Member of.
@@ -618,6 +641,7 @@ function showSetup() {
   $("channel").value = params.get("channel") || store.get("channel") || "family";
   showToken(true);
   $("signed-in").hidden = true;
+  $("log-out-line").hidden = true; // not a Radio yet: nothing to log out of
   $("join").textContent = "Join";
 }
 
@@ -854,6 +878,7 @@ function showPortalSetup() {
   $("channel").value = params.get("channel");
   showToken(false);
   $("signed-in").hidden = true;
+  $("log-out-line").hidden = true; // not a Radio yet: nothing to log out of
   // One button: sign in and join. The sign-in goes to the site's sign-in top level holding
   // the link, and Cloudflare Access's global session issues the sign-in app's token without
   // a PIN while the Person still passes its policy. The page comes back signed in, on the Channel.
@@ -966,6 +991,7 @@ addEventListener("pointerdown", () => { if (audio?.ctx.state === "suspended") au
 $("private").addEventListener("click", () => radio?.setPrivate(!radio.private));
 $("sign-in").addEventListener("click", () => signIn());
 for (const b of document.querySelectorAll(".sign-out")) b.addEventListener("click", signOut);
+$("log-out").addEventListener("click", logOut);
 // Ask first, so a mis-tap (mid-Turn, say) doesn't drop you off the Channel.
 $("change").addEventListener("click", () => {
   if (!confirm(`Leave #${radio?.channel ?? store.get("channel")}?`)) return;
