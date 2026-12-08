@@ -5,7 +5,7 @@
 // It uses hibernating WebSockets, so an idle channel costs nothing, and an
 // automatic ping -> pong reply that doesn't wake the object. Each socket's
 // member id and name live in its attachment, so they survive hibernation.
-// The floor is kept in storage too, with an alarm for the 60-second limit.
+// The floor is kept in storage too, with an alarm for the 60-second limit (30 for an open Turn).
 //
 // The Channel's mode, Transcribe or Private (protocol, "Private", #123), lives
 // only in storage, so it outlasts this object and everyone going off.
@@ -61,6 +61,13 @@
 // lists each open Member with `"open":true`. Nothing else sends `open`: only a Member's own
 // says it is open. A connection that closes takes it with it, so a rejoin is never open.
 //
+// It runs the open Floor rule (RFC 0012, #646; protocol "Open Turns"): a Turn is open when its
+// `floor` came from an open Member, kept with the Floor. A `floor` from a Member that is not
+// open ends an open Turn with `end` reason `yield` and is granted, and the yielded Member waits
+// until that Turn ends, plus its hold; an open Turn ends at OPEN_LIMIT_MS; after its own open
+// Turn an open Member's `floor` waits OPEN_RETAKE_HOLD_MS; and an open Turn's Talker sending
+// `open` `on:false` ends it with `end` before its `open` goes out.
+//
 // It keeps when each paired Radio last used it (#636), for the Portal's Members: the time of
 // its last Turn, at `granted` and again at its end, or of its last Note, by the Radio's
 // reference, in storage (LAST_KEY). Only a time, no words; a move carries it, the later of
@@ -95,6 +102,10 @@ export const SEQ_AHEAD = 50;
 export const TEXT_MOST = JSON_BODY_MOST;
 /** How long after a Turn ends its Talker's `floor` waits. */
 export const RETAKE_HOLD_MS = 500;
+/** RFC 0012: an open Turn's limit, in place of LIMIT_MS. */
+export const OPEN_LIMIT_MS = 30_000;
+/** RFC 0012: how long an open Member's `floor` waits after its own open Turn, in place of RETAKE_HOLD_MS. */
+export const OPEN_RETAKE_HOLD_MS = 2_000;
 // The close for a text message over TEXT_MOST: 1009, Message Too Big (RFC 6455, 7.4.1).
 const TOO_BIG_CLOSE = 1009;
 // Radios ping every 30 s, so this is two missed pings and a margin. wrangler.jsonc
@@ -137,6 +148,7 @@ interface Floor {
   turn?: string; // the Turn's id (RFC 0009), for its pushes
   radio?: string; // the Talker's paired Radio, never pushed to for its own Turn
   name?: string; // the Talker's name, for `elsewhere` (#505)
+  open?: true; // an open Turn (RFC 0012, #646): its `floor` came from an open Member
 }
 
 // The Turns whose `transcript` push hasn't gone yet (#479), each with its Talker's Radio and
@@ -255,7 +267,7 @@ const turnKey = (turn: string) => "turn:" + turn;
 /** A kept Transcript as the wire has it: without its Turn's id. */
 const wireOf = ({ turn: _, ...t }: KeptTranscript): Entry => t;
 
-type EndReason = "end" | "silence" | "limit" | "left";
+type EndReason = "end" | "silence" | "limit" | "left" | "yield";
 
 /**
  * A Turn's Frame budget and its count of Frames forwarded (RFC 0010), from `granted`. Memory
@@ -268,12 +280,26 @@ interface TurnLimits {
   forwarded: number;
 }
 
-/** The Turn just ended, for RETAKE_HOLD_MS (RFC 0010): its connection, its Radio's key, and when. */
-interface LastTalker {
+/**
+ * A re-take hold (RFC 0010, RFC 0012): a connection, and its Radio's key, whose `floor` waits
+ * for a while from `at`: RETAKE_HOLD_MS, or OPEN_RETAKE_HOLD_MS for an open Member after an
+ * open Turn (`open`). Held for the Talker of the Turn just ended, and for a Member it yielded.
+ */
+interface Hold {
   ws?: WebSocket; // none if the runtime no longer lists a connection that left
   radio?: string;
   at: number;
+  open?: true;
 }
+
+/** A `floor` that waits for its hold, and when the hold is up. */
+interface Waiting {
+  ws: WebSocket;
+  until: number;
+}
+
+/** A Turn's limit: 30 s for an open Turn, 60 s for any other. */
+const limitOf = (floor: Floor) => (floor.open ? OPEN_LIMIT_MS : LIMIT_MS);
 
 /**
  * The Turn kept for a Radio that asks to hear it from its start: from `granted`, a copy
@@ -309,8 +335,9 @@ export class Channel extends DurableObject<Env> {
   private remembered: RememberedTurn[] = []; // the last Turns, oldest first (#533)
   private wordsQueue: Promise<unknown> = Promise.resolve(); // changes to WORDS_KEY, in turn
   private limits: TurnLimits | null = null; // the Floor's Turn's (RFC 0010)
-  private lastTalker: LastTalker | null = null; // for the re-take hold-off
-  private waiting: WebSocket[] = []; // `floor`s held back by it, oldest first
+  private holds: Hold[] = []; // for the re-take hold-off
+  private yielded: Omit<Hold, "at"> | null = null; // the Member the Floor's Turn yielded, held from its end
+  private waiting: Waiting[] = []; // `floor`s held back by it, oldest first
   private holdTimer: number | null = null; // grants the first waiting one when it ends
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -722,7 +749,7 @@ export class Channel extends DurableObject<Env> {
 
   // The 60-second limit, and Members gone silent: the alarm is set for whichever comes first.
   async alarm(): Promise<void> {
-    if (this.floor && Date.now() - this.floor.grantedAt >= LIMIT_MS - 100) await this.endTurn("limit");
+    if (this.floor && Date.now() - this.floor.grantedAt >= limitOf(this.floor) - 100) await this.endTurn("limit");
     await this.dropSilent();
     this.dropKeptIfOld();
     await this.wordsOverdue();
@@ -730,13 +757,11 @@ export class Channel extends DurableObject<Env> {
   }
 
   private async onFloor(ws: WebSocket, me: Member): Promise<void> {
-    if (this.floor === null && this.heldBack(ws)) {
+    const until = this.floor === null ? this.heldBack(ws) : null;
+    if (until !== null) {
       // The re-take hold-off (RFC 0010): it waits, and is answered when it ends or someone else asks.
-      if (!this.waiting.includes(ws)) this.waiting.push(ws);
-      if (this.holdTimer === null) {
-        const left = this.lastTalker!.at + RETAKE_HOLD_MS - Date.now();
-        this.holdTimer = setTimeout(() => void this.holdEnded(), Math.max(0, left));
-      }
+      if (!this.waiting.some((w) => w.ws === ws)) this.waiting.push({ ws, until });
+      this.armHold();
       return;
     }
     if (this.floor === null) {
@@ -744,33 +769,62 @@ export class Channel extends DurableObject<Env> {
       const held = this.waiting;
       this.endHold();
       await this.grant(ws, me);
-      for (const w of held) if (w !== ws) send(w, { t: "denied", who: me.id });
+      for (const w of held) if (w.ws !== ws) send(w.ws, { t: "denied", who: me.id });
     } else if (this.floor.who === me.id) {
       send(ws, { t: "granted" });
+    } else if (this.floor.open && !attachmentOf(ws)?.open) {
+      // A pressed button beats an open microphone (RFC 0012): the open Turn ends `yield`, and
+      // this `floor` is granted as if the Floor were free. The yielded Member waits until the
+      // pressed Turn ends, plus its hold.
+      const { who, radio } = this.floor;
+      const was = this.socketOf(who);
+      await this.endTurn("yield");
+      this.endHold();
+      await this.grant(ws, me);
+      this.yielded = { ...(was && { ws: was }), ...(radio && { radio }), open: true };
     } else {
       send(ws, { t: "denied", who: this.floor.who });
     }
   }
 
-  /** Whether `ws`'s `floor` waits for the re-take hold-off: it is the last Talker's connection, or its Radio's. */
-  private heldBack(ws: WebSocket): boolean {
-    const last = this.lastTalker;
-    if (!last || Date.now() - last.at >= RETAKE_HOLD_MS) return false;
-    if (last.ws !== undefined && ws === last.ws) return true;
-    const radio = attachmentOf(ws)?.radio;
-    return radio !== undefined && radio === last.radio;
+  /**
+   * When `ws`'s `floor` may be answered, if it waits for a re-take hold: it is the connection,
+   * or its Radio's, of the last Turn's Talker or of a Member that Turn yielded. Otherwise null.
+   */
+  private heldBack(ws: WebSocket): number | null {
+    const a = attachmentOf(ws);
+    for (const h of this.holds) {
+      const same = (h.ws !== undefined && ws === h.ws) || (a?.radio !== undefined && a.radio === h.radio);
+      if (!same) continue;
+      const until = h.at + (h.open && a?.open ? OPEN_RETAKE_HOLD_MS : RETAKE_HOLD_MS);
+      if (until > Date.now()) return until;
+    }
+    return null;
   }
 
-  /** The hold-off is over with no one else asking: the first still waiting is granted, any other denied. */
+  /** Sets the hold-off's timer for the first waiting `floor` whose hold is up. */
+  private armHold(): void {
+    if (this.holdTimer !== null) clearTimeout(this.holdTimer);
+    const next = Math.min(...this.waiting.map((w) => w.until));
+    this.holdTimer = setTimeout(() => void this.holdEnded(), Math.max(0, next - Date.now()));
+  }
+
+  /** A hold is up with no one else asking: the first waiting whose hold is up is granted, any other denied. */
   private async holdEnded(): Promise<void> {
     this.holdTimer = null;
-    const waiting = this.waiting.filter((w) => !this.left.has(w) && w.readyState === WebSocket.OPEN);
+    const waiting = this.waiting.filter((w) => !this.left.has(w.ws) && w.ws.readyState === WebSocket.OPEN);
+    const first = waiting.find((w) => w.until <= Date.now());
+    if (!first) {
+      // Only floors with a longer hold still wait.
+      this.waiting = waiting;
+      if (waiting.length > 0) this.armHold();
+      return;
+    }
     this.endHold();
-    const first = waiting[0];
-    const me = first && memberOf(first);
+    const me = memberOf(first.ws);
     if (!me || this.floor !== null) return;
-    await this.grant(first, me);
-    for (const w of waiting.slice(1)) send(w, { t: "denied", who: me.id });
+    await this.grant(first.ws, me);
+    for (const w of waiting) if (w !== first) send(w.ws, { t: "denied", who: me.id });
   }
 
   /** Lets go of the hold-off and whoever waits for it. */
@@ -778,13 +832,21 @@ export class Channel extends DurableObject<Env> {
     if (this.holdTimer !== null) clearTimeout(this.holdTimer);
     this.holdTimer = null;
     this.waiting = [];
-    this.lastTalker = null;
+    this.holds = [];
   }
 
-  /** Gives `ws`'s Member the free Floor: `granted`, then `talking` to everyone else. */
+  /** Gives `ws`'s Member the free Floor: `granted`, then `talking` to everyone else. An open Member's Turn is open. */
   private async grant(ws: WebSocket, me: Member): Promise<void> {
-    const radio = attachmentOf(ws)?.radio;
-    this.floor = { who: me.id, grantedAt: Date.now(), turn: newTurnId(), name: me.name, ...(radio && { radio }) };
+    const a = attachmentOf(ws);
+    const radio = a?.radio;
+    this.floor = {
+      who: me.id,
+      grantedAt: Date.now(),
+      turn: newTurnId(),
+      name: me.name,
+      ...(radio && { radio }),
+      ...(a?.open && { open: true as const }),
+    };
     this.limits = { budget: FRAME_BUDGET, at: this.floor.grantedAt, forwarded: 0 };
     // granted goes out before any of the turn's frames are accepted
     this.kept = { who: me.id, name: me.name, frames: [] }; // the last Turn's are dropped at once
@@ -946,6 +1008,8 @@ export class Channel extends DurableObject<Env> {
     const recent = (opens ?? []).filter((t) => now - t < OPEN_WINDOW_MS);
     if (recent.length >= OPENS_A_MINUTE) return;
     ws.serializeAttachment({ ...rest, ...(on && { open: true as const }), opens: [...recent, now] } satisfies Attachment);
+    // Its own open Turn ends first, as if it had sent `end` (RFC 0012, #646).
+    if (!on && this.floor?.who === me.id && this.floor.open) await this.endTurn("end");
     this.broadcast({ t: "open", who: me.id, on });
   }
 
@@ -1001,10 +1065,10 @@ export class Channel extends DurableObject<Env> {
     return Math.max(seen, pinged, this.heard.get(ws) ?? 0);
   }
 
-  /** Sets the alarm for the next deadline: the Turn's 60 s limit, a Member going silent, or dropping the kept Turn. */
+  /** Sets the alarm for the next deadline: the Turn's limit (60 s, 30 s for an open Turn), a Member going silent, or dropping the kept Turn. */
   private async schedule(): Promise<void> {
     const deadlines = this.openSockets().map((ws) => this.lastHeard(ws) + this.staleMs);
-    if (this.floor) deadlines.push(this.floor.grantedAt + LIMIT_MS);
+    if (this.floor) deadlines.push(this.floor.grantedAt + limitOf(this.floor));
     if (this.kept?.ended) deadlines.push(this.kept.ended.at + KEEP_AFTER_END_MS);
     for (const w of (await this.ctx.storage.get<WordsDue[]>(WORDS_KEY)) ?? []) deadlines.push(w.due);
     if (deadlines.length === 0) await this.ctx.storage.deleteAlarm();
@@ -1013,7 +1077,7 @@ export class Channel extends DurableObject<Env> {
 
   private async endTurn(reason: EndReason): Promise<void> {
     if (!this.floor) return;
-    const { who, spurt, turn, radio, name } = this.floor;
+    const { who, spurt, turn, radio, name, open } = this.floor;
     this.floor = null;
     this.limits = null;
     const now = Date.now();
@@ -1021,7 +1085,10 @@ export class Channel extends DurableObject<Env> {
     // The re-take hold-off (RFC 0010) follows the Talker's connection, and its Radio's key.
     this.endHold();
     const was = talker ?? this.leftSocket(who);
-    if (was || radio) this.lastTalker = { ...(was && { ws: was }), ...(radio && { radio }), at: now };
+    if (was || radio) this.holds.push({ ...(was && { ws: was }), ...(radio && { radio }), at: now, ...(open && { open }) });
+    // A Member this Turn yielded (RFC 0012) is held from now too, as after its own open Turn.
+    if (this.yielded) this.holds.push({ ...this.yielded, at: now });
+    this.yielded = null;
     if (talker && spurt !== undefined) {
       const a = attachmentOf(talker)!;
       // A spurt used again replaces its older Turn, which can no longer be told apart.
