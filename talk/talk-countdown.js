@@ -4,7 +4,7 @@
 // the Radio counts it on its own clock, and shows the seconds left, rounded up, only from 10
 // down to 1. Screen only: no sound. The service's deadline ends the Turn, never this count.
 
-import { named } from "./talk-names.js?v=691";
+import { named } from "./talk-names.js?v=692";
 
 /** The countdown shows from this many seconds left. */
 export const COUNTDOWN_FROM_S = 10;
@@ -41,7 +41,10 @@ export function nextChangeMs(limit, at, now) {
   return left - (Math.ceil(left / 1000) - 1) * 1000;
 }
 
-/** A listener's LISTENING line with the countdown: "Pop · 8 s left", the name drawn in a <bdi>. */
-export function leftLine(name, secs) {
-  return [...named`${name}`, ` · ${secs} s left`];
+/**
+ * A listener's LISTENING line with the countdown: "Pop · 8 s left", or "Pop · OPEN · 8 s left"
+ * while the Talker is open, as core/turns.c has it. The name drawn in a <bdi>.
+ */
+export function leftLine(name, secs, open = false) {
+  return [...named`${name}`, `${open ? " · OPEN" : ""} · ${secs} s left`];
 }

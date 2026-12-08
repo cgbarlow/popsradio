@@ -41,6 +41,14 @@
 //   at that time, by `paused` off, and on every joined. While set, onSent isn't called.
 //   Turns themselves never change.
 //
+// Taking turns (RFC 0013, #692): view().turns is the Channel's, "break-in" or "line-up", from
+//   `joined` and `turns`; view().turnsNotice is "Taking turns is now Line up" for 5 s after a change.
+//   view().line is the Line's sender ids, first first; view().lineNames the others in it, by name,
+//   for "Next: Bob, Cat" and "Bob is waiting"; view().place is ours, 1 being next, or 0. On a Line
+//   up Channel a press sends `floor` with `line:true`; pressed while another talks it waits in the
+//   Line (view().inLine: the button reads IN LINE), capturing nothing, and letting go sends `end`.
+//   onTone(kind): "in-line", the one soft tick on landing in the Line; "chirp", granted from it.
+//
 // now(): the time, ms since 1970, by which a pause ends; the page gives a paired Radio the
 //   service's clock. Date.now() if not given.
 //
@@ -61,13 +69,14 @@
 // most once a minute. Joined by reference, it asks for the list instead (onListStale("closed"),
 // or "press"), and joins again when the page calls radio.reopen().
 
-import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=691";
-import { Turn } from "./talk-turn.js?v=691";
-import { keptList } from "./talk-transcript.js?v=691";
-import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=691";
-import { Vad, VAD_STARTED, VAD_ENDED, VAD_RING_FRAMES } from "./talk-vad.js?v=691";
-import { OpenMachine, OPEN_EV, OPEN_ACT, OPEN_STATE } from "./talk-open-state.js?v=691";
-import { countdown, nextChangeMs, validLimit } from "./talk-countdown.js?v=691";
+import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=692";
+import { Turn } from "./talk-turn.js?v=692";
+import { keptList } from "./talk-transcript.js?v=692";
+import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=692";
+import { Vad, VAD_STARTED, VAD_ENDED, VAD_RING_FRAMES } from "./talk-vad.js?v=692";
+import { OpenMachine, OPEN_EV, OPEN_ACT, OPEN_STATE } from "./talk-open-state.js?v=692";
+import { countdown, nextChangeMs, validLimit } from "./talk-countdown.js?v=692";
+import { readTurns, readLine, turnsNotice, TURNS_NOTICE_MS } from "./talk-line.js?v=692";
 
 export const STATES = {
   CONNECTING: "CONNECTING",
@@ -100,9 +109,9 @@ export class Radio {
     base, token, channel, name, source, sink = null, onChange = () => {},
     onSent = null, onTranscript = null, onTranscripts = null, onNote = null, onOpen = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
     connectUrl = null, onListStale = null, now = () => Date.now(), gate = new AccountClosed(),
-    onSay = null, clock = () => Math.floor(performance.now()),
+    onSay = null, clock = () => Math.floor(performance.now()), onTone = null,
   }) {
-    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onNote, onOpen, onPrivate, WebSocketImpl, connectUrl, onListStale, now, gate, onSay, clock });
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onNote, onOpen, onPrivate, WebSocketImpl, connectUrl, onListStale, now, gate, onSay, clock, onTone });
     this.shut = gate.isClosed; // the Account is closed: CLOSED until a join succeeds
     this.private = false; // the Channel's mode, as the service last gave it
     this.paused = null; // when the Account's Transcripts resume, while they're paused
@@ -117,6 +126,10 @@ export class Radio {
     // The Turn's countdown (#691): the last `limit` in granted, talking or joined, and when it
     // came by this.clock(). null with none (an older service), and after end or a drop.
     this.limit = null;
+    // Taking turns (RFC 0013, #692): the Channel's, the Line's sender ids, and the 5 s notice of a change.
+    this.turns = "break-in";
+    this.line = [];
+    this.turnsNotice = null;
     this.buttonDown = false;
     this.waiting = false; // denied while the button is still down
     // Each press is its own Turn. A Turn's floor is sent only when nothing is owed:
@@ -205,7 +218,11 @@ export class Radio {
     t.press(); // floor, sent now or once nothing is owed
     this.spurt = t.spurt;
     t.floorDue = true;
-    this.source?.start((pcm) => this.#send(t.frame(pcm)));
+    // Line up (RFC 0013): the floor says line:true. Pressed while another talks, it waits in the
+    // Line and captures nothing; its Pre-roll starts afresh on granted.
+    t.line = this.turns === "line-up";
+    if (t.line && this.talker != null && this.talker !== this.you) t.inLine = true;
+    else this.source?.start((pcm) => this.#send(t.frame(pcm)));
     this.#pump();
     this.#refresh();
   }
@@ -223,8 +240,13 @@ export class Radio {
     // microphone now and sends those first, then the Turn lets go (end, or wait for
     // the answer to floor). A plain source stops at once.
     const t = this.turn;
-    const letGo = () => { if (this.you) this.#send(t.release()); };
-    const draining = this.source?.finish?.();
+    const letGo = () => {
+      if (!this.you) return;
+      const waiting = t === this.asking && t.queued && t.state === "asking"; // in the Line
+      this.#send(t.release());
+      if (waiting) this.#leaveLine(t);
+    };
+    const draining = t.inLine ? null : this.source?.finish?.(); // in the Line nothing was captured
     if (draining) draining.then(letGo);
     else {
       this.#stopSource();
@@ -449,6 +471,12 @@ export class Radio {
       // The seconds left in the Turn, 10 down to 1, or null: the big figures beside TALKING,
       // or LISTENING's "Pop · 8 s left" (talk-countdown.js).
       countdown: this.limit ? countdown(this.limit.ms, this.limit.at, this.clock()) : null,
+      turns: this.turns,
+      turnsNotice: this.turnsNotice,
+      line: [...this.line],
+      lineNames: this.line.filter((id) => id !== this.you && this.members.has(id)).map((id) => this.#nameOf(id)),
+      place: this.#place(),
+      inLine: !!this.you && this.buttonDown && !!this.turn.inLine && this.turn.state === "asking",
       members,
       you: this.you,
       channel: this.channel,
@@ -526,6 +554,7 @@ export class Radio {
     this.open.clear();
     this.talker = null;
     this.limit = null;
+    this.line = [];
     this.waiting = false;
     this.sink?.end?.(null);
     this.openTurn = null;
@@ -607,6 +636,10 @@ export class Radio {
         this.talker = m.talking ?? null;
         this.#limitFrom(typeof m.talking === "number" ? m.limit : null); // a joiner's mid-Turn limit
         this.private = m.private === true;
+        this.turns = readTurns(m.turns);
+        this.line = this.turns === "line-up" ? readLine(m.line) : []; // joined shows no notice
+        this.turnsNotice = null;
+        this.#clearTimer("turns");
         this.#clearTimer("resume");
         this.paused = null; // if the Account is still paused, a paused follows the transcripts
         this.note = "";
@@ -641,10 +674,23 @@ export class Radio {
           if (t.state === "talking") this.talker = this.you;
           break;
         }
+        if (t.leaving) {
+          // Granted before the end that left the Line got there: that end ends this Turn.
+          t.state = "done";
+          break;
+        }
         const out = t.granted();
         this.prerollSent = out.filter((x) => x instanceof Uint8Array).length; // for checks and logs
         this.#send(out);
         if (t === this.turn && t.state === "talking") this.talker = this.you;
+        if (t.inLine) {
+          // Granted from the Line (RFC 0013): capture starts now, with no Pre-roll, and the chirp says go.
+          t.inLine = false;
+          if (t.state === "talking") {
+            this.source?.start((pcm) => this.#send(t.frame(pcm)));
+            this.onTone?.("chirp");
+          }
+        }
         break;
       }
       case "denied": {
@@ -658,6 +704,7 @@ export class Radio {
           break;
         }
         t.denied();
+        t.inLine = false;
         if (t === this.turn && this.buttonDown) {
           this.#stopSource();
           this.waiting = true;
@@ -725,6 +772,21 @@ export class Radio {
       case "transcripts":
         this.onTranscripts?.(keptList(m.list));
         return;
+      case "turns": {
+        // An Owner or Admin changed Taking turns (RFC 0013): the notice for 5 s, no sound. Break in empties the Line.
+        const mode = readTurns(m.mode);
+        if (mode === this.turns) return;
+        this.turns = mode;
+        if (mode !== "line-up") this.line = [];
+        this.turnsNotice = turnsNotice(mode);
+        this.#timer("turns", TURNS_NOTICE_MS, () => { this.turnsNotice = null; this.#refresh(); });
+        break;
+      }
+      case "line":
+        if (!Array.isArray(m.order)) return;
+        this.line = readLine(m.order);
+        this.#lineChanged();
+        break;
       case "channels": // RFC 0004: this Radio's Channel list changed; it carries nothing more
         if (this.connectUrl) this.onListStale?.("channels");
         return;
@@ -744,7 +806,51 @@ export class Radio {
     if (!t.floorDue || this.asking || this.holder || !this.you) return;
     t.floorDue = false;
     this.asking = t;
-    this.#send([{ t: "floor" }]);
+    this.#send([t.line && !t.open ? { t: "floor", line: true } : { t: "floor" }]);
+  }
+
+  /** Our place in the Line, 1 being next; 0 when not in it. */
+  #place() {
+    return this.you ? this.line.indexOf(this.you) + 1 : 0;
+  }
+
+  /** The Line changed: our unanswered floor is in it, has left it, or was dropped from it (core/ptt.c's IN_LINE). */
+  #lineChanged() {
+    const t = this.asking;
+    if (!t || !t.line || t.open) return;
+    if (this.#place()) {
+      if (t.leaving) return;
+      if (t.state === "released") return this.#leaveLine(t); // let go before its place came
+      if (t.state !== "asking") return;
+      if (!t.inLine) {
+        // Pressed while READY, and the Line got it: capture stops and the Pre-roll goes.
+        t.inLine = true;
+        this.#stopSource();
+        t.preroll = [];
+      }
+      if (!t.queued) this.onTone?.("in-line"); // one soft tick, the first time only: never the busy tone
+      t.queued = true;
+    } else if (t.leaving) {
+      // Out of the Line, as our end asked: nothing is owed.
+      this.asking = null;
+      t.ended();
+      this.#pump();
+    } else if (t.queued) {
+      // Out of the Line with no granted or denied: WAIT, quietly.
+      this.asking = null;
+      t.denied();
+      t.inLine = false;
+      if (t === this.turn && this.buttonDown) this.waiting = true;
+      this.#pump();
+    } // else that line was sent before our floor got there
+  }
+
+  /** Letting go in the Line: `end`, quietly. The Line without us, or a granted, answers it. */
+  #leaveLine(t) {
+    t.leaving = true;
+    t.inLine = false;
+    t.preroll = [];
+    this.#send([{ t: "end" }]);
   }
 
   #heard(buf) {
@@ -772,6 +878,8 @@ export class Radio {
       return this.#show(pressed ? STATES.NOT_CONNECTED : STATES.CONNECTING);
     }
     if (this.waiting && this.buttonDown) return this.#show(STATES.WAIT);
+    // In the Line (RFC 0013): LISTENING stays, with the Talker's name and our place.
+    if (this.buttonDown && this.turn.inLine && this.turn.state === "asking") return this.#show(STATES.LISTENING);
     if (this.buttonDown && this.turn.state === "asking") return this.#show(STATES.ASKING);
     if (this.buttonDown && this.turn.state === "talking") return this.#show(STATES.TALKING);
     if (this.talker != null && this.talker !== this.you) return this.#show(STATES.LISTENING);

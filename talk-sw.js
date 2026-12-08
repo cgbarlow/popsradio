@@ -11,10 +11,10 @@
 // (a non-extractable CryptoKey: it signs, and nothing can read it out) and the page's notify
 // state (the service's base and the Channel list). No token is kept for it, or needed.
 
-import { RadioService } from "./talk/talk-pairing.js?v=691";
-import { idbStore } from "./talk/talk-key.js?v=691";
-import { DEFAULT_BASE } from "./talk/talk-wire.js?v=691";
-import { onPush, onClick, onSubscriptionChange } from "./talk/talk-notify.js?v=691";
+import { RadioService } from "./talk/talk-pairing.js?v=692";
+import { idbStore } from "./talk/talk-key.js?v=692";
+import { DEFAULT_BASE } from "./talk/talk-wire.js?v=692";
+import { onPush, onClick, onSubscriptionChange } from "./talk/talk-notify.js?v=692";
 
 const notify = idbStore(indexedDB, "notify");
 
