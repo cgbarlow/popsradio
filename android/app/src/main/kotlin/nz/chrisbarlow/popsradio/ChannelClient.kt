@@ -90,6 +90,11 @@ class ChannelClient(
          * Who was open at the join is [joinedOpen], read in [onJoined]. Feed both to [WhosOn].
          */
         fun onOpen(who: Int, on: Boolean) {}
+        /**
+         * `granted` for a Turn whose capture had already stopped (#656): its Pre-roll and `end`
+         * went at once, so it isn't live. An open Radio's machine still needs to hear it.
+         */
+        fun onGrantedSpent() {}
     }
 
     /**
@@ -209,6 +214,14 @@ class ChannelClient(
     /** Talk button up: the rest of the Turn's audio goes, then `end`. */
     fun talkUp() {
         turn.up()
+    }
+
+    /**
+     * An open Turn given up before its answer (#656): its Pre-roll is thrown away, and a
+     * `granted` that comes anyway sends only `end`.
+     */
+    fun talkAbandon() {
+        turn.abandon()
     }
 
     /** The Transcribe / Private switch (#124): ask for [private]. The mode changes when the service's `private` comes back. */
@@ -445,7 +458,7 @@ class ChannelClient(
                 main.removeCallbacks(frameTick)
                 main.postDelayed(frameTick, FrameHeader.FRAME_MS)
                 events.onGranted()
-            }
+            } else events.onGrantedSpent()
             "denied" -> {
                 val who = Members.who(m) ?: return ignored(m, "without an integer who")
                 turn.denied()

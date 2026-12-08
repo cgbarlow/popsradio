@@ -84,6 +84,17 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
         if (state == State.SENDING) flush()
     }
 
+    /**
+     * An open Turn given up while it still waits for its answer (#656, RFC 0012): a pause, or the
+     * switch back to PUSH. Its Pre-roll is thrown away; if `granted` comes anyway, only `end` goes.
+     */
+    fun abandon() {
+        if (state != State.ASKING_HELD && state != State.ASKING_RELEASED) return
+        source.stop(); source.discard()
+        state = State.ASKING_RELEASED
+        queued = false
+    }
+
     /** The service ended our Turn (silence or the 60 s limit): stop sending. */
     fun endedByService() {
         if (state == State.IDLE) return

@@ -12,6 +12,8 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import java.util.concurrent.Executors
 
@@ -157,7 +159,118 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     fun steadyLine(): String? = closed.line(client?.let { it.paused.line(it.serviceNow()) })
 
     /** What the [RadioService]'s notification says now. */
-    fun notification() = RadioNotification.of(channel, shown, talkerName, whosOn.lines().size)
+    fun notification() = RadioNotification.of(channel, shown, talkerName, whosOn.lines().size, open.button)
+
+    // Open mode (#656, RFC 0012, docs/client-behaviour.md "Open mode"): the PUSH / OPEN switch
+    // by the talk button. It starts at PUSH each time the app starts, and goes back to PUSH when
+    // the app leaves the screen, so the microphone never listens in the background.
+
+    /** The switch, and the shared machine behind it. Main thread. */
+    val open = OpenSwitch(object : OpenSwitch.Out {
+        override fun sendOpen(on: Boolean) { client?.setOpen(on) }
+        override fun talkDown() {
+            val c = client ?: return
+            if (!c.connected) return // talkDown() would do nothing, and the next press mustn't start from the ring
+            speechFrom?.let { mic?.startFrom(it) } // the Turn begins with the ring's Pre-roll
+            speechFrom = null
+            c.talkDown()
+        }
+        override fun talkUp() { client?.talkUp() }
+        override fun abandon() { client?.talkAbandon() }
+        override fun say(words: String) { screen?.note(words); speak(words) }
+        override fun buzz() = cues.play(CuePlayer.Cue.BUZZ)
+        override fun resetVad() = ear.reset()
+    })
+
+    /**
+     * The microphone's ring and voice detection, on the capture thread (the shared [OpenEar]);
+     * what it hears is posted here. The microphone runs while open shows, and only then.
+     */
+    private val ear = OpenEar { h, index -> main.post { heard(h, index) } }
+    /** The first Pre-roll Frame's index, from the speech that started the Turn being asked for. */
+    private var speechFrom: Long? = null
+    /** The microphone is open for open mode. */
+    private var listening = false
+    /** The player, asked whether it's quiet for the machine's PLAYED. */
+    private var playback: PlaybackSink? = null
+    private var tts: TextToSpeech? = null
+    /** The phone's speech is saying something: the machine hears nothing till it's done. */
+    private var speaking = false
+
+    /**
+     * The switch moved to OPEN ([to]) or PUSH, by the person. Not while the talk button is down.
+     * Says whether it moved.
+     */
+    fun switchOpen(to: Boolean): Boolean {
+        if (to == open.open) return true
+        if (to && (buttonDown || toggle.down)) return false
+        Log.i(TAG, "Open switch: ${if (to) "OPEN" else "PUSH"}")
+        if (to && tts == null) tts = TextToSpeech(app) { if (it != TextToSpeech.SUCCESS) Log.w(TAG, "No speech: the words show only") }
+        open.channel = channel
+        open.switch(to, SystemClock.elapsedRealtime())
+        openChanged()
+        return true
+    }
+
+    private fun openEvent(ev: OpenMode.Event) {
+        open.event(ev, SystemClock.elapsedRealtime())
+        openChanged()
+    }
+
+    /** After every open event: the microphone, the clock and the screen. */
+    private fun openChanged(draw: Boolean = true) {
+        ear.hearing = open.hearing
+        val m = mic
+        val listen = open.showing && m != null
+        if (listen != listening) {
+            listening = listen
+            // The microphone stays open while open shows (MicSource.open), and closes with it.
+            if (listen) m!!.open() else m?.close()
+            Log.i(TAG, "Open: the microphone ${if (listen) "listens" else "is off"}")
+        }
+        main.removeCallbacks(openTick)
+        if (open.open) main.postDelayed(openTick, OPEN_TICK_MS)
+        if (draw) refresh()
+    }
+
+    /** Off the Channel, for any reason: not open, until it's back on with the switch at OPEN. */
+    private fun linkDown() {
+        open.event(OpenMode.Event.LINK_DOWN, SystemClock.elapsedRealtime())
+        openChanged(draw = false)
+    }
+
+    /** The clock, every 100 ms while the switch is at OPEN; and PLAYED once the speaker is quiet. */
+    private val openTick = Runnable {
+        val was = open.state to open.open
+        val now = SystemClock.elapsedRealtime()
+        if (!speaking && playback?.quiet != false) open.event(OpenMode.Event.PLAYED, now)
+        open.event(OpenMode.Event.TICK, now)
+        // Redrawn only when something changed, so the screen is idle between (and uiautomator can read it).
+        openChanged(draw = (open.state to open.open) != was)
+    }
+
+    /** Says [words] with the phone's speech; the machine waits for it to finish before it hears. */
+    private fun speak(words: String) {
+        val t = tts ?: return
+        t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) = Unit
+            override fun onDone(id: String?) { main.post { speaking = false } }
+            @Deprecated("Deprecated in Java")
+            override fun onError(id: String?) { main.post { speaking = false } }
+        })
+        speaking = t.speak(words, TextToSpeech.QUEUE_FLUSH, null, "open") == TextToSpeech.SUCCESS
+    }
+
+    /** What the capture thread heard: speech started, from the Frame at [index], or ended. */
+    private fun heard(h: VoiceActivity.Heard, index: Long) {
+        if (!open.open) return
+        Log.i(TAG, "Open: speech ${h.name.lowercase()}")
+        if (h == VoiceActivity.Heard.STARTED) {
+            speechFrom = index
+            openEvent(OpenMode.Event.SPEECH_STARTED)
+            speechFrom = null // not asked for: the next press starts from now
+        } else openEvent(OpenMode.Event.SPEECH_ENDED)
+    }
 
     init { applyExtras(null) }
 
@@ -176,6 +289,12 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** The radio screen stopped. Off a Channel, so is the Radio; on one, [RadioService] keeps it going. */
     fun detach(s: Screen) {
         if (screen !== s) return
+        // Leaving the screen closes open mode (RFC 0012), and it doesn't reopen by itself.
+        if (open.open) {
+            Log.i(TAG, "Left the screen: back to PUSH")
+            open.leftScreen(SystemClock.elapsedRealtime())
+            openChanged()
+        }
         screen = null
         if (client == null || !RadioService.running) offChannel()
     }
@@ -226,6 +345,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
      */
     fun leave(screenStays: Boolean = false) {
         Log.i(TAG, "Leaving #$channel")
+        switchOpen(false) // `open` off and "Channel closed", while it's still on the Channel
         offChannel()
         RadioService.clearClosed(app) // a closed Account's notification goes too
         if (!screenStays) screen?.left()
@@ -408,6 +528,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         main.removeCallbacks(pollTick); main.removeCallbacks(listTick); main.removeCallbacks(turnLimit)
         client?.stop()
         client = null
+        linkDown()
         onChannel.restarted(); whosOn.clear(); you = 0
         if (closed.isClosed) onChannel.accountClosed() // still CLOSED when the screen comes back
         letGo()
@@ -427,6 +548,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         // Moved while the button is down (the Channel list changed): that press ends with the old Channel.
         if (buttonDown) { letGo(); onChannel.released() }
         client?.stop()
+        linkDown()
         ref = to
         hidePairing()
         Log.i(TAG, "Joining #$channel ($to) of ${channels.joinToString { "#${it.name}" }}")
@@ -444,8 +566,13 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
             mic = m
             OpenAtPress(m)
         }
+        // Open Turns (#656) through the same microphone, whose ear hears every Frame it reads.
+        // The test tone has no voice to detect: open, it shows and sends `open`, but takes no Turns.
+        mic?.ear = ear
+        listening = false
+        val player = PlaybackSink().also { playback = it }
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
-        client = ChannelClient(link, BuildConfig.TEST_TOKEN, to, channel, this, source, SinkFanOut(focus.gate(PlaybackSink()), heardTurns))
+        client = ChannelClient(link, BuildConfig.TEST_TOKEN, to, channel, this, source, SinkFanOut(focus.gate(player), heardTurns))
             .also { it.start() }
         RadioService.start(app) // on a Channel: stay on it with the screen off (#430)
         refresh()
@@ -533,6 +660,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         RadioService.clearClosed(app) // after erasure: a closed Account's notification goes
         if (screen == null) { offChannel(); refresh(); return false }
         client?.stop(); client = null
+        linkDown()
         RadioService.stop(app) // nothing to stay on
         main.removeCallbacks(pollTick); main.removeCallbacks(listTick)
         letGo()
@@ -581,7 +709,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     fun changeChannel(by: Int, how: String): Boolean {
         val from = ref ?: return false
         // Every Channel is closed with the Account, and a join would ask before Retry-After.
-        if (buttonDown || closed.isClosed) return false
+        // Open, the microphone can't be moved onto another Channel: PUSH first (RFC 0012).
+        if (buttonDown || closed.isClosed || open.open) return false
         val to = ChannelPlan.wheel(channels, from, by)
         if (to == from) return false
         Log.i(TAG, "$how: #$channel -> #${ChannelPlan.nameOf(channels, to)}")
@@ -592,7 +721,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     /** Leave this Channel and join [to], picked from the Channel list. */
     fun pick(to: String) {
-        if (to == ref || buttonDown || closed.isClosed) return
+        if (to == ref || buttonDown || closed.isClosed || open.open) return
         Log.i(TAG, "Picked: #$channel -> #${ChannelPlan.nameOf(channels, to)}")
         moveTo(to)
     }
@@ -608,6 +737,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     fun pressed() {
         if (buttonDown) return
+        // At OPEN the talk button pauses and carries on (RFC 0012): it never holds a Turn.
+        if (open.open) { Log.i(TAG, "Talk button: ${open.button}"); openEvent(OpenMode.Event.BUTTON); return }
         buttonDown = true
         // A press off the Channel: the low double buzz, and NOT CONNECTED while it's held (#114).
         if (onChannel.pressed()) {
@@ -633,6 +764,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** A press of the notification's Talk or a headset's button ([how], for the log). */
     fun toggle(how: String) {
         if (client == null) return
+        if (open.open && !toggle.down) { Log.i(TAG, "$how: ${open.button}"); openEvent(OpenMode.Event.BUTTON); return }
         // Held on the screen: a press elsewhere ends it, as a second press would.
         if (buttonDown && !toggle.down) { Log.i(TAG, "$how: end"); released(); return }
         if (!toggle.down) {
@@ -675,6 +807,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     override fun onDisconnected(why: String) {
         you = 0; whosOn.clear(); waiting = false
+        linkDown()
         onChannel.dropped(SystemClock.elapsedRealtime())
         dropNote = why
         scheduleGraceOver()
@@ -695,7 +828,9 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         whosOn.joined(you, members, talking, client?.joinedOpen.orEmpty())
         known.putAll(members)
         Log.i(TAG, "On #$channel as ${members[you] ?: you}, with ${members.size} on")
-        refresh()
+        open.channel = channel
+        openEvent(OpenMode.Event.LINK_UP) // reopens if the switch is still at OPEN and it wasn't paused
+        if (talking != null && talking != you) openEvent(OpenMode.Event.OTHER_TALKING)
     }
 
     override fun onMember(id: Int, name: String, present: Boolean) {
@@ -709,18 +844,33 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     override fun onOpen(who: Int, on: Boolean) {
         val noticed = whosOn.opened(who, on, SystemClock.elapsedRealtime())
         Log.i(TAG, "${known[who] ?: who} is ${if (on) "open" else "not open"}")
+        // Our own, on: the receipt. Only now does it say so and, after, listen.
+        if (who == you && on && open.open) { Log.i(TAG, "Open: the receipt"); openEvent(OpenMode.Event.RECEIPT) }
         refresh()
         if (noticed) screen?.openNoticed()
     }
 
     override fun onGranted() {
+        talker = you
+        // An open Turn: no squelch chirp, since nobody pressed anything; still TALKING in red.
+        if (open.state == OpenMode.State.ASKING) { openEvent(OpenMode.Event.GRANTED); return }
         mic?.muteFor(CHIRP_MUTE_MS) // the chirp mustn't go out in the Turn
         cues.play(CuePlayer.Cue.CHIRP)
-        talker = you
         refresh()
     }
 
+    /** `granted` for an open Turn whose speech had already ended: its Pre-roll and `end` went at once. */
+    override fun onGrantedSpent() {
+        if (open.state == OpenMode.State.ASKING) openEvent(OpenMode.Event.GRANTED)
+    }
+
     override fun onDenied(who: Int) {
+        // An open Turn's: no busy tone, and no WAIT; the Pre-roll is thrown away quietly.
+        if (open.state == OpenMode.State.ASKING) {
+            talker = who
+            openEvent(OpenMode.Event.DENIED)
+            return
+        }
         cues.play(CuePlayer.Cue.BUSY)
         talker = who
         // A press that can't be held has nothing to wait with: the busy sound says so, and it's up.
@@ -731,7 +881,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     override fun onTalking(who: Int) {
         talker = who
-        refresh()
+        if (who != you) openEvent(OpenMode.Event.OTHER_TALKING) else refresh()
     }
 
     override fun onEnd(who: Int, reason: String) {
@@ -739,8 +889,11 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         if (talker == who) talker = null
         // Our Turn, ended by the service (silence, or the 60 s limit): a press's Turn is over.
         if (who == you && toggle.ended()) released()
-        refresh()
-        screen?.note(if (who == you) "Your turn ended ($reason)" else "${known[who] ?: "Turn"} ended ($reason)")
+        if (who == you) openEvent(OpenMode.Event.END_MINE) // `yield` included: it plays nothing
+        else {
+            openEvent(OpenMode.Event.OTHER_END) // PLAYED once the player is quiet: the clock looks
+        }
+        screen?.note(OpenSwitch.endNote(known[who], yours = who == you, reason = reason))
     }
 
     override fun onTranscript(t: Transcript) {
@@ -824,6 +977,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         val wait = closed.closed(SystemClock.elapsedRealtime(), retryMs)
         Log.i(TAG, "The Account is closed ($why): checking again in ${wait / 1_000} s")
         client?.stop(); client = null
+        linkDown()
         onChannel.accountClosed(); whosOn.clear(); you = 0; dropNote = null
         letGo()
         main.removeCallbacks(listTick); main.removeCallbacks(graceOver)
@@ -919,6 +1073,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         const val SEND_CODEC = FrameHeader.CODEC_OPUS
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, the speaker's latency, and a margin (as the R1's)
         const val CHIME_MUTE_MS = 600L
+        /** Open mode's clock (#656): OpenMode wants a TICK at least every 100 ms. */
+        const val OPEN_TICK_MS = 100L
         /** The states that keep the screen on and hold the audio focus. */
         val BUSY = setOf(RadioState.ASKING, RadioState.TALKING, RadioState.LISTENING, RadioState.WAIT)
 

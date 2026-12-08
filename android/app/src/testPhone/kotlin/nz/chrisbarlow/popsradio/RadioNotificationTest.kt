@@ -60,4 +60,24 @@ class RadioNotificationTest {
     @Test fun anUnnamedTalker() = assertEquals("Someone is talking", of(RadioState.LISTENING, talker = null).text)
 
     @Test fun beforeTheChannelIsKnown() = assertEquals("Pop's Radio", of(RadioState.CONNECTING, channel = "").title)
+
+    // Open mode (#656): Talk reads Pause or Carry on, as the talk button does.
+
+    @Test fun openTalkPauses() {
+        val n = RadioNotification.of("kitchen", RadioState.READY, null, 2, open = OpenSwitch.PAUSE)
+        assertEquals("Pause", n.talk)
+        assertEquals("Open: 2 on can hear you", n.text)
+    }
+
+    @Test fun pausedTalkCarriesOn() {
+        val n = RadioNotification.of("kitchen", RadioState.READY, null, 2, open = OpenSwitch.CARRY_ON)
+        assertEquals("Carry on", n.talk)
+        assertEquals("2 on", n.text)
+    }
+
+    @Test fun anOpenTurnStillSaysTalking() {
+        val n = RadioNotification.of("kitchen", RadioState.TALKING, null, 2, open = OpenSwitch.PAUSE)
+        assertEquals("You're talking", n.text)
+        assertEquals("Pause", n.talk)
+    }
 }
