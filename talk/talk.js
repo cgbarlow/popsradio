@@ -31,28 +31,28 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio, STATES } from "./talk-radio.js?v=692";
-import { createPlayer } from "./talk-player.js?v=692";
-import { openMic } from "./talk-mic.js?v=692";
-import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=692";
-import { mergeLines, timeOf, who } from "./talk-log.js?v=692";
-import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=692";
-import { safeBase, CODEC_PCM } from "./talk-wire.js?v=692";
-import { privateChip } from "./talk-private.js?v=692";
-import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=692";
-import { opusCodecs } from "./talk-opus.js?v=692";
-import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=692";
-import { browserModel } from "./talk-model.js?v=692";
-import { idbStore } from "./talk-key.js?v=692";
-import { qrSvg } from "./talk-qr.js?v=692";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=692";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=692";
-import { Notifier } from "./talk-notify.js?v=692";
-import { named, fill } from "./talk-names.js?v=692";
-import { leftLine } from "./talk-countdown.js?v=692";
-import { placeLine, nextLine, waitingLine, turnsSetting } from "./talk-line.js?v=692";
-import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS, OpenSwitch, talkWords } from "./talk-open.js?v=692";
-import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=692";
+import { Radio, STATES } from "./talk-radio.js?v=725";
+import { createPlayer } from "./talk-player.js?v=725";
+import { openMic } from "./talk-mic.js?v=725";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=725";
+import { mergeLines, timeOf, who } from "./talk-log.js?v=725";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=725";
+import { safeBase, CODEC_PCM } from "./talk-wire.js?v=725";
+import { privateChip } from "./talk-private.js?v=725";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=725";
+import { opusCodecs } from "./talk-opus.js?v=725";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=725";
+import { browserModel } from "./talk-model.js?v=725";
+import { idbStore } from "./talk-key.js?v=725";
+import { qrSvg } from "./talk-qr.js?v=725";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=725";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=725";
+import { Notifier } from "./talk-notify.js?v=725";
+import { named, fill } from "./talk-names.js?v=725";
+import { leftLine } from "./talk-countdown.js?v=725";
+import { placeLine, nextLine, waitingLine, turnsSetting, IN_LINE_BUTTON, YOUR_TURN_LINE, MISSED_LINE } from "./talk-line.js?v=725";
+import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS, OpenSwitch, talkWords } from "./talk-open.js?v=725";
+import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=725";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -381,15 +381,23 @@ function noticeTone() {
 }
 
 /**
- * The Line's sounds (RFC 0013, #692): "in-line", one soft tick on landing in the Line, never the
- * busy tone; "chirp", the squelch chirp on granted from it, the cue to talk (core/sounds.h's
+ * The Line's sounds (RFC 0013, #692; RFC 0014, #725): "in-line", one soft tick on landing in the
+ * Line, never the busy tone; "chirp-twice", your turn, the squelch chirp twice, 120 ms apart;
+ * "chirp", the squelch chirp once, granted from it by a service with no `within` (core/sounds.h's
  * 1000 Hz for 60 ms).
  */
 function lineTone(kind) {
+  console.info(`talk: tone ${kind}`); // for the end-to-end check, which can't hear
   const ctx = audio?.ctx;
   if (ctx?.state !== "running") return;
-  const [hz, secs, gain] = kind === "chirp" ? [1000, 0.06, 0.15] : [1400, 0.02, 0.05];
-  const at = ctx.currentTime;
+  if (kind === "chirp-twice") return [0, 0.12].forEach((after) => beep(ctx, 1000, 0.06, 0.15, after));
+  if (kind === "chirp") return beep(ctx, 1000, 0.06, 0.15);
+  beep(ctx, 1400, 0.02, 0.05);
+}
+
+/** One plain tone of `hz` for `secs`, `after` seconds from now. */
+function beep(ctx, hz, secs, gain, after = 0) {
+  const at = ctx.currentTime + after;
   const note = new OscillatorNode(ctx, { frequency: hz });
   const level = new GainNode(ctx, { gain: 0 });
   level.gain.setValueAtTime(0, at);
@@ -480,7 +488,7 @@ let pairing = null;
 // IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
 // Its ?v= is talk.html's, as every module's is (#625): node talk/module-versions.mjs bumps it.
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const SW_URL = new URL("../talk-sw.js?v=692", import.meta.url);
+const SW_URL = new URL("../talk-sw.js?v=725", import.meta.url);
 const notifier = canNotify
   ? new Notifier({
     service,
@@ -1061,7 +1069,8 @@ function render(v) {
   $("word").textContent = v.state;
   // The Turn's countdown (#691), from 10 s left: large figures beside TALKING, and on
   // LISTENING "Pop · 8 s left". Screen only, no sound.
-  const count = v.state === "TALKING" ? v.countdown : null;
+  // Your turn's window (#725) shows its seconds there too, beside "Your turn: hold to talk".
+  const count = v.state === "TALKING" ? v.yourTurn ?? v.countdown : null;
   $("count").hidden = count == null;
   $("count").textContent = count ?? "";
   // LISTENING: the Talker, with the seconds left ("Pop · OPEN · 8 s left" while open). READY:
@@ -1090,7 +1099,9 @@ function render(v) {
   fill($("open-band"), open.showing ? ["OPEN · ", ...named`#${v.channel}`] : "");
   $("open-switch").setAttribute("aria-checked", String(open.on));
   $("open-switch").disabled = !v.you && !open.on; // off the Channel it would go nowhere; at OPEN it can always go back
-  $("talk").textContent = v.inLine ? "IN LINE" : talkWords(open); // waiting in the Line (RFC 0013)
+  // Waiting in the Line (RFC 0013, 0014): IN LINE, and beneath it "Tap to leave".
+  if (v.inLine) $("talk").replaceChildren(IN_LINE_BUTTON[0], Object.assign(document.createElement("small"), { textContent: IN_LINE_BUTTON[1] }));
+  else $("talk").textContent = talkWords(open);
   if (v.paused !== paused) {
     paused = v.paused;
     drawLog();
@@ -1108,11 +1119,14 @@ function render(v) {
 }
 
 /**
- * The Line's line beneath the word (RFC 0013, #692): ours, "You're next. Keep holding"; a change
- * of Taking turns for 5 s; LISTENING's "Next: Bob, Cat"; the Talker's "Bob is waiting".
+ * The Line's line beneath the word (RFC 0013, #692; RFC 0014, #725): "Your turn: hold to talk";
+ * ours, "You're next"; "Missed your turn" for 5 s; a change of Taking turns for 5 s; LISTENING's
+ * "Next: Bob, Cat"; the Talker's "Bob is waiting".
  */
 function turnsLine(v) {
+  if (v.yourTurn != null) return YOUR_TURN_LINE; // your turn (RFC 0014, #725): its seconds are the big figures
   if (v.place && v.inLine) return placeLine(v.place); // waiting, its place matters most
+  if (v.missed) return MISSED_LINE;
   if (v.turnsNotice) return v.turnsNotice;
   if (v.state === "LISTENING") return nextLine(v.lineNames ?? []);
   if (v.state === "TALKING") return waitingLine(v.lineNames ?? []);

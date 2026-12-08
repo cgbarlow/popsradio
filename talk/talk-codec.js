@@ -12,7 +12,7 @@
 // for each 20 ms; the Turn holds those as Pre-roll and sends them, and keeps the PCM
 // for the Transcript. For codec 0 it pushes the PCM as before.
 
-import { SAMPLE_RATE, FRAME_SAMPLES, PCM_BYTES, CODEC_PCM } from "./talk-wire.js?v=692";
+import { SAMPLE_RATE, FRAME_SAMPLES, PCM_BYTES, CODEC_PCM } from "./talk-wire.js?v=725";
 
 export const CODEC_OPUS = 1;
 
