@@ -15,6 +15,7 @@ import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText, 
 import { plain } from "../talk/talk-names.js";
 import { quotaText, deletionTarget, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js";
 import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js";
+import { logoutHref, signedInHeader, LOGOUT } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -877,4 +878,22 @@ test("a Radio opened: what it is, when and by whom it was added, who it follows,
 test("a Radio's More toggle: says More closed and Less open, and names the Radio for a screen reader", () => {
   assert.deepEqual(moreToggle(false, "Pat's laptop"), { text: "More", label: "More about Pat's laptop", expanded: "false" });
   assert.deepEqual(moreToggle(true, "Pat's laptop"), { text: "Less", label: "More about Pat's laptop", expanded: "true" });
+});
+
+// Log out (#633): ends the Person's Cloudflare Access session, then back to the Portal, which asks for sign-in.
+test("Log out goes to Access's logout on the Portal's host, and back to the Portal", () => {
+  assert.equal(LOGOUT, "/cdn-cgi/access/logout");
+  assert.equal(logoutHref("https://popsradio.chrisbarlow.nz"),
+    "/cdn-cgi/access/logout?returnTo=https%3A%2F%2Fpopsradio.chrisbarlow.nz%2Fportal%2F");
+});
+
+test("the header shows who is signed in, and Log out, only when someone is", () => {
+  const origin = "https://popsradio.chrisbarlow.nz";
+  assert.deepEqual(signedInHeader("nan@example.com", origin),
+    { who: "nan@example.com", text: "Log out", href: logoutHref(origin) });
+  assert.equal(signedInHeader("", origin), null);
+  assert.equal(signedInHeader(undefined, origin), null);
+  assert.equal(signedInHeader(null, origin), null);
+  // A script's service token is not a Person: it has no browser session to end.
+  assert.equal(signedInHeader("service:abc123", origin), null);
 });
