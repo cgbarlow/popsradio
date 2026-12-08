@@ -55,6 +55,12 @@
 // it. On a Private Channel it is sent, and only its id, sender's name and `at` remembered, as
 // a Turn's. The last Notes' times of each connection are kept in its attachment, for the limit.
 //
+// It keeps who is open (RFC 0012, #645; protocol "Open Mode"): a Member's
+// `{"t":"open","on":<boolean>}` is kept in its connection's attachment, with the times of its
+// last `open`s for the limit, and sent to every Member as `open` with its sender id. `joined`
+// lists each open Member with `"open":true`. Nothing else sends `open`: only a Member's own
+// says it is open. A connection that closes takes it with it, so a rejoin is never open.
+//
 // It keeps when each paired Radio last used it (#636), for the Portal's Members: the time of
 // its last Turn, at `granted` and again at its end, or of its last Note, by the Radio's
 // reference, in storage (LAST_KEY). Only a time, no words; a move carries it, the later of
@@ -111,6 +117,8 @@ interface Attachment extends Member {
   seen?: number;
   unsaid?: EndedTurn[];
   notes?: number[]; // when its Notes in the last minute were sent, oldest first (#602)
+  open?: true; // only while the Member is open (RFC 0012, #645)
+  opens?: number[]; // when its `open`s in the last minute were sent, oldest first (#645)
 }
 
 interface EndedTurn {
@@ -185,6 +193,9 @@ export const NOTE_MOST = 500;
 /** The most Notes one connection may send in a minute; past it they are dropped. */
 export const NOTES_A_MINUTE = 20;
 const NOTE_WINDOW_MS = 60_000;
+/** RFC 0012: the most `open` messages a connection sends in a minute. */
+export const OPENS_A_MINUTE = 10;
+const OPEN_WINDOW_MS = 60_000;
 
 /** What a lookup of one Turn answers (protocol, "Looking Up a Turn", #533). */
 export interface TurnFound {
@@ -342,7 +353,7 @@ export class Channel extends DurableObject<Env> {
     await this.dropSilent(); // so joined never lists a Member that's gone
     const isPrivate = await this.isPrivate();
     const kept = await this.transcripts();
-    const members = this.members();
+    const members = this.membersWithOpen(); // each open one with `open: true` (RFC 0012)
     if (members.length >= MAX_MEMBERS) return new Response("Channel full\n", { status: 409 });
 
     const taken = new Set(members.map((m) => m.id));
@@ -358,7 +369,7 @@ export class Channel extends DurableObject<Env> {
       t: "joined",
       v: agreed.version,
       you: id,
-      members: [...members, me],
+      members: [...members, me], // a joiner is never open yet
       talking: this.floor?.who ?? null,
       private: isPrivate,
     });
@@ -408,6 +419,8 @@ export class Channel extends DurableObject<Env> {
         return this.onPrivate(me, msg.on);
       case "note":
         return this.onNote(ws, me, (msg as { text?: unknown }).text);
+      case "open":
+        return this.onOpen(ws, me, msg.on);
       case "ping": // a ping that isn't byte-for-byte {"t":"ping"} reaches here
         send(ws, { t: "pong" });
         return;
@@ -916,6 +929,26 @@ export class Channel extends DurableObject<Env> {
     this.ctx.waitUntil(this.push("transcript", id, a.radio ?? null, told));
   }
 
+  /**
+   * A Member says it is open, or not (RFC 0012, protocol "Open Mode"): dropped, telling no one,
+   * if `on` is not a boolean, the Member is already as it says, it has sent OPENS_A_MINUTE in
+   * the last minute on this connection, or the Channel is archived or deleted. Otherwise kept
+   * in the connection's attachment and sent to every Member, the sender included: its receipt.
+   * The only place `open` is sent, so a Member is open only by its own word.
+   */
+  private async onOpen(ws: WebSocket, me: Member, on: unknown): Promise<void> {
+    if (typeof on !== "boolean") return;
+    if (await this.ctx.storage.get(CLOSED_KEY)) return;
+    // From here to the send, no await: two `open`s at once are taken one after the other.
+    const { open, opens, ...rest } = attachmentOf(ws)!;
+    if (on === (open === true)) return;
+    const now = Date.now();
+    const recent = (opens ?? []).filter((t) => now - t < OPEN_WINDOW_MS);
+    if (recent.length >= OPENS_A_MINUTE) return;
+    ws.serializeAttachment({ ...rest, ...(on && { open: true as const }), opens: [...recent, now] } satisfies Attachment);
+    this.broadcast({ t: "open", who: me.id, on });
+  }
+
   private onFrame(ws: WebSocket, me: Member, frame: ArrayBuffer): void {
     const header = readHeader(frame);
     // Dropped silently: short, oversized or wrong-version frames, frames claiming
@@ -1050,6 +1083,15 @@ export class Channel extends DurableObject<Env> {
     return this.ctx
       .getWebSockets()
       .filter((ws) => ws !== except && !this.left.has(ws) && ws.readyState === WebSocket.OPEN);
+  }
+
+  /** members(), each open one with `open: true` (RFC 0012), as `joined` lists them. */
+  private membersWithOpen(): (Member & { open?: true })[] {
+    return this.openSockets()
+      .map(attachmentOf)
+      .filter((a): a is Attachment => a !== null)
+      .map((a) => ({ id: a.id, name: a.name, ...(a.open && { open: true as const }) }))
+      .sort((a, b) => a.id - b.id);
   }
 
   private members(): Member[] {
