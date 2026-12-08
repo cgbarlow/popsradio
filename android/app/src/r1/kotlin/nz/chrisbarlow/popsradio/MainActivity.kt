@@ -678,7 +678,9 @@ class MainActivity : Activity(), ChannelClient.Events {
         val private = c?.mode?.private ?: false
         modeChip.alpha = if (c?.connected == true) 1f else 0.5f // off the Channel a flip would go nowhere
         if (chipShows != private) drawChip(private)
-        val banner = c?.mode?.banner(SystemClock.elapsedRealtime())
+        val now = SystemClock.elapsedRealtime()
+        // Private's banner, else "Pop opened the Channel" for 5 s (#657).
+        val banner = OpenLines.banner(c?.mode?.banner(now), whosOn.openNotice(now))
         modeLine.text = banner ?: ""
         modeLine.visibility = if (banner != null) View.VISIBLE else View.GONE
     }
@@ -834,8 +836,9 @@ class MainActivity : Activity(), ChannelClient.Events {
         word.text = state.word
         root.setBackgroundColor(state.colour)
         if (darkInk != state.dark) { darkInk = state.dark; inkText() }
-        // LISTENING and WAIT name the Talker on their own line, so the word stays one line.
-        val who = if (state.namesTalker) talker?.let { known[it] ?: "Someone" } else null
+        // LISTENING and WAIT name the Talker on their own line, so the word stays one line,
+        // "Pop · OPEN" while it's open; READY says who else is open, "Pop is open" (#657).
+        val who = OpenLines.stateLine(state, whosOn, talker, known)
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
         strip.text = when {
@@ -877,7 +880,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         onChannel.joined(); dropNote = null
         scheduleGraceOver()
         this.you = you
-        whosOn.joined(you, members, talking)
+        whosOn.joined(you, members, talking, client?.joinedOpen.orEmpty())
         known.putAll(members)
         if (talking != null) show(RadioState.LISTENING) else show(RadioState.READY)
     }
@@ -886,6 +889,20 @@ class MainActivity : Activity(), ChannelClient.Events {
         whosOn.member(id, name, present)
         if (present) known[id] = name
         refresh()
+    }
+
+    // Another Member open (#657, RFC 0012, docs/client-behaviour.md "Open mode"): "Pop · OPEN" in
+    // who's on and beside the Talker's name, READY's "Pop is open", and "Pop opened the Channel"
+    // for 5 s with the chime, rising for open and falling for closed, once, only while READY. A
+    // dimmed screen brightens; a sleeping R1 is not woken.
+    override fun onOpen(who: Int, on: Boolean) {
+        val noticed = whosOn.opened(who, on, SystemClock.elapsedRealtime())
+        Log.i(TAG, "${known[who] ?: who} is ${if (on) "open" else "not open"}")
+        OpenLines.chime(noticed, on, state())?.let { cues.play(it) }
+        refresh(wake = noticed)
+        if (!noticed) return
+        ticker.removeCallbacks(endBanner)
+        ticker.postDelayed(endBanner, WhosOn.NOTICE_MS) // on the dot, not at the next tick
     }
 
     // Only called while the button is still down: no chirp if it came up before granted.
@@ -916,7 +933,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         lastReason = reason
         waiting = false
         if (talker == who) talker = null
-        show(RadioState.READY, if (who == you) "Your turn ended ($reason)" else "${known[who] ?: "Turn"} ended ($reason)")
+        show(RadioState.READY, OpenLines.endNote(who, reason, you, known))
     }
 
     /** Counts the Talker's Frames for the log (the screen has no room). Sink calls come on the network thread. */
