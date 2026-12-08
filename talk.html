@@ -10,8 +10,8 @@
 <!-- ?v=: bump when anything in talk/ or talk-sw.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page.
      Every module imports the next with this same ?v= (#625), so a deploy loads as one set:
      node talk/module-versions.mjs talk.html <new> bumps them all, and talk/module-versions.test.mjs checks it. -->
-<link rel="stylesheet" href="talk/talk.css?v=632">
-<script type="module" src="talk/talk.js?v=632"></script>
+<link rel="stylesheet" href="talk/talk.css?v=651">
+<script type="module" src="talk/talk.js?v=651"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -88,7 +88,7 @@
         <svg class="locked" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
         <span class="words"><span id="private-text">Private: off</span><span class="sizer" aria-hidden="true">Private: off</span></span>
       </button>
-      <p id="mode" hidden><span id="flip" role="status"></span></p>
+      <p id="mode" hidden><span id="flip" role="status"></span><span id="opened" role="status"></span></p>
     </header>
     <!-- Settings (#614, docs/client-behaviour.md "Settings"): what was on the strip and the setup
          screen, in one place. Open until closed; a Turn coming in closes them and shows LISTENING;
