@@ -31,26 +31,26 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio, STATES } from "./talk-radio.js?v=651";
-import { createPlayer } from "./talk-player.js?v=651";
-import { openMic } from "./talk-mic.js?v=651";
-import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=651";
-import { mergeLines, timeOf, who } from "./talk-log.js?v=651";
-import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=651";
-import { safeBase, CODEC_PCM } from "./talk-wire.js?v=651";
-import { privateChip } from "./talk-private.js?v=651";
-import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=651";
-import { opusCodecs } from "./talk-opus.js?v=651";
-import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=651";
-import { browserModel } from "./talk-model.js?v=651";
-import { idbStore } from "./talk-key.js?v=651";
-import { qrSvg } from "./talk-qr.js?v=651";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=651";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=651";
-import { Notifier } from "./talk-notify.js?v=651";
-import { named, fill } from "./talk-names.js?v=651";
-import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS } from "./talk-open.js?v=651";
-import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=651";
+import { Radio, STATES } from "./talk-radio.js?v=652";
+import { createPlayer } from "./talk-player.js?v=652";
+import { openMic } from "./talk-mic.js?v=652";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=652";
+import { mergeLines, timeOf, who } from "./talk-log.js?v=652";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=652";
+import { safeBase, CODEC_PCM } from "./talk-wire.js?v=652";
+import { privateChip } from "./talk-private.js?v=652";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=652";
+import { opusCodecs } from "./talk-opus.js?v=652";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=652";
+import { browserModel } from "./talk-model.js?v=652";
+import { idbStore } from "./talk-key.js?v=652";
+import { qrSvg } from "./talk-qr.js?v=652";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=652";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=652";
+import { Notifier } from "./talk-notify.js?v=652";
+import { named, fill } from "./talk-names.js?v=652";
+import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS } from "./talk-open.js?v=652";
+import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=652";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -440,7 +440,7 @@ let pairing = null;
 // IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
 // Its ?v= is talk.html's, as every module's is (#625): node talk/module-versions.mjs bumps it.
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const SW_URL = new URL("../talk-sw.js?v=651", import.meta.url);
+const SW_URL = new URL("../talk-sw.js?v=652", import.meta.url);
 const notifier = canNotify
   ? new Notifier({
     service,

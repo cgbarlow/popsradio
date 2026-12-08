@@ -5,6 +5,19 @@ import assert from "node:assert/strict";
 import { Radio } from "./talk-radio.js";
 import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS } from "./talk-open.js";
 import { plain } from "./talk-names.js";
+import * as open from "./talk-open.js";
+// Going open (#652): the voice activity, with every vector in core/vectors/vad/, and the open
+// state machine, case by case with core/test_open.c. They run here too, so this file tests all
+// of talk-open.js; each also runs on its own.
+import "./talk-vad.test.mjs";
+import "./talk-open-state.test.mjs";
+
+test("talk-open.js hands on the voice activity and the open state machine", () => {
+  for (const name of ["Vad", "vadLevel", "VAD_STARTED", "VAD_ENDED", "OpenMachine", "OPEN_STATE", "OPEN_EV", "OPEN_ACT", "actions"])
+    assert.ok(open[name] !== undefined, name);
+  assert.equal(new open.OpenMachine().state, open.OPEN_STATE.CLOSED);
+  assert.equal(new open.Vad().frame(new Int16Array(320)), null);
+});
 
 class FakeWS {
   static last = null;

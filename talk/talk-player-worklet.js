@@ -6,7 +6,7 @@
 // Messages out: { t: "stats", turns, frames, stalls, gaps, playing }  when they change
 //               { t: "audio", samples }  while recording (for checking what was played)
 
-import { Playout } from "./talk-playout.js?v=651";
+import { Playout } from "./talk-playout.js?v=652";
 
 class TalkPlayer extends AudioWorkletProcessor {
   constructor() {

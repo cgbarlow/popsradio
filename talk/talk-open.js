@@ -2,7 +2,11 @@
 // core/members.c words it for the R1, the puck and the radio. Words and names (talk-names.js),
 // so the page draws each name in a <bdi> (#559). Only showing: talk.html going open is #653.
 
-import { who } from "./talk-log.js?v=651";
+import { who } from "./talk-log.js?v=652";
+
+// Going open (#652): core/vad.c and core/open.c in JS, the logic only. #653 wires them in.
+export { Vad, vadLevel, VAD_STARTED, VAD_ENDED } from "./talk-vad.js?v=652";
+export { OpenMachine, OPEN_STATE, OPEN_EV, OPEN_ACT, actions } from "./talk-open-state.js?v=652";
 
 /** How long "Pop opened the Channel" / "Pop closed the Channel" shows. */
 export const OPEN_NOTICE_MS = 5000;

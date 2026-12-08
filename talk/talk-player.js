@@ -10,12 +10,12 @@
 // Frames are dropped and onUnsupported is called once.
 // Frames that arrive before the worklet has loaded are dropped.
 
-import { Receiver } from "./talk-codec.js?v=651";
+import { Receiver } from "./talk-codec.js?v=652";
 
 export function createPlayer(ctx, { onStats = () => {}, makeDecoder = null, onUnsupported = () => {} } = {}) {
   let node = null;
   let recorded = null;
-  const ready = ctx.audioWorklet.addModule(new URL("./talk-player-worklet.js?v=651", import.meta.url)).then(() => {
+  const ready = ctx.audioWorklet.addModule(new URL("./talk-player-worklet.js?v=652", import.meta.url)).then(() => {
     node = new AudioWorkletNode(ctx, "talk-player", { numberOfInputs: 0, outputChannelCount: [1] });
     node.port.onmessage = ({ data: m }) => {
       if (m.t === "stats") onStats(m);
