@@ -161,4 +161,41 @@ class TurnSenderTest {
         s.stop()
         assertEquals(0, s.drain().size)
     }
+
+    // abandon (#656): an open Turn given up before `granted`, such as by a pause.
+
+    @Test fun abandonBeforeGrantedSendsOnlyEndWhenGranted() {
+        turn.down()
+        audio(1, 2)
+        turn.abandon()
+        assertEquals(listOf("start", "stop", "discard"), source.calls)
+        assertFalse(turn.granted()) // the Floor came anyway: given straight back, with no audio
+        assertEquals(listOf("floor", "end"), wire)
+        assertEquals(TurnSender.State.IDLE, turn.state)
+    }
+
+    @Test fun abandonAfterTheButtonCameUpStillThrowsThePreRollAway() {
+        turn.down()
+        audio(1)
+        turn.up()
+        turn.abandon()
+        turn.granted()
+        assertEquals(listOf("floor", "end"), wire)
+    }
+
+    @Test fun abandonThenDeniedSendsNothing() {
+        turn.down()
+        turn.abandon()
+        turn.denied()
+        assertEquals(listOf("floor"), wire)
+        assertEquals(TurnSender.State.IDLE, turn.state)
+    }
+
+    @Test fun abandonDoesNothingOnceSendingOrIdle() {
+        turn.abandon()
+        turn.down()
+        turn.granted()
+        turn.abandon()
+        assertEquals(TurnSender.State.SENDING, turn.state)
+    }
 }

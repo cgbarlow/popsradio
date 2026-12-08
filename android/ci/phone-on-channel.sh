@@ -21,6 +21,8 @@
 #    Nana (ios/ci/second-member.mjs) counts its Frames. Screenshot: TALKING.
 #    Then a scripted Member Pop (android/ci/open-member.mjs) says it is open (#654): the app
 #    shows "Pop · OPEN" and "Pop is open". Screenshot: open-member.
+#    The app's PUSH / OPEN switch tapped to OPEN (#656): `open` goes, Nana sees it, the receipt
+#    comes, and the red OPEN band shows. Screenshot: open. Back to PUSH: `open` off.
 # 4. With the screen off (#430): the app stays on the Channel through its foreground service,
 #    whose notification names the Channel. A scripted Member's Turn is played: the app's log
 #    counts its Frames, and the player's says it played them. A headset button press talks and
@@ -171,6 +173,39 @@ sleep 1
 shot open-member
 kill "$opener" 2>/dev/null || true
 wait "$opener" 2>/dev/null || true
+
+# 3c. Going open (#656): the PUSH / OPEN switch by the talk button, tapped to OPEN. The app sends
+# `open`, Nana sees it, the receipt comes back, and the red OPEN band shows with the Channel's
+# name; the talk button reads PAUSE. The test tone has no voice to detect, so it takes no Turns.
+# Then PUSH: `open` off, "Channel closed", and HOLD TO TALK again.
+tap_exact() {
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+  b=$(adb shell cat /sdcard/ui.xml | grep -oE "text=\"$1\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | head -1)
+  [ -n "$b" ] || return 1
+  read -r x1 y1 x2 y2 <<< "$(echo "$b" | tr -c '0-9' ' ')"
+  adb shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))
+}
+mark
+nana_mark
+tap_exact OPEN || fail "no OPEN switch on screen"
+seen 5 "Open switch: OPEN$" || fail "the switch didn't go to OPEN"
+seen 5 "→ open true$" || fail "it didn't send open"
+seen 10 "Open: the receipt$" || fail "no receipt for open"
+app_id=$(sed -nE 's/.*"t":"member","id":([0-9]+),"name":"'"$NAME"'","present":true.*/\1/p' "$OUT/nana.log" | tail -1)
+tail -n +"$(( nana_from + 1 ))" "$OUT/nana.log" | grep -E '"t":"open"' | grep -E "\"who\":$app_id[,}]" | grep -q '"on":true' \
+  || fail "Nana didn't see the app open"
+adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+adb shell cat /sdcard/ui.xml | grep -qF "text=\"OPEN · #$CH1\"" || fail "no OPEN band naming #$CH1"
+adb shell cat /sdcard/ui.xml | grep -qF 'text="PAUSE"' || fail "the talk button doesn't read PAUSE"
+sleep 1
+shot open
+mark
+tap_exact PUSH || fail "no PUSH switch on screen"
+seen 5 "Open switch: PUSH$" || fail "the switch didn't go back to PUSH"
+seen 5 "→ open false$" || fail "it didn't send open off"
+sleep 1
+adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+adb shell cat /sdcard/ui.xml | grep -qF 'text="HOLD TO TALK"' || fail "the talk button isn't HOLD TO TALK again"
 
 # 4. The screen off, and the app in the background with it (#430).
 grep -E "Radio service: on" "$log" || fail "no foreground service on the Channel"
