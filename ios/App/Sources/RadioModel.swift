@@ -240,7 +240,8 @@ final class RadioModel: ObservableObject {
                 if case .joined = message {
                     self?.joined()
                     self?.testTurn?.begin(press: { self?.press() }, release: { self?.release() },
-                                          togglePrivate: { self?.togglePrivate() })
+                                          togglePrivate: { self?.togglePrivate() },
+                                          note: { self?.transcriptsController.heard(.note($0)) })
                 }
             }
         }
@@ -287,6 +288,17 @@ final class RadioModel: ObservableObject {
         let c = TranscriptsController(keepAlive: { BackgroundWork.begin($0) })
         c.onLog = { AppLog.line($0) }
         c.onChange = { [weak self] in self?.refresh() }
+        // Another Member's Note (docs/client-behaviour.md, "Notes"): the notice tone once, and a
+        // dimmed screen brightens, only when READY. Hearing a Turn, talking or waiting, it only shows.
+        c.onNote = { [weak self] _ in
+            guard let self else { return }
+            guard RadioSound.noticePlays(in: self.state) else {
+                AppLog.line("Note: no tone, the screen is \(self.state.look.word)")
+                return
+            }
+            self.playback.play(.notice)
+            ScreenAwake.brighten()
+        }
         // A 423 from /transcribe or /transcripts: CLOSED, as from the Channel list (#450).
         c.onAccountClosed = { [weak self] wait in
             guard let self, self.route == .channels else { return }
@@ -337,8 +349,9 @@ final class RadioModel: ObservableObject {
         state = shown
         ScreenAwake.keepOn(shown.keepsScreenOn)
         transcripts = transcriptsController.list.map { t in
-            TranscriptRow(id: t.at.map { "\($0)" } ?? "\(t.who)-\(t.spurt)", name: t.name ?? name(of: t.who),
-                          time: transcriptsController.said(t), text: t.text.isEmpty ? "(nothing heard)" : t.text)
+            let id = t.at.map { "\($0)" } ?? "\(t.who)-\(t.spurt.map(String.init) ?? "note")-\(t.text.hashValue)"
+            return TranscriptRow(id: id, name: t.name ?? name(of: t.who), time: transcriptsController.said(t),
+                                 text: t.text.isEmpty && !t.isNote ? "(nothing heard)" : t.text, isNote: t.isNote)
         }
         let line = transcriptsController.pausedLine()
         if line != pausedLine, let line { AppLog.line(line) }
@@ -352,12 +365,14 @@ final class RadioModel: ObservableObject {
     }
 }
 
-/// One Transcript as the screen shows it.
+/// One Transcript or Note as the screen shows it.
 struct TranscriptRow: Identifiable, Equatable {
     let id: String
-    /// The Talker's name at the time.
+    /// The Talker's, or the Note's sender's, name at the time.
     let name: String
     /// "7:51", "Yesterday 7:51", "Tue 3 Dec 7:51".
     let time: String?
     let text: String
+    /// A typed Note: shown as "✎ Bob: On my way".
+    let isNote: Bool
 }

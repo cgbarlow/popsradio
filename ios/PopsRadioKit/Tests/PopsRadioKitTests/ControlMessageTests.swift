@@ -41,9 +41,8 @@ final class ControlMessageTests: XCTestCase {
         return RepoSources.matches(#"^\| `(\{"t":[^`]*\})` \|"#, in: radio).map { $0[0] }
     }
 
-    /// RFC 0011's Notes, folded into the spec by #601: the Swift reads `note` in #609 and
-    /// sends it in #610. Until then these are left out of the round trips. Drop them then.
-    static let notYetRead: Set<String> = ["note"]
+    /// RFC 0011's Notes, folded into the spec by #601: the Swift reads `note` (#609) and sends
+    /// it in #610. Until then the Radio's `note` is left out of the round trips. Drop it then.
     static let notYetSent: Set<String> = [#"{"t":"note","text":"On my way"}"#]
 
     // MARK: - From the service, round trips through the spec's own examples
@@ -56,7 +55,7 @@ final class ControlMessageTests: XCTestCase {
     }
 
     func testEveryServiceExampleDecodesAndEncodesBackTheSame() throws {
-        for e in try serviceExamples() where !Self.notYetRead.contains(e.heading) {
+        for e in try serviceExamples() {
             let message = ServiceMessage.decode(e.json)
             if case .ignored(let why) = message {
                 XCTFail("\(e.heading): ignored (\(why)): \(e.json)")
@@ -71,8 +70,7 @@ final class ControlMessageTests: XCTestCase {
     }
 
     func testTheSpecsExamplesReadAsTheirFields() throws {
-        let decoded = Dictionary(try serviceExamples().filter { !Self.notYetRead.contains($0.heading) }
-                                     .map { ($0.json, ServiceMessage.decode($0.json)) },
+        let decoded = Dictionary(try serviceExamples().map { ($0.json, ServiceMessage.decode($0.json)) },
                                  uniquingKeysWith: { a, _ in a })
         let want: Set<ServiceMessage> = [
             .joined(Joined(v: 1, you: 3, members: [Member(id: 1, name: "Alice"), Member(id: 3, name: "Bob")],
@@ -84,6 +82,7 @@ final class ControlMessageTests: XCTestCase {
             .end(who: 1, reason: .end),
             .transcript(Transcript(who: 1, name: "Alice", spurt: 12, text: "Lunch is at noon", at: 1764792000000)),
             .transcripts([Transcript(who: 1, name: "Alice", spurt: 12, text: "Lunch is at noon", at: 1764792000000)]),
+            .note(.note(who: 3, name: "Bob", text: "On my way", at: 1764792060000)),
             .privateMode(on: true, who: 3, name: "Bob"),
             .channels,
             .paused(resumes: 1796515200000),
@@ -224,6 +223,65 @@ final class ControlMessageTests: XCTestCase {
         XCTAssertEqual(ServiceMessage.decode(json),
                        .transcripts([Transcript(who: 1, name: "Alice", spurt: 12, text: "Hi", at: 5)]))
         XCTAssertEqual(ServiceMessage.decode(#"{"t":"transcripts","list":[]}"#), .transcripts([]))
+    }
+
+    // MARK: - Notes (RFC 0011)
+
+    /// The `~~~ json` blocks of the spec's "Notes" section.
+    func notesExamples() throws -> [String] {
+        let notes = RepoSources.section(try RepoSources.protocolSpec(), from: "# Notes", to: "# Private")
+        var examples: [String] = []
+        var block: [String]?
+        for line in notes.components(separatedBy: "\n") {
+            if line == "~~~ json" { block = [] }
+            else if line == "~~~", let b = block { examples.append(b.joined(separator: "\n")); block = nil }
+            else if block != nil { block!.append(line) }
+        }
+        return examples
+    }
+
+    func testTheNotesSectionsListHasATranscriptAndANoteInOrder() throws {
+        let list = try XCTUnwrap(try notesExamples().first { $0.hasPrefix(#"{"t":"transcripts""#) })
+        let want = ServiceMessage.transcripts([
+            Transcript(who: 1, name: "Alice", spurt: 12, text: "Lunch is at noon", at: 1764792000000),
+            .note(who: 3, name: "Bob", text: "On my way", at: 1764792060000),
+        ])
+        XCTAssertEqual(ServiceMessage.decode(list), want)
+        // And back: the Note with "note":true and no spurt, as the spec writes it.
+        XCTAssertEqual(try JSON(try want.encoded()), try JSON(Data(list.utf8)))
+    }
+
+    func testANoteListEntryNeedsNoSpurt() {
+        let json = #"{"t":"transcripts","list":[{"who":3,"name":"Bob","text":"On my way","at":7,"note":true}]}"#
+        guard case .transcripts(let list) = ServiceMessage.decode(json) else { return XCTFail() }
+        XCTAssertEqual(list, [.note(who: 3, name: "Bob", text: "On my way", at: 7)])
+        XCTAssertTrue(list[0].isNote)
+        XCTAssertNil(list[0].spurt)
+    }
+
+    func testAnEntryWithNoSpurtThatIsntANoteIsSkipped() {
+        let json = #"{"t":"transcripts","list":[{"who":3,"name":"Bob","text":"Hi","at":7},{"who":3,"text":"Hi","note":false}]}"#
+        XCTAssertEqual(ServiceMessage.decode(json), .transcripts([]))
+    }
+
+    func testANoteNeedsOnlyWhoAndText() {
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"note","who":3,"text":"Hi","name":7,"at":"soon"}"#),
+                       .note(.note(who: 3, name: nil, text: "Hi", at: nil)))
+        for json in [#"{"t":"note","name":"Bob","text":"Hi","at":1}"#, #"{"t":"note","who":3,"name":"Bob","at":1}"#,
+                     #"{"t":"note","who":3,"text":7}"#] {
+            XCTAssertEqual(ServiceMessage.decode(json), .ignored(.malformed("note")), json)
+        }
+    }
+
+    func testANoteIsShownWithThePencil() {
+        XCTAssertEqual(Transcript.noteLine(name: "Bob", text: "On my way"), "✎ Bob: On my way")
+    }
+
+    func testANotesTextIsPlainTextAsSent() {
+        // Never markup: the words are kept as they came.
+        let json = #"{"t":"note","who":3,"name":"Bob","text":"<b>*hi*</b> [x](y)","at":1}"#
+        guard case .note(let n) = ServiceMessage.decode(json) else { return XCTFail() }
+        XCTAssertEqual(n.text, "<b>*hi*</b> [x](y)")
     }
 
     func testAnEndStillEndsTheTurnWithAReasonItDoesntKnow() {

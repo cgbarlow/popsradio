@@ -39,32 +39,68 @@ public struct Joined: Hashable, Sendable {
     }
 }
 
-/// The words of one Turn: a `transcript` message, or an entry in `transcripts`.
+/// The words of one Turn, or a Note (docs/protocol.md, "Notes"; RFC 0011): a `transcript` or
+/// `note` message, or an entry in `transcripts`. A Note is words a Member typed: it has no
+/// `spurt`, and in a list it comes with `"note":true`.
 public struct Transcript: Hashable, Sendable, Codable {
-    /// The Talker's sender id.
+    /// The Talker's, or the Note's sender's, sender id.
     public var who: UInt16
     /// The Talker's name at the time, or nil if it came without one.
     public var name: String?
-    /// The Turn's `spurt`.
-    public var spurt: UInt16
+    /// The Turn's `spurt`. Nil for a Note, which is not a Turn.
+    public var spurt: UInt16?
     public var text: String
-    /// When the Turn ended, in milliseconds since 1970 (unique within a Channel), or nil if it came without one.
+    /// When the Turn ended, or when the service got the Note, in milliseconds since 1970 (unique
+    /// within a Channel, among Transcripts and Notes together), or nil if it came without one.
     public var at: Int64?
+    /// A Note: typed words, shown as "✎ Bob: On my way".
+    public var isNote: Bool
 
-    public init(who: UInt16, name: String?, spurt: UInt16, text: String, at: Int64?) {
+    public init(who: UInt16, name: String?, spurt: UInt16?, text: String, at: Int64?, isNote: Bool = false) {
         self.who = who
         self.name = name
         self.spurt = spurt
         self.text = text
         self.at = at
+        self.isNote = isNote
     }
 
-    /// Needs `who`, `spurt` and `text`, as on the R1: a `name` or `at` that isn't one is none.
+    /// A Member's Note.
+    public static func note(who: UInt16, name: String?, text: String, at: Int64?) -> Transcript {
+        Transcript(who: who, name: name, spurt: nil, text: text, at: at, isNote: true)
+    }
+
+    /// The row a Note is shown as: "✎ Bob: On my way" (docs/client-behaviour.md, "Notes"). The
+    /// pencil means a typed Note is never taken for spoken words.
+    public static func noteLine(name: String, text: String) -> String {
+        "\u{270E} \(name): \(text)"
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case who, name, spurt, text, at, note
+    }
+
+    /// A Transcript needs `who`, `spurt` and `text`, as on the R1; an entry with `"note":true`
+    /// needs `who` and `text`. A `name` or `at` that isn't one is none.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let note = (try? c.decode(Bool.self, forKey: .note)) ?? false
+        let spurt: UInt16? = try note ? nil : c.decode(UInt16.self, forKey: .spurt)
         self.init(who: try c.decode(UInt16.self, forKey: .who), name: try? c.decode(String.self, forKey: .name),
-                  spurt: try c.decode(UInt16.self, forKey: .spurt), text: try c.decode(String.self, forKey: .text),
-                  at: try? c.decode(Int64.self, forKey: .at))
+                  spurt: spurt,
+                  text: try c.decode(String.self, forKey: .text),
+                  at: try? c.decode(Int64.self, forKey: .at), isNote: note)
+    }
+
+    /// As an entry in `transcripts`: a Note with `"note":true` and no `spurt`.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(who, forKey: .who)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encodeIfPresent(spurt, forKey: .spurt)
+        try c.encode(text, forKey: .text)
+        try c.encodeIfPresent(at, forKey: .at)
+        if isNote { try c.encode(true, forKey: .note) }
     }
 }
 
@@ -173,8 +209,10 @@ public enum ServiceMessage: Hashable, Sendable {
     /// `who`'s Turn has ended.
     case end(who: UInt16, reason: EndReason)
     case transcript(Transcript)
-    /// The Channel's last Transcripts, oldest first. Entries that aren't a Transcript are skipped.
+    /// The Channel's last Transcripts and Notes, oldest first. Entries that are neither are skipped.
     case transcripts([Transcript])
+    /// A Member's Note, to everyone on the Channel, its sender included (RFC 0011). Always `isNote`.
+    case note(Transcript)
     /// The Channel's mode changed: `on` is Private. `who` (`name`) flipped it, if it said.
     /// Only `on` is needed, as on the R1: a mode change is never lost for want of a name.
     case privateMode(on: Bool, who: UInt16?, name: String?)
@@ -216,6 +254,7 @@ public enum ServiceMessage: Hashable, Sendable {
         case .end: return "end"
         case .transcript: return "transcript"
         case .transcripts: return "transcripts"
+        case .note: return "note"
         case .privateMode: return "private"
         case .channels: return "channels"
         case .paused: return "paused"
@@ -275,7 +314,7 @@ private struct TypeOnly: Decodable {
 
 private enum Key: String, CodingKey {
     case t, v, you, members, talking, `private`, id, name, present, who, reason, spurt, text, at, list, on, resumes,
-         frames, ended, ref, event, turn, quiet
+         frames, ended, ref, event, turn, quiet, note
 }
 
 /// One array entry, or nil if it isn't a `T`: so one bad entry doesn't lose the rest.
@@ -313,6 +352,11 @@ extension ServiceMessage: Codable {
             self = .transcript(try Transcript(from: decoder))
         case "transcripts":
             self = .transcripts(try c.decode([Lossy<Transcript>].self, forKey: .list).compactMap(\.value))
+        case "note":
+            // Needs `who` and `text`; a `name` or `at` that isn't one is none, as for `transcript`.
+            self = .note(.note(who: try who(), name: try? c.decode(String.self, forKey: .name),
+                               text: try c.decode(String.self, forKey: .text),
+                               at: try? c.decode(Int64.self, forKey: .at)))
         case "private":
             self = .privateMode(on: try c.decode(Bool.self, forKey: .on), who: try? who(),
                                 name: try? c.decode(String.self, forKey: .name))
@@ -372,6 +416,12 @@ extension ServiceMessage: Codable {
             try tr.encode(to: encoder)
         case .transcripts(let list):
             try c.encode(list, forKey: .list)
+        case .note(let n):
+            // The message has no `note` flag: that is only in a list.
+            try c.encode(n.who, forKey: .who)
+            try c.encodeIfPresent(n.name, forKey: .name)
+            try c.encode(n.text, forKey: .text)
+            try c.encodeIfPresent(n.at, forKey: .at)
         case .privateMode(let on, let who, let name):
             try c.encode(on, forKey: .on)
             try c.encodeIfPresent(who, forKey: .who)

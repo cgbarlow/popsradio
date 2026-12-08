@@ -1,3 +1,4 @@
+import PopsRadioKit
 import SwiftUI
 
 /// The Channel's Transcripts (#304, docs/client-behaviour.md "Transcripts", "Transcripts
@@ -23,15 +24,8 @@ struct TranscriptsView: View {
                         .accessibilityIdentifier("transcripts-paused")
                 }
                 ForEach(radio.transcripts) { t in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(t.name).font(.subheadline.bold())
-                            Spacer()
-                            if let time = t.time {
-                                Text(time).font(.caption).opacity(0.7)
-                            }
-                        }
-                        Text(t.text).font(.body)
+                    Group {
+                        if t.isNote { note(t) } else { transcript(t) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
@@ -44,5 +38,38 @@ struct TranscriptsView: View {
         }
         .background(Color.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 12))
         .accessibilityIdentifier("transcripts")
+    }
+
+    /// A Turn's words: the Talker's name and the time, the words below.
+    private func transcript(_ t: TranscriptRow) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: t.name).font(.subheadline.bold())
+                Spacer()
+                if let time = t.time {
+                    Text(time).font(.caption).opacity(0.7)
+                }
+            }
+            Text(verbatim: t.text).font(.body)
+        }
+    }
+
+    /// A Note (docs/client-behaviour.md, "Notes"): one row, "✎ Bob: On my way", with its time.
+    /// The pencil means typed words are never taken for spoken ones. Always plain text, never markup.
+    private func note(_ t: TranscriptRow) -> some View {
+        var line = AttributedString("\u{270E} ")
+        var name = AttributedString(t.name)
+        name.inlinePresentationIntent = .stronglyEmphasized // bold
+        line += name
+        line += AttributedString(": " + t.text) // never parsed as Markdown
+        return HStack(alignment: .firstTextBaseline) {
+            Text(line).font(.body)
+            Spacer()
+            if let time = t.time {
+                Text(time).font(.caption).opacity(0.7)
+            }
+        }
+        .accessibilityIdentifier("note")
+        .accessibilityLabel(Transcript.noteLine(name: t.name, text: t.text))
     }
 }
