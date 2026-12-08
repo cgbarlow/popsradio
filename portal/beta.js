@@ -3,8 +3,8 @@
 // check it without a browser. The API (service/src/beta.ts) is at /portal/api/beta, at
 // this origin, behind the same Access sign-in as the rest of the Portal. Anyone but a
 // Steward gets 404 there, as if it weren't.
-import { countryName, RADIOS, WIFI } from "../beta/form.js?v=633-logout";
-import { expiresText, inviteMadeText } from "./portal.js?v=633-logout";
+import { countryName, RADIOS, WIFI } from "../beta/form.js?v=635-take-off";
+import { expiresText, inviteMadeText } from "./portal.js?v=635-take-off";
 
 const API = "/portal/api/beta";
 

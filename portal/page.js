@@ -1,23 +1,24 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=633-logout";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=633-logout";
-import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=633-logout";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=633-logout";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=633-logout";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=633-logout";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=633-logout";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=633-logout";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=633-logout";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=633-logout";
-import { onNow, radioFacts, moreToggle } from "./portal.js?v=633-logout";
-import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=633-logout";
-import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=633-logout";
-import { signedInHeader } from "./portal.js?v=633-logout";
-import { named, drawn, fill } from "../talk/talk-names.js?v=633-logout";
-import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=633-logout";
-import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=633-logout";
-import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=633-logout";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=635-take-off";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=635-take-off";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=635-take-off";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=635-take-off";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=635-take-off";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=635-take-off";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=635-take-off";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=635-take-off";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=635-take-off";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=635-take-off";
+import { onNow, radioFacts, moreToggle } from "./portal.js?v=635-take-off";
+import { mayTakeOff, takeOffConfirm, tookOffText } from "./take-off.js?v=635-take-off";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=635-take-off";
+import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=635-take-off";
+import { signedInHeader } from "./portal.js?v=635-take-off";
+import { named, drawn, fill } from "../talk/talk-names.js?v=635-take-off";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=635-take-off";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=635-take-off";
+import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=635-take-off";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -194,9 +195,8 @@ function membersBlock(c) {
         el("bdi", { className: "radio-name", textContent: m.name }),
         el("span", { className: `presence${m.on ? " on" : ""}`, textContent: m.on ? "on now" : "not on now" }),
         // A linked Radio (#340) has its Person's Channels: changed on the People tab, not here.
-        m.person
-          ? el("span", { className: "small muted", textContent: `Follows ${m.person}'s Channels` })
-          : button("Take off", () => act(() => api.takeOff(c.ref, m.ref), named`Took ${m.name} off ${c.name}. It hears about it at once.`), "btn small", `Take ${m.name} off ${c.name}`))));
+        ...(m.person ? [el("span", { className: "small muted", textContent: `Follows ${m.person}'s Channels` })] : []),
+        ...takeOffButton(c, m))));
     ul.setAttribute("aria-label", `Radios with ${c.name}`);
     block.append(ul);
   }
@@ -211,6 +211,17 @@ function membersBlock(c) {
     block.append(el("div", { className: "row add-member" }, select, add));
   }
   return block;
+}
+
+/** A Member's Remove… (#635), for Owners and Admins: asks once, then takes it off the Channel; a linked Radio is unlinked first. */
+function takeOffButton(c, m) {
+  if (!mayTakeOff(myRole())) return [];
+  const has = radios.find((r) => r.ref === m.ref)?.channels;
+  const ask = takeOffConfirm(m, c.name, people.find((p) => p.who === m.person)?.role, has && has.filter((x) => x.ref !== c.ref).length);
+  return [button("Remove…", () => confirm(ask.text, ask.yes, () => act(async () => {
+    if (ask.unlink) await api.unlinkRadio(m.ref);
+    return api.takeOff(c.ref, m.ref);
+  }, tookOffText(m, c.name))), "btn small", `Remove ${m.name} from ${c.name}`)];
 }
 
 function archivedItem(c) {
