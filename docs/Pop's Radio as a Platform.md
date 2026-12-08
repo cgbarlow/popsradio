@@ -161,7 +161,7 @@ The README promises "a small radio that does one thing". A platform pulls the ot
 2. **Incoming messages always win.** A message from the family pauses the game or fades the radio, plays, then hands back.
 3. **The family chooses the modes.** Modes are switched on from the family app. A radio can ship with Talk only, and then the Mode knob just says "Talk".
 4. **Home is always one gesture away.** Hold the Mode knob for two seconds to go back to Talk, from anywhere.
-5. **The microphone is never shared.** Third-party apps cannot use the microphone, the talk button or the talk channels. "Nobody can switch the microphone on from somewhere else" stays true.
+5. **The microphone is never shared.** Third-party apps cannot use the microphone, the talk button, the PUSH / OPEN switch or the talk channels. "The microphone hears only while the talk button is held, or while the person with the Radio has switched it to OPEN, with the red light on and every other Radio on the Channel showing it. Nothing can switch it on from anywhere else." stays true.
 6. **Nothing to buy at the radio.** No adverts, no accounts, no purchases and no sign-ins on the radio. Anything that costs money happens in the family app.
 7. **One way to use it.** Every app uses the same knob grammar (turn to choose, press to pick, Volume press to pause) and speaks its choices aloud.
 

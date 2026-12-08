@@ -1,6 +1,6 @@
 # RFC 0012: Open mode, hands-free Turns
 
-Status: accepted
+Status: accepted; folded into the spec by #667
 Issue: #641
 Authors: Chris Barlow (drafted by Chris's agent, for #640)
 
