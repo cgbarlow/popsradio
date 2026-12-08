@@ -41,6 +41,8 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #word { font-size: 3rem; font-weight: 800; letter-spacing: 0.02em; line-height: 1.1; }
 #who { font-size: 2.2rem; font-weight: 700; min-height: 1.2em; }
 #detail { opacity: 0.85; min-height: 1.3em; }
+/* Nothing to say under the state word (READY, CONNECTING): no empty lines under it, so the word sits in the middle (#595). */
+#who:empty, #detail:empty { display: none; }
 #face[data-state="NOT CONNECTED"] { background: var(--not-connected); }
 #face[data-state="READY"] { background: var(--ready); }
 #face[data-state="…"] { background: var(--asking); }
@@ -146,7 +148,7 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #accounts button { width: 100%; text-align: left; overflow-wrap: anywhere; }
 /* Signed in with no Channels. */
 #empty { display: flex; flex-direction: column; gap: 0.9rem; margin-top: 2rem; }
-#empty[hidden], #signed-in[hidden] { display: none; }
+#empty[hidden], #signed-in[hidden], #log-out-line[hidden] { display: none; }
 #empty h1 { margin: 0; color: #e86a1c; }
 #empty .ask { font-size: 1.3rem; font-weight: 700; margin: 0; overflow-wrap: anywhere; }
 /* Sign out: a plain link-like button, in the settings and on the empty screen. */

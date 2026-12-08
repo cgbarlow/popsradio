@@ -15,7 +15,10 @@
 //   await service.signIn({ account, name });  // { state: "signed-in", radio, person, account: { id, name } }
 //                              // | { state: "choose", accounts } | { state: "provider" } (sign in there first)
 //                              // | { state: "refused", error } | { state: "busy", retryAfter } | { state: "error", why }
-//   await service.signOut();   // { state: "signed-out" } (a new key is made) | { state: "error", why }
+//   await service.signOut();   // { state: "signed-out" } (a new key is made) | { state: "not-signed-in" }
+//                              // (paired by code: only an Admin removes it) | { state: "error", why }
+//   await service.logOut();    // signs out, or for a Radio paired by code forgets the key here only (#595):
+//                              // { state: "signed-out" } | { state: "forgotten" } (a new key either way) | { state: "error", why }
 //   await service.joinUrl(ref, token);  // wss://…/ref/<ref>/ws?token=…&key=…&ts=…&nonce=…&sig=…
 
 import { signUrl, q } from "./talk-sign.js";
@@ -25,7 +28,7 @@ import { REFUSALS } from "./talk-sign-in.js";
 /** How often the pairing screen asks whether an Admin has added it (RFC 0003). */
 export const POLL_MS = 5000;
 
-/** What this Radio is, shown to the Admin in the Portal. */
+/** What this Radio is, shown to the Admin in the Portal, when the page gives no better (talk-model.js, #595). */
 export const MODEL = "browser";
 
 /** A Pairing code as a Radio shows it: two groups of three, "K7P 2XM". */
@@ -54,10 +57,11 @@ export function linkChannel(list, linkName) {
 export class RadioService {
   /**
    * `base`: the service host. `signInUrl`: where POST /radio/sign-in goes, which the sign-in
-   * provider stands in front of: on the site, the page's own origin (RFC 0006).
+   * provider stands in front of: on the site, the page's own origin (RFC 0006). `model`: what
+   * it says it is when it pairs or signs in, such as "Chrome on Android" (talk-model.js).
    */
-  constructor({ base, signInUrl = `${base.replace(/\/+$/, "")}/radio/sign-in`, store, fetchImpl = (...a) => globalThis.fetch(...a), now = () => Date.now() }) {
-    Object.assign(this, { base: base.replace(/\/+$/, ""), signInUrl, store, fetchImpl, now });
+  constructor({ base, signInUrl = `${base.replace(/\/+$/, "")}/radio/sign-in`, store, fetchImpl = (...a) => globalThis.fetch(...a), now = () => Date.now(), model = MODEL }) {
+    Object.assign(this, { base: base.replace(/\/+$/, ""), signInUrl, store, fetchImpl, now, model });
     this.offset = 0; // the service's clock minus ours, from the last Date we could read (RFC 0003, "Clocks")
     this.kept = null;
   }
@@ -117,7 +121,7 @@ export class RadioService {
   }
 
   async pair() {
-    const a = await this.#request("POST", "/radio/pair", { alg: "Ed25519", model: MODEL });
+    const a = await this.#request("POST", "/radio/pair", { alg: "Ed25519", model: this.model });
     if (a.status === 200 && a.body?.state === "waiting" && typeof a.body.code === "string") {
       const { code, expires, qr } = a.body;
       return { state: "waiting", code, expires, qr };
@@ -147,7 +151,7 @@ export class RadioService {
    */
   async signIn({ account, name } = {}) {
     const asked = name?.trim();
-    const body = { alg: "Ed25519", model: MODEL, ...(asked && { name: asked }), ...(account && { account }) };
+    const body = { alg: "Ed25519", model: this.model,...(asked && { name: asked }), ...(account && { account }) };
     for (let attempt = 0; ; attempt++) {
       const a = await this.#request("POST", this.signInUrl, body, { redirect: "manual", credentials: "same-origin" });
       if (a.status === 0 && !a.theirs) return problem(a);
@@ -174,7 +178,24 @@ export class RadioService {
       }
       return { state: "signed-out" };
     }
+    if (a.status === 409 && a.body?.error === "Not signed in") return { state: "not-signed-in" };
     return problem(a);
+  }
+
+  /**
+   * Logs out of this Radio (#595): signs out (RFC 0006), which removes it from the Account; or,
+   * for a Radio paired by code, which only an Admin can remove, forgets its key in this browser
+   * and makes a new one. That Radio stays in the Account until an Admin removes it in the Portal.
+   */
+  async logOut() {
+    const out = await this.signOut();
+    if (out.state !== "not-signed-in") return out;
+    try {
+      await this.#renew();
+    } catch (e) {
+      return { state: "error", why: e.message || String(e) };
+    }
+    return { state: "forgotten" };
   }
 
   /**

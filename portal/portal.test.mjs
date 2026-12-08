@@ -11,7 +11,7 @@ import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inv
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
 import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
 import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText, onNow, kindText, radioFacts } from "./portal.js";
 import { plain } from "../talk/talk-names.js";
 import { quotaText, deletionTarget, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js";
 import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js";
@@ -837,4 +837,37 @@ test("Radio and Channel names in the Portal's words are names, for the page to d
   assert.deepEqual(names(foundText({ model: "R1", name: rlo, registered: "2026-12-05T01:00:00Z" })), [rlo]);
   assert.deepEqual(names(radioChannelsText({ channels: [{ ref: "a", name: rlo }, { ref: "b", name: "kitchen" }] })), [rlo, "kitchen"]);
   assert.deepEqual(names(linkConfirmText(rlo, "pat@x.nz", [{ name: "shed" }, { name: rlo }])), [rlo, "shed", rlo]);
+});
+
+// More on a Radio's card (#595): which browser Radio is which, at a glance and opened.
+
+test("the Channels a Radio is on now, from each Channel's Members; unknown without them", () => {
+  const r = { ref: "r1", channels: [{ ref: "k", name: "kitchen" }, { ref: "f", name: "family" }] };
+  const members = new Map([["k", [{ ref: "r1", on: true }, { ref: "r2", on: true }]], ["f", [{ ref: "r1", on: false }]]]);
+  assert.deepEqual(onNow(r, members), ["kitchen"]);
+  assert.deepEqual(onNow(r, new Map()), []);
+  assert.equal(onNow(r, null), null);
+});
+
+test("what kind of Radio, in words: a browser that said which, one that paired before it could, and none said", () => {
+  assert.equal(kindText("Chrome on Android"), "Chrome on Android");
+  assert.equal(kindText("R1"), "R1");
+  assert.equal(kindText("browser"), "A web browser. Which one wasn't kept when it paired");
+  assert.equal(kindText(null), "Not given");
+});
+
+test("a Radio opened: what it is, when and by whom it was added, who it follows, and where it is now", () => {
+  process.env.TZ = "Pacific/Auckland";
+  const now = new Date("2026-12-05T03:00:00Z");
+  const r = { ref: "r1", name: "Pat's laptop", model: "Firefox on Windows", channels: [{ ref: "k", name: "kitchen" }], addedBy: "chris@x.nz", addedAt: "2026-12-05T01:02:03Z", person: "pat@x.nz" };
+  const facts = radioFacts(r, { on: ["kitchen"], now }).map(([term, value]) => [term, plain(value)]);
+  assert.deepEqual(facts, [
+    ["What it is", "Firefox on Windows"],
+    ["Added", "Today, 2:02 pm, by chris@x.nz"],
+    ["Follows", "pat@x.nz"],
+    ["On now", "kitchen"],
+  ]);
+  const own = radioFacts({ ...r, person: null, model: null }, { on: [], now }).map(([term, value]) => [term, plain(value)]);
+  assert.deepEqual(own.slice(2), [["Follows", "No one: it has its own Channels"], ["On now", "Not on a Channel now"]]);
+  assert.equal(radioFacts(r, { on: null, now }).some(([t]) => t === "On now"), false, "left out when the Members aren't known");
 });

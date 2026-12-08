@@ -150,6 +150,7 @@ Only a Radio that a person can sign in on (talk.html, the phone apps) does these
 - **The pairing screen gains a second way in.** The Pairing code stays first; beneath it, "Or sign in, if an Admin has added you".
 - **Choosing an Account** shows the `choose` answer's names as a plain list.
 - **While signed in,** the Radio's settings show "Signed in as pat@example.com, in The Barlows" and a **Sign out** button. Sign out asks once ("This Radio will leave all your Channels"), then signs out.
+- **A browser Radio that isn't signed in** shows **Log out of this Radio** in its settings instead (#595). It asks once, saying it can't be undone, turns notifications off, then asks to sign out. A Radio paired by code can't sign itself out (`409 Not signed in`), so the browser forgets its key, makes a new one and shows its pairing screen; that Radio stays in the Account until an Admin removes it in the Portal.
 - **The refusals** show their words in the site's voice: `Not in an Account` as "Ask an Admin to add you", with the email; `Already paired` as "This Radio is already set up. Ask an Admin to link it to you"; `Name taken` and `Bad name` by asking for another name.
 - **A Radio never suggests a name from the Person's email,** since every Member hears it.
 - **After a 410, it never signs in again by itself.** It forgets its key, makes a new one and shows its pairing screen with the sign-in beneath. A person has to choose to sign in again, so a lost phone an Admin removed doesn't come straight back.
