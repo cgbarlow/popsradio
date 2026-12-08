@@ -10,7 +10,9 @@ struct NoteField: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            TextField("Write a note", text: $radio.noteDraft)
+            // The prompt in the screen's text colour, dimmed: the system's grey is lost on grey.
+            TextField("Write a note", text: $radio.noteDraft,
+                      prompt: Text("Write a note").foregroundStyle(HierarchicalShapeStyle.secondary))
                 .submitLabel(.send)
                 .onSubmit { radio.sendNote() }
                 .disabled(!radio.canWriteNote)
