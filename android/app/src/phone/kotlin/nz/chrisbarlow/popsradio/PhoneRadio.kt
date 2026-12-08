@@ -171,8 +171,12 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         return TurnCountdown.leftLine(talker?.let(whosOn::nameLine) ?: name, secs)
     }
 
-    /** Draws again each time the countdown's figure changes. */
-    private val countdownTick = Runnable { refresh() }
+    /** Draws again each time the countdown's figure changes, and logs what it shows. */
+    private val countdownTick = Runnable {
+        refresh()
+        val shows = ownCountdown()?.let { "TALKING $it" } ?: talkerLine?.takeIf { it != talkerName }
+        shows?.let { Log.i(TAG, "Countdown: $it") }
+    }
 
     /** The steady line where the newest Transcript sits: the Account closed, else Transcripts paused, else none. */
     fun steadyLine(): String? = closed.line(client?.let { it.paused.line(it.serviceNow()) })

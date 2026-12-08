@@ -136,17 +136,14 @@ wait $talker || true
 seen 10 "Screen: READY$" || fail "no READY after the Turn" || fail "no READY after the Turn"
 
 # The Turn's countdown (#693): from 10 s left of the 60 s limit, LISTENING reads "Tone · 8 s left".
-# A 56 s Turn, so it shows from 50 s in; read off the screen at about 52 s. Screenshot: countdown.
+# A 56 s Turn, so it shows from 50 s in; the app logs each figure. Screenshot: countdown, at 8.
 mark
 tone 56 > "$OUT/tone-talker-countdown.log" 2>&1 &
 talker=$!
 seen 10 "Screen: LISTENING$" || fail "no LISTENING for the countdown"
-sleep 52
+seen 55 "Countdown: Tone · 8 s left$" || fail "no countdown on LISTENING"
 shot countdown
-adb shell uiautomator dump /sdcard/ui.xml > /dev/null
-counted=$(adb shell cat /sdcard/ui.xml | grep -oE 'text="Tone · [0-9]+ s left"' | head -1)
-[ -n "$counted" ] || fail "no countdown on LISTENING"
-echo "The countdown: $counted"
+grep -E "Countdown: " "$log"
 wait $talker || true
 seen 10 "Screen: READY$" || fail "no READY after the countdown's Turn"
 
