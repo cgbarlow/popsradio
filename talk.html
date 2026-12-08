@@ -10,8 +10,8 @@
 <!-- ?v=: bump when anything in talk/ or talk-sw.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page.
      Every module imports the next with this same ?v= (#625), so a deploy loads as one set:
      node talk/module-versions.mjs talk.html <new> bumps them all, and talk/module-versions.test.mjs checks it. -->
-<link rel="stylesheet" href="talk/talk.css?v=604">
-<script type="module" src="talk/talk.js?v=604"></script>
+<link rel="stylesheet" href="talk/talk.css?v=605">
+<script type="module" src="talk/talk.js?v=605"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -103,6 +103,14 @@
     <p id="codec-note" class="small" role="status" hidden></p>
     <ul id="members" aria-label="Members"></ul>
     <ol id="transcripts" aria-label="Transcripts" aria-live="polite"></ol>
+    <!-- Writing a Note (#605, RFC 0011): one line, Return or Send sends it. Disabled off the
+         Channel or while the Account is closed. The countdown shows once 50 are left. -->
+    <form id="note-box" autocomplete="off">
+      <label for="note" class="hidden-label">Write a note</label>
+      <input id="note" type="text" placeholder="Write a note" enterkeyhint="send" spellcheck="true" disabled>
+      <span id="note-left" aria-live="polite"></span>
+      <button id="note-send" type="submit" disabled>Send</button>
+    </form>
     <button id="talk" type="button">HOLD TO TALK</button>
   </section>
 </main>

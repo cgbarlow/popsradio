@@ -31,24 +31,25 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio, STATES } from "./talk-radio.js?v=604";
-import { createPlayer } from "./talk-player.js?v=604";
-import { openMic } from "./talk-mic.js?v=604";
-import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=604";
-import { mergeLines, timeOf, who } from "./talk-log.js?v=604";
-import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=604";
-import { safeBase, CODEC_PCM } from "./talk-wire.js?v=604";
-import { privateChip } from "./talk-private.js?v=604";
-import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=604";
-import { opusCodecs } from "./talk-opus.js?v=604";
-import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=604";
-import { browserModel } from "./talk-model.js?v=604";
-import { idbStore } from "./talk-key.js?v=604";
-import { qrSvg } from "./talk-qr.js?v=604";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=604";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark } from "./talk-press.js?v=604";
-import { Notifier } from "./talk-notify.js?v=604";
-import { named, fill } from "./talk-names.js?v=604";
+import { Radio, STATES } from "./talk-radio.js?v=605";
+import { createPlayer } from "./talk-player.js?v=605";
+import { openMic } from "./talk-mic.js?v=605";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=605";
+import { mergeLines, timeOf, who } from "./talk-log.js?v=605";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=605";
+import { safeBase, CODEC_PCM } from "./talk-wire.js?v=605";
+import { privateChip } from "./talk-private.js?v=605";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=605";
+import { opusCodecs } from "./talk-opus.js?v=605";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=605";
+import { browserModel } from "./talk-model.js?v=605";
+import { idbStore } from "./talk-key.js?v=605";
+import { qrSvg } from "./talk-qr.js?v=605";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=605";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark } from "./talk-press.js?v=605";
+import { Notifier } from "./talk-notify.js?v=605";
+import { named, fill } from "./talk-names.js?v=605";
+import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=605";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -138,8 +139,86 @@ function addTranscript({ name, you, text, at = Date.now() }) {
 // Another Member's Note plays the notice tone while READY; then, or for our own, it only shows.
 function addNote({ name, you, text, at, tone }) {
   log = mergeLines(log, [{ name, you, text, at, note: true }]);
+  if (outbox.receipt({ text, you })) watchNotes(); // our own came back: it was sent
   drawLog();
   if (tone) noticeTone();
+}
+
+// Writing a Note (#605, docs/client-behaviour.md "Notes"): the field under the Transcripts.
+// A Note shows at once, greyed, "Sending…", until our own `note` comes back with its words;
+// with none after 5 s it reads "Not sent", and a tap sends it again (talk-outbox.js).
+const outbox = new NoteOutbox();
+let notesDue = 0;
+let mayWrite = false; // on the Channel, and the Account open
+
+/** Wakes when the next Sending Note is due, to call it Not sent. */
+function watchNotes() {
+  clearTimeout(notesDue);
+  const wait = outbox.nextDue(Date.now());
+  if (wait != null) notesDue = setTimeout(() => { outbox.due(Date.now()); watchNotes(); drawLog(); }, wait);
+}
+
+/** A Note written here, or tapped to go again: SENDING goes on the connection; NOT_SENT (20 a minute) doesn't. */
+function went(p) {
+  if (!p) return;
+  if (p.state === NOT_SENT) console.info("talk: not sending a Note: 20 in the last minute");
+  else if (!radio?.sendNote(p.text)) console.warn("talk: a Note not sent: off the Channel");
+  watchNotes();
+  drawLog();
+}
+
+function sendNote() {
+  const field = $("note");
+  if (!mayWrite || !maySend(field.value)) return;
+  went(outbox.write(field.value, Date.now()));
+  field.value = "";
+  showNoteBox();
+}
+
+function resendNote(id) {
+  if (mayWrite) went(outbox.resend(id, Date.now()));
+}
+
+/** The field, the countdown and Send, as the words and the Channel are now. */
+function showNoteBox() {
+  const field = $("note");
+  field.disabled = !mayWrite;
+  $("note-send").disabled = !mayWrite || !maySend(field.value);
+  const shown = countdown(field.value);
+  $("note-left").textContent = shown;
+  $("note-left").title = shown ? `${shown} characters left` : "";
+  $("note-left").classList.toggle("over", charsLeft(field.value) < 0);
+}
+
+$("note-box").addEventListener("submit", (e) => { e.preventDefault(); sendNote(); });
+$("note").addEventListener("input", showNoteBox);
+
+/** A Note written here and not yet come back: "✎ Pat (you)", its words, and Sending… or Not sent. */
+function pendingRow(p) {
+  const li = document.createElement("li");
+  li.className = `note you pending${p.state === NOT_SENT ? " not-sent" : ""}`;
+  const head = document.createElement("div");
+  head.className = "head";
+  const name = document.createElement("span");
+  name.className = "who";
+  fill(name, who({ name: myName() || "You", you: true, note: true }));
+  head.append(name);
+  const said = document.createElement("div");
+  said.className = "said";
+  said.textContent = p.text;
+  const state = document.createElement("div");
+  state.className = "state";
+  if (p.state === NOT_SENT) {
+    const again = document.createElement("button");
+    again.type = "button";
+    again.className = "resend";
+    again.textContent = "Not sent · tap to send again";
+    again.setAttribute("aria-label", `Not sent: ${p.text}. Send it again`);
+    state.append(again);
+    li.addEventListener("click", () => resendNote(p.id));
+  } else state.textContent = "Sending…";
+  li.append(head, said, state);
+  return li;
 }
 
 // A kept Transcript's sender id may be someone else's by now, so "you" goes by its name.
@@ -195,7 +274,7 @@ function drawLog() {
     li.textContent = line;
     steady.push(li);
   }
-  $("transcripts").replaceChildren(...steady, ...log.map((l) => {
+  $("transcripts").replaceChildren(...steady, ...outbox.pending.map(pendingRow), ...log.map((l) => {
     const li = document.createElement("li");
     const head = document.createElement("div");
     head.className = "head";
@@ -339,7 +418,7 @@ let pairing = null;
 // IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
 // Its ?v= is talk.html's, as every module's is (#625): node talk/module-versions.mjs bumps it.
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const SW_URL = new URL("../talk-sw.js?v=604", import.meta.url);
+const SW_URL = new URL("../talk-sw.js?v=605", import.meta.url);
 const notifier = canNotify
   ? new Notifier({
     service,
@@ -782,6 +861,8 @@ function join() {
   $("change").hidden = false;
   $("notify-box").hidden = !(notifier && paired); // by name, a Radio has no key to be notified on
   const token = store.get("token");
+  outbox.clear(); // a Note waiting was for the Channel before
+  watchNotes();
   replaceTranscripts([]); // until this Channel's own list comes
   const c = sending();
   console.info(`talk: sending codec ${c} (${c === CODEC_OPUS ? "Opus" : "raw PCM"}); playing codec 0${opus.makeDecoder ? " and codec 1" : " only: this browser can't decode Opus"}`);
@@ -929,6 +1010,9 @@ function render(v) {
   $("private").title = chip.label; // a hint; the name is the words shown, as the R1 reads them
   $("private-text").textContent = chip.text;
   $("private").disabled = !v.you; // off the Channel, a flip would go nowhere
+  // Not off the Channel, nor closed; Private and Transcripts paused don't touch it (#605).
+  mayWrite = !!v.you && !v.closed;
+  showNoteBox();
   $("radio").classList.toggle("private", v.private);
   if (v.paused !== paused) {
     paused = v.paused;

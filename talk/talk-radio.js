@@ -21,7 +21,7 @@
 //   them, each { who, name, text, at, note: true }.
 // onNote({ who, name, text, at, note, you, tone }): a Member's Note (RFC 0011), ours
 //   included (its receipt). at places it among the Transcripts. tone is true when the
-//   notice tone plays: another Member's Note while READY.
+//   notice tone plays: another Member's Note while READY. radio.sendNote(text) sends one (#605).
 // onPrivate({ on, name }): a Member flipped the Channel's mode: on is true for Private,
 //   false for Transcribe, and name is who flipped it. radio.setPrivate(on) flips it.
 // Transcripts paused (#370): view().paused is when the Account's Transcripts resume (ms
@@ -49,10 +49,10 @@
 // most once a minute. Joined by reference, it asks for the list instead (onListStale("closed"),
 // or "press"), and joins again when the page calls radio.reopen().
 
-import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=604";
-import { Turn } from "./talk-turn.js?v=604";
-import { keptList } from "./talk-transcript.js?v=604";
-import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=604";
+import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=605";
+import { Turn } from "./talk-turn.js?v=605";
+import { keptList } from "./talk-transcript.js?v=605";
+import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=605";
 
 export const STATES = {
   CONNECTING: "CONNECTING",
@@ -193,6 +193,17 @@ export class Radio {
   /** The Private control (#136). The mode changes when the service's private comes back. */
   setPrivate(on) {
     this.#send([{ t: "private", on }]);
+  }
+
+  /**
+   * Sends a Note (#605, RFC 0011): `{"t":"note","text":...}`, the words made one line already
+   * (talk-outbox.js). Says whether it went: false off the Channel. Its receipt is our own
+   * `note` coming back, through onNote with `you`.
+   */
+  sendNote(text) {
+    if (!this.you || this.shut || this.ws?.readyState !== 1) return false;
+    this.#send([{ t: "note", text }]);
+    return true;
   }
 
   /** The Account's Transcripts are paused until `resumes` (ms since 1970): from `paused` or a 429. */
