@@ -54,6 +54,10 @@ Every Radio does these: a Radio with a notify token ([Overline](protocol.md#waki
 | `ended`, no `text` | The Channel name | "Pat spoke" |
 | `null`, or the lookup failed, on a `turn` push | The Channel name | "Someone is talking" |
 | `null`, or the lookup failed, on a `transcript` push | The Channel name | "Someone spoke" |
+| `ended`, no `text`, with `note` | The Channel name | "Pat wrote" |
+| `null`, or the lookup failed, on a `transcript` push with `note` | The Channel name | "Someone wrote" |
+
+A Note ([below](#notes)) comes as a `transcript` push or `elsewhere` with `note`, and its `ended`, with `text`, row is "Pat: Dinner's ready" as for a Transcript. Where a Note's row and a Turn's both fit, the Note's wins. From [RFC 0011](rfcs/0011-typed-messages.md), #596.
 
 - **The title is the Channel name** from the Radio's own Channel list. A `ref` not on its list shows nothing; the Radio fetches its list.
 - **"Pat" is `name`** from the lookup.
@@ -80,6 +84,20 @@ Every Radio does these: a Radio with a notify token ([Overline](protocol.md#waki
 - **There is no per-Radio show/hide.** The only control is the Channel's Private control (below).
 - **Each shows its time:** "7:51" today, "Yesterday 7:51", then "Tue 3 Dec 7:51", in the Radio's own time zone.
 - **Coming on the Channel,** the `transcripts` list replaces whatever the Radio was showing.
+
+## Notes
+
+A Note is words a Member types and sends to its Channel ([Overline](protocol.md#notes)). From [RFC 0011](rfcs/0011-typed-messages.md), #596.
+
+- **A Note is a row among the Transcripts:** "✎ Bob: On my way", with its time. The pencil mark ✎ before the name means a typed Note is never taken for spoken words. The newest Transcript or Note is always shown.
+- **In order of `at`,** Transcripts and Notes together, so the list shown live is the list the Radio gets on joining again.
+- **A Note that arrives** plays the notice tone (the short soft two-note chime of Notifications, above) once, when the Radio is READY, and brightens a dimmed screen. Never while it is hearing a Turn, talking or waiting for `granted`; then it only shows. A sleeping R1 is not woken. Its own Note plays nothing.
+- **Sending** is a one-line text field, "Write a note", with a Send button, under the Transcripts, on a Radio with a keyboard: talk.html, the Android phone, the iPhone. Return sends. It counts down from 500 when 50 are left. The Note shows at once, greyed, "Sending…", until its receipt; with none after 5 s it reads "Not sent", and a tap sends it again.
+- **Not while** the Radio is off the Channel, or the Account is closed: the field is disabled. Private and Transcripts paused do not disable it.
+- **The R1 and the puck show Notes but do not send them,** for now. The puck shows the newest Note on its line, as it shows `elsewhere`.
+- **Plain text only:** `text` is never shown as HTML or markup.
+- **Accessibility:** talk.html's list is an `aria-live="polite"` region, so a screen reader reads a new Note or Transcript; the field has a label.
+- **Not yet:** reading Notes aloud, quick replies on the R1, and editing or deleting a Note.
 
 ## Transcripts paused
 

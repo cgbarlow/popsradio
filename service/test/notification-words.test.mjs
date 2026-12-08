@@ -22,14 +22,21 @@ function rows() {
     .map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim()));
 }
 
-test("the Notifications table has the five rows, with the words the clients show", () => {
+test("the Notifications table has the seven rows, with the words the clients show", () => {
   assert.deepEqual(rows(), [
     ["`talking`", "The Channel name", "\"Pat is talking\""],
     ["`ended`, with `text`", "The Channel name", "\"Pat: Dinner's ready\""],
     ["`ended`, no `text`", "The Channel name", "\"Pat spoke\""],
     ["`null`, or the lookup failed, on a `turn` push", "The Channel name", "\"Someone is talking\""],
     ["`null`, or the lookup failed, on a `transcript` push", "The Channel name", "\"Someone spoke\""],
+    ["`ended`, no `text`, with `note`", "The Channel name", "\"Pat wrote\""],
+    ["`null`, or the lookup failed, on a `transcript` push with `note`", "The Channel name", "\"Someone wrote\""],
   ]);
+});
+
+test("a Note's rows (#601, RFC 0011): its words show as a Transcript's, and its own rows win", () => {
+  assert.match(section, /its `ended`, with `text`, row is "Pat: Dinner's ready" as for a Transcript/);
+  assert.match(section, /Where a Note's row and a Turn's both fit, the Note's wins/);
 });
 
 test("the title is the Channel name, never the Talker's", () => {

@@ -52,6 +52,10 @@ _Avoid_: pre-buffer, lead-in
 The words of one Turn, made once from the Talker's recording and sent to every Member of the Channel.
 _Avoid_: caption, subtitles, voice-to-text
 
+**Note**:
+Words a Member types and sends to its Channel, instead of holding the talk button. A Note is not a Turn: it needs no Floor, and has no audio, no `spurt` and no Transcript. Radios show it with the Transcripts, in time order, marked ✎.
+_Avoid_: message, chat, post, text (except for the wire field itself)
+
 **Private**:
 A Channel mode in which no Turn is transcribed or kept. Its opposite is Transcribe, the default.
 _Avoid_: incognito, off the record, mute

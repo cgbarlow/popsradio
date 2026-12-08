@@ -1,6 +1,6 @@
 # RFC 0011: Notes, typed words on a Channel
 
-Status: accepted
+Status: accepted; folded into the spec by #615
 Issue: #598
 Authors: Chris Barlow (drafted by Chris's agent, for #596)
 

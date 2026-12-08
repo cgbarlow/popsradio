@@ -79,11 +79,13 @@ class ElsewhereTest {
         .map { (gives, title, body) -> Triple(gives, title, body.removeSurrounding("\"")) }
         .toList()
 
-    @Test fun theTableHasItsFiveRows() = assertEquals(5, rows.size)
+    @Test fun theTableHasItsSevenRows() = assertEquals(7, rows.size)
 
     @Test fun eachElsewhereRowIsTheDocsWordForWord() {
         for ((gives, title, body) in rows) {
             assertEquals(gives, "The Channel name", title)
+            // A Note's rows (RFC 0011, folded by #601): the line reads `note` in #608. Drop this then.
+            if (gives.contains("`note`")) continue
             val ours = when (gives) {
                 "`talking`" -> turn().body()
                 "`ended`, with `text`" -> transcript().body()
