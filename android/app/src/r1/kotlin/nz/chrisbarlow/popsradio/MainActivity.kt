@@ -981,12 +981,21 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private fun show(state: RadioState, extra: String? = null, wake: Boolean = true) {
         if (wake) wake() // every screen update comes from something happening, but CLOSED brightens nothing
-        word.text = state.word
+        // The Turn's countdown (#695, docs/client-behaviour.md "The countdown"): from 10 s left,
+        // the seconds beside TALKING in the state band, "TALKING 8", and "Pop · 8 s left" under
+        // LISTENING. By the R1's own clock, from the ChannelClient's last `limit`; no sound.
+        val now = SystemClock.elapsedRealtime()
+        val countdown = client?.countdown
+        val shown = OpenLines.word(state, countdown, now)
+        word.text = shown
+        word.contentDescription = if (shown != state.word) "${state.word}, ${shown.substringAfterLast(' ')} seconds left" else null
+        ticker.removeCallbacks(countdownTick)
+        countdown?.nextChange(now)?.let { ticker.postDelayed(countdownTick, it) }
         root.setBackgroundColor(state.colour)
         if (darkInk != state.dark) { darkInk = state.dark; inkText() }
         // LISTENING and WAIT name the Talker on their own line, so the word stays one line,
         // "Pop · OPEN" while it's open; READY says who else is open, "Pop is open" (#657).
-        val who = OpenLines.stateLine(state, whosOn, talker, known)
+        val who = OpenLines.stateLine(state, whosOn, talker, known, countdown, now)
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
         strip.text = when {
@@ -1000,6 +1009,14 @@ class MainActivity : Activity(), ChannelClient.Events {
         note.text = line ?: ""
         note.visibility = if (line != null) View.VISIBLE else View.GONE
         showOpen()
+    }
+
+    /** Draws again each time the countdown's figure changes, and logs what it shows (#695). */
+    private val countdownTick = Runnable {
+        refresh(wake = false)
+        val shows = word.text.toString().takeIf { it.startsWith("${RadioState.TALKING.word} ") }
+            ?: talkerLine.text.toString().takeIf { it.endsWith(" s left") }
+        shows?.let { Log.i(TAG, "Countdown: $it") }
     }
 
     /** The OPEN band, the talk button's words, and the screen kept on (dimmed) while open (#658). */

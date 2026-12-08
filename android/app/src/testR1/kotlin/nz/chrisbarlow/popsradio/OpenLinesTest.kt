@@ -1,5 +1,6 @@
 package nz.chrisbarlow.popsradio
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -78,5 +79,67 @@ class OpenLinesTest {
         assertEquals("Private on", OpenLines.banner("Private on", "Pop opened the Channel"))
         assertEquals("Pop opened the Channel", OpenLines.banner(null, "Pop opened the Channel"))
         assertNull(OpenLines.banner(null, null))
+    }
+
+    // The Turn's countdown (#695, docs/client-behaviour.md "The countdown").
+
+    /** A countdown that has read [msgs] at 0 ms, this Radio being `you` from `joined`. */
+    private fun countdown(vararg msgs: String) = TurnCountdown().apply {
+        read(JSONObject("""{"t":"joined","you":$you,"members":[]}"""), 0)
+        msgs.forEach { read(JSONObject(it), 0) }
+    }
+
+    @Test fun talkingShowsTheSecondsBesideTheWord() {
+        val c = countdown("""{"t":"granted","limit":60000}""")
+        assertEquals("TALKING", OpenLines.word(RadioState.TALKING, c, 49_999))
+        assertEquals("TALKING 10", OpenLines.word(RadioState.TALKING, c, 50_000))
+        assertEquals("TALKING 8", OpenLines.word(RadioState.TALKING, c, 52_500))
+        assertEquals("TALKING 1", OpenLines.word(RadioState.TALKING, c, 59_999))
+        assertEquals("TALKING", OpenLines.word(RadioState.TALKING, c, 60_000))
+    }
+
+    @Test fun otherWordsNeverShowTheSeconds() {
+        val c = countdown("""{"t":"granted","limit":60000}""")
+        for (s in RadioState.values().filter { it != RadioState.TALKING }) {
+            assertEquals(s.word, OpenLines.word(s, c, 52_500))
+        }
+    }
+
+    @Test fun aListenerNeverShowsTheFigures() {
+        val c = countdown("""{"t":"talking","who":$pop,"limit":60000}""")
+        assertEquals("TALKING", OpenLines.word(RadioState.TALKING, c, 52_500))
+    }
+
+    @Test fun noCountdownWithoutALimit() {
+        val c = countdown("""{"t":"granted"}""")
+        assertEquals("TALKING", OpenLines.word(RadioState.TALKING, c, 52_500))
+        assertEquals("TALKING", OpenLines.word(RadioState.TALKING, null, 52_500))
+    }
+
+    @Test fun listeningShowsTheSecondsLeft() {
+        val c = countdown("""{"t":"talking","who":$pop,"limit":60000}""")
+        assertEquals("Pop", OpenLines.stateLine(RadioState.LISTENING, whosOn(), pop, known, c, 49_999))
+        assertEquals("Pop · 8 s left", OpenLines.stateLine(RadioState.LISTENING, whosOn(), pop, known, c, 52_500))
+        assertEquals("Pop", OpenLines.stateLine(RadioState.LISTENING, whosOn(), pop, known, c, 60_000))
+    }
+
+    @Test fun anOpenTalkersLineKeepsOpen() {
+        val c = countdown("""{"t":"talking","who":$pop,"limit":30000}""")
+        assertEquals("Pop · OPEN · 8 s left", OpenLines.stateLine(RadioState.LISTENING, whosOn(pop), pop, known, c, 22_500))
+    }
+
+    @Test fun waitShowsTheSecondsLeftToo() {
+        val c = countdown("""{"t":"talking","who":$pop,"limit":60000}""")
+        assertEquals("Pop · 1 s left", OpenLines.stateLine(RadioState.WAIT, whosOn(), pop, known, c, 59_500))
+    }
+
+    @Test fun theCountIsForTheTalkerOnScreen() {
+        val c = countdown("""{"t":"talking","who":$bob,"limit":60000}""")
+        assertEquals("Pop", OpenLines.stateLine(RadioState.LISTENING, whosOn(), pop, known, c, 52_500))
+    }
+
+    @Test fun endClearsIt() {
+        val c = countdown("""{"t":"talking","who":$pop,"limit":60000}""", """{"t":"end","who":$pop,"reason":"limit"}""")
+        assertEquals("Pop", OpenLines.stateLine(RadioState.LISTENING, whosOn(), pop, known, c, 52_500))
     }
 }
