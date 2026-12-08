@@ -1,7 +1,7 @@
 // The talk button's first press and the setup's Join (#521, #522, #527). Run: node --test talk/talk-press.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark } from "./talk-press.js";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js";
 
 /** An open that waits until answer() or refuse() is called, as the browser's prompt does. */
 function prompt() {
@@ -146,4 +146,19 @@ test("the Portal's mark is dropped from the link once used, and the rest kept", 
   assert.equal(withoutPortalMark("?from=portal&channel=kitchen"), "?channel=kitchen");
   assert.equal(withoutPortalMark("?from=portal"), "");
   assert.equal(withoutPortalMark("?channel=kitchen"), "?channel=kitchen");
+});
+
+test("the space bar talks on the radio screen only, never typing, and never from settings (#614)", () => {
+  assert.equal(spaceTalks({ onRadio: true, typing: false, settingsOpen: false }), true);
+  assert.equal(spaceTalks({ onRadio: true, typing: false, settingsOpen: true }), false, "a settings control works as itself");
+  assert.equal(spaceTalks({ onRadio: true, typing: true, settingsOpen: false }), false);
+  assert.equal(spaceTalks({ onRadio: false, typing: false, settingsOpen: false }), false);
+});
+
+test("a Turn coming in is the state moving to LISTENING, which closes settings (#510, #614)", () => {
+  assert.equal(turnCameIn("READY", "LISTENING"), true);
+  assert.equal(turnCameIn("CONNECTING", "LISTENING"), true);
+  assert.equal(turnCameIn("LISTENING", "LISTENING"), false, "the same Turn, drawn again");
+  assert.equal(turnCameIn("LISTENING", "READY"), false);
+  assert.equal(turnCameIn("READY", "WAIT"), false);
 });

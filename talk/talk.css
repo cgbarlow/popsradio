@@ -32,7 +32,11 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 }
 #strip { grid-area: strip; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; font-size: 0.9rem; }
 #where { flex: 1; min-width: 0; opacity: 0.8; overflow-wrap: anywhere; }
-#strip .chip, #change { min-height: 44px; min-width: 44px; }
+#strip .chip, #change, #gear { min-height: 44px; min-width: 44px; }
+#gear { display: inline-flex; align-items: center; justify-content: center; padding: 0; background: none; border: 0; border-radius: 0.45rem; color: #fff; opacity: 0.8; cursor: pointer; }
+#gear svg { width: 1.6rem; height: 1.6rem; fill: currentColor; }
+#gear:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#gear[hidden], #change[hidden] { display: none; }
 #change { font: inherit; background: none; border: 0; color: #fff; opacity: 0.8; text-decoration: underline; cursor: pointer; padding: 0 0.25rem; }
 #face {
   grid-area: face; min-height: 10rem; border-radius: 1.2rem; background: var(--connecting);
@@ -84,8 +88,21 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 .chip:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #mode { flex-basis: 100%; margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-height: 1.6rem; }
 #mode[hidden] { display: none; }
-/* Notifications (#482): one quiet line under the strip, a paired Radio's only setting. */
-#notify-box { flex-basis: 100%; margin: 0.25rem 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; opacity: 0.9; }
+/* Settings (#614): a panel over the Channel, behind the gear, open until closed. */
+#settings {
+  width: min(28rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow-y: auto;
+  border: 1px solid #444; border-radius: 1rem; padding: 1.25rem; background: #242424; color: #fff;
+}
+#settings::backdrop { background: rgb(0 0 0 / 0.6); }
+#settings h2 { margin: 0 0 0.75rem; color: #e86a1c; }
+#settings > p { margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+#settings-where { font-size: 1.1rem; font-weight: 600; }
+#settings button.quiet { font: inherit; font-weight: 600; padding: 0.25rem 0; min-height: 44px; border: 0; background: none; color: inherit; text-decoration: underline; cursor: pointer; }
+#settings button.quiet[hidden] { display: none; }
+#settings .small { text-align: left; }
+#settings-close { width: 100%; font: inherit; font-weight: 700; font-size: 1.1rem; min-height: 44px; padding: 0.6rem; border: 0; border-radius: 0.8rem; background: #e86a1c; color: #fff; cursor: pointer; }
+/* Notifications (#482): a paired Radio's one notify setting, in settings. */
+#notify-box { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
 #notify-box[hidden] { display: none; }
 #notify { font: inherit; min-height: 44px; padding: 0 0.5rem; margin-left: 0.25rem; border-radius: 0.45rem; border: 1px solid #555; background: #2a2a2a; color: #fff; }
 #notify-note:empty { display: none; }

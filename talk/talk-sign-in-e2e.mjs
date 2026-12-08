@@ -133,7 +133,7 @@ await shot("talk-sign-in-4-no-channels.png");
 // 5. The Owner gives Pat the Channel: within the 15 s look, the page offers it.
 const given = await portal(access.OWNER, `/people/${encodeURIComponent(PAT)}/channels`, "PUT", { channels: [ref] });
 const options = await until(`${showing("setup")} && [...document.getElementById("pick").options].map((o) => o.text + "=" + o.value).join(",")`, 25000);
-log("5. Owner gives Pat", name, given.status, "→ offered:", options, "|", await text("intro"), "|", await text("signed-in-line"));
+log("5. Owner gives Pat", name, given.status, "→ offered:", options, "|", await text("intro"));
 await shot("talk-sign-in-5-channels.png");
 
 // 6. Join by reference, with no test token (#503), send a Turn, play one.
@@ -166,10 +166,11 @@ await sleep(500);
 log("   while the other talked:", listening, "| player stats:", await evaluate(`JSON.stringify(talkDebug.stats())`));
 await shot("talk-sign-in-6-joined.png");
 
-// 7. Sign out, from the settings: the pairing screen again, with a new key and a new code.
-await evaluate(`document.getElementById("change").click(); true`);
-await until(showing("setup"));
-log("   left the Channel for the settings:", await text("signed-in-line"));
+// 7. Sign out, from settings behind the gear (#614): the pairing screen again, with a new key and a new code.
+await evaluate(`document.getElementById("gear").click(); true`);
+await until(`document.getElementById("settings").open && !document.getElementById("signed-in").hidden && document.getElementById("log-out-line").hidden`, 3000);
+log("   settings:", await text("signed-in-line"));
+await shot("talk-sign-in-7-settings.png");
 await evaluate(`document.querySelector("#signed-in .sign-out").click(); true`);
 const code2 = await until(`${showing("pairing")} && /^[2-9A-Z]{3} [2-9A-Z]{3}$/.test(document.getElementById("code").textContent) && document.getElementById("code").textContent`);
 const newKey = await keyPub();
@@ -202,7 +203,7 @@ if (!backAt.includes(`#${name}`)) throw new Error(`the Portal's link landed on t
 // The Portal's mark is used up (#527): the link back has none, so it can't send the page round again.
 const backSearch = await evaluate("location.search");
 if (/from=portal/.test(backSearch)) throw new Error(`back from the sign-in with the Portal's mark still on: ${backSearch}`);
-log("8. one button, no PIN → signed in and on the Channel:", backAt, "|", await text("signed-in-line"), "| back at", backSearch);
+log("8. one button, no PIN → signed in and on the Channel:", backAt, "| back at", backSearch);
 await shot("talk-sign-in-8-portal-link.png");
 
 // The Radio now, on the Portal's link again (#527): its Join joins the Channel picked, with no

@@ -183,5 +183,7 @@ test("the page has the one-line field, labelled Write a note, and a Send button,
 test("typing a space in the Note field doesn't talk: the space bar only talks outside a text field", () => {
   const js = read("./talk.js");
   assert.match(js, /const typing = \(\) => \{[^}]*"INPUT"/);
-  assert.match(js, /if \(e\.code !== "Space" \|\| typing\(\)/);
+  // The space bar talks only when spaceTalks() says (talk-press.js, #614), which is told whether it's typing.
+  assert.match(js, /const spaceIsTalk = \(\) => spaceTalks\(\{[^}]*typing: typing\(\)/);
+  assert.match(js, /if \(e\.code !== "Space" \|\| !spaceIsTalk\(\)\) return;/);
 });

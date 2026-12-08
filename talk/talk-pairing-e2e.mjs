@@ -244,6 +244,64 @@ await evaluate(`document.getElementById("pick").value = ${JSON.stringify(ref)}; 
 await until(`document.getElementById("word").textContent === "READY" && document.getElementById("where").textContent.includes(${JSON.stringify(`#${name} `)})`, 10000);
 log("   and back on", await evaluate(`document.getElementById("where").textContent`));
 
+// 6c. Settings behind the gear (#614): the Channel, the Radio's name and the version stamp,
+// open over the Channel, still joined. The space bar on a settings control starts no Turn,
+// closing them is back on the same Channel with no new connection, and a Turn coming in
+// closes them and shows LISTENING.
+const socketsSettings = await evaluate(`__sockets`);
+await evaluate(`document.getElementById("gear").click(); true`);
+await until(`document.getElementById("settings").open`, 3000);
+const shownIn = await evaluate(`({ where: document.getElementById("settings-where").textContent, version: document.getElementById("version").textContent, logOut: !document.getElementById("log-out-line").hidden, signOut: !document.getElementById("signed-in").hidden, notify: !document.getElementById("notify-box").hidden })`);
+if (!shownIn.where.includes(`#${name}`) || !shownIn.where.includes(`E2E browser ${name.slice(4)}`)) throw new Error(`settings show the wrong Channel or name: ${shownIn.where}`);
+if (!/^Version \d+/.test(shownIn.version)) throw new Error(`settings show no version stamp: ${shownIn.version}`);
+if (!shownIn.logOut || shownIn.signOut) throw new Error(`a Radio paired by code should offer Log out, not Sign out: ${JSON.stringify(shownIn)}`);
+log("6c. settings:", JSON.stringify(shownIn));
+await shot("talk-e2e-settings.png");
+// The space bar on a settings control: the control's own (Done closes them), never a Turn.
+const talkingBeforeSettings = count("talking");
+await evaluate(`document.getElementById("settings-close").focus(); true`);
+await cdp("Input.dispatchKeyEvent", { type: "keyDown", code: "Space", key: " ", windowsVirtualKeyCode: 32 });
+await sleep(800);
+const heldInSettings = await evaluate(`talkDebug.radio().view().state`);
+await cdp("Input.dispatchKeyEvent", { type: "keyUp", code: "Space", key: " ", windowsVirtualKeyCode: 32 });
+await sleep(300);
+if (heldInSettings === "TALKING" || count("talking") !== talkingBeforeSettings) throw new Error("the space bar on a settings control started a Turn");
+await until(`!document.getElementById("settings").open && document.getElementById("word").textContent === "READY"`, 3000);
+if ((await evaluate(`__sockets`)) !== socketsSettings) throw new Error("closing settings made a new connection");
+log("   space bar on Done:", heldInSettings, "(no Turn), and Done closed them: on", await evaluate(`document.getElementById("where").textContent`), "| no new connection");
+// Escape closes them too.
+await evaluate(`document.getElementById("gear").click(); true`);
+await until(`document.getElementById("settings").open`, 3000);
+await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+await until(`!document.getElementById("settings").open && !!talkDebug.radio()`, 3000);
+log("   Escape: closed, still on the Channel");
+// A Turn coming in while settings are open closes them and shows LISTENING.
+await evaluate(`document.getElementById("gear").click(); true`);
+await until(`document.getElementById("settings").open`, 3000);
+const grantedBeforeSettings = count("granted");
+other.send({ t: "floor" });
+for (let i = 0; i < 50 && count("granted") === grantedBeforeSettings; i++) await sleep(50);
+for (let seq = 0; seq < 25; seq++) {
+  other.ws.send(pcmFrame(joined.you, 0, seq, new Int16Array(320).fill(1000)));
+  await sleep(20);
+}
+const turnIn = await evaluate(`({ open: document.getElementById("settings").open, word: document.getElementById("word").textContent })`);
+await shot("talk-e2e-settings-closed-by-turn.png");
+other.send({ t: "end" });
+await sleep(500);
+if (turnIn.open || turnIn.word !== "LISTENING") throw new Error(`a Turn coming in left settings open: ${JSON.stringify(turnIn)}`);
+if ((await evaluate(`__sockets`)) !== socketsSettings) throw new Error("settings made a new connection");
+log("   a Turn came in with settings open:", JSON.stringify(turnIn));
+// The way to another Channel from settings: the picker, still on the Channel; Back returns.
+await evaluate(`document.getElementById("gear").click(); true`);
+await until(`document.getElementById("settings").open`, 3000);
+await evaluate(`document.getElementById("settings-change").click(); true`);
+await until(`!document.getElementById("setup").hidden && !document.getElementById("back").hidden && !document.getElementById("settings").open`, 3000);
+await evaluate(`document.getElementById("back").click(); true`);
+await until(`!document.getElementById("radio").hidden && !!talkDebug.radio()`, 3000);
+log("   Change Channel in settings: the picker, and Back to the Channel");
+
 // 6b. A paired Radio on the Portal's link to a Channel it isn't a Member of (#527): the
 // picker, and Join joins the Channel picked, with no sign-in. Two Join taps make one connection.
 const other2 = `e2e-${Math.random().toString(36).slice(2, 7)}`;
@@ -326,10 +384,15 @@ await shot("talk-e2e-by-name.png");
 await cdp("Page.navigate", { url: PAGE });
 const code3 = await until(`!document.getElementById("pairing").hidden && /^[2-9A-Z]{3} [2-9A-Z]{3}$/.test(document.getElementById("code").textContent) && document.getElementById("code").textContent`, 15000);
 const again = await (await admin("radios", { method: "POST", body: JSON.stringify({ code: code3.replace(" ", ""), name: `E2E logout ${name.slice(4)}`, channels: [ref] }) })).json();
-await until(`!document.getElementById("setup").hidden && !document.getElementById("log-out-line").hidden`, 12000);
+await until(`!document.getElementById("setup").hidden && document.getElementById("pick").options.length > 0`, 12000);
 const model = (await (await admin("radios")).json()).list.find((r) => r.ref === again.ref)?.model;
 if (!/^[A-Za-z ]+ on [A-Za-z]+$/.test(model ?? "")) throw new Error(`the Radio said it is ${JSON.stringify(model)}, not a browser on a system`);
-log("10. paired again, as", JSON.stringify(model), "| the setup offers", JSON.stringify(await evaluate(`document.getElementById("log-out").textContent`)));
+// Logging out is in settings (#614): join, then the gear.
+await evaluate(`document.getElementById("setup").requestSubmit(); true`);
+await until(`document.getElementById("word").textContent === "READY"`, 10000);
+await evaluate(`document.getElementById("gear").click(); true`);
+await until(`document.getElementById("settings").open && !document.getElementById("log-out-line").hidden`, 3000);
+log("10. paired again, as", JSON.stringify(model), "| settings offer", JSON.stringify(await evaluate(`document.getElementById("log-out").textContent`)));
 await shot("talk-e2e-log-out.png");
 const keyBefore = await keyPub();
 await evaluate(`window.confirm = () => true; document.getElementById("log-out").click(); true`);
