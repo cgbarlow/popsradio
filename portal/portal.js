@@ -5,9 +5,9 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=595-radios";
+import { regionText } from "./region.js?v=626-card";
 // Radio and Channel names go in the words as {name}, for the page to draw in a <bdi> (#559).
-import { named, nameList } from "../talk/talk-names.js?v=595-radios";
+import { named, nameList } from "../talk/talk-names.js?v=626-card";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -660,6 +660,14 @@ export function radioFacts(radio, { on = null, now = new Date() } = {}) {
   ];
   if (on) facts.push(["On now", on.length ? nameList(on) : "Not on a Channel now"]);
   return facts;
+}
+
+/**
+ * The small toggle on a Radio's Added line that opens radioFacts (#626): its words, its
+ * aria-label (every card has one, so it names the Radio) and its aria-expanded.
+ */
+export function moreToggle(open, name) {
+  return { text: open ? "Less" : "More", label: `More about ${name}`, expanded: String(open) };
 }
 
 // An Admin's changes to a paired Radio (#280): its Channels and its name, and a Channel's

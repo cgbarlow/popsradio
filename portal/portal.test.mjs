@@ -11,7 +11,7 @@ import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inv
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
 import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
 import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText, onNow, kindText, radioFacts } from "./portal.js";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText, onNow, kindText, radioFacts, moreToggle } from "./portal.js";
 import { plain } from "../talk/talk-names.js";
 import { quotaText, deletionTarget, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js";
 import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js";
@@ -870,4 +870,11 @@ test("a Radio opened: what it is, when and by whom it was added, who it follows,
   const own = radioFacts({ ...r, person: null, model: null }, { on: [], now }).map(([term, value]) => [term, plain(value)]);
   assert.deepEqual(own.slice(2), [["Follows", "No one: it has its own Channels"], ["On now", "Not on a Channel now"]]);
   assert.equal(radioFacts(r, { on: null, now }).some(([t]) => t === "On now"), false, "left out when the Members aren't known");
+});
+
+// A compact Radio card (#626): "More" is a small toggle on the Added line, not a row of its own.
+
+test("a Radio's More toggle: says More closed and Less open, and names the Radio for a screen reader", () => {
+  assert.deepEqual(moreToggle(false, "Pat's laptop"), { text: "More", label: "More about Pat's laptop", expanded: "false" });
+  assert.deepEqual(moreToggle(true, "Pat's laptop"), { text: "Less", label: "More about Pat's laptop", expanded: "true" });
 });
