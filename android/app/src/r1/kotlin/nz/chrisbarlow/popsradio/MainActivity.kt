@@ -13,6 +13,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
@@ -34,6 +36,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.time.LocalDate
+import java.util.Locale
 
 /**
  * The radio screen: one big state word, an on-screen talk button, and the side button
@@ -105,6 +108,119 @@ class MainActivity : Activity(), ChannelClient.Events {
     private var waiting = false // denied, with the button still down
     private var lastReason = ""
 
+    // Open mode (#658, RFC 0012, docs/client-behaviour.md "Open mode"): a 2 s touch-hold on the
+    // state word goes open, and another closes. While at OPEN the side button pauses and resumes,
+    // the wheel is locked, and the voice detection on the capture thread ([ear]) takes the Turns.
+    private val open: OpenSwitch = OpenSwitch(object : OpenSwitch.Does {
+        override fun showOpen() = refresh()
+        override fun sendOpen(on: Boolean) { client?.setOpen(on) }
+        override fun startTurn(from: Long) {
+            val c = client ?: return
+            if (!c.connected) return // talkDown() would do nothing, and the next press mustn't start from the ring
+            micIn?.startFrom(from); c.talkDown()
+        }
+        override fun stopCapture() { micIn?.stop() }
+        override fun discard() { micIn?.discard() }
+        override fun endTurn() { client?.talkUp() }
+        override fun showPaused() { Log.i(TAG, "Open: paused"); refresh() }
+        override fun showClosed() { Log.i(TAG, "Open: closed"); refresh() }
+        override fun noReceipt() { Log.w(TAG, "Open: no receipt in 5 s"); openNote(OpenSwitch.NO_RECEIPT_LINE) }
+        override fun announce(open: Boolean) = announceOpen(open)
+        override fun resetEar() = ear.reset()
+        override fun noLink() = cues.play(CuePlayer.Cue.BUZZ)
+        override fun hearing(on: Boolean) { ear.hearing = on }
+    })
+
+    /** The microphone's ring and voice detection, on the capture thread; what it hears comes here. */
+    private val ear: OpenEar = OpenEar { heard, index ->
+        ticker.post {
+            val now = SystemClock.elapsedRealtime()
+            Log.i(TAG, "Open: speech ${heard.name.lowercase()}")
+            if (heard == VoiceActivity.Heard.STARTED) open.speechStarted(index, now) else open.speechEnded(now)
+        }
+    }
+
+    /** What plays heard Turns, asked whether it's quiet for OpenMode's PLAYED. */
+    private var playback: PlaybackSink? = null
+
+    /** The 100 ms clock OpenMode needs while at OPEN. */
+    private val openTick = object : Runnable {
+        override fun run() {
+            val now = SystemClock.elapsedRealtime()
+            open.tick(quiet = playback?.quiet != false && !speaking && now >= chimeUntil, now)
+            if (open.atOpen) ticker.postDelayed(this, OpenSwitch.TICK_MS)
+        }
+    }
+
+    /** The touch on the state word has been held 2 s: OPEN, or back to PUSH. */
+    private val holdDone = Runnable {
+        if (buttonDown) return@Runnable // talking by the button: not now
+        if (!open.atOpen && client?.connected != true) { cues.play(CuePlayer.Cue.BUZZ); return@Runnable }
+        cues.play(CuePlayer.Cue.TICK)
+        open.hold(SystemClock.elapsedRealtime())
+        Log.i(TAG, "Touch-hold on the state word: switch at ${if (open.atOpen) "OPEN" else "PUSH"}")
+        ticker.removeCallbacks(openTick)
+        if (open.atOpen) ticker.post(openTick)
+        refresh()
+    }
+
+    private lateinit var band: TextView // the red OPEN band, with the Channel's name, or PAUSED
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false // the R1 has a voice installed
+    private var speaking = false
+    private var chimeUntil = 0L
+    private var noteLine: String? = null
+    private var noteUntil = 0L
+    private val noteOver = Runnable { refresh(wake = false) }
+
+    /** A line under the state word for a few seconds: what open mode just did. */
+    private fun openNote(line: String) {
+        noteLine = line
+        noteUntil = SystemClock.elapsedRealtime() + OPEN_NOTE_MS
+        ticker.removeCallbacks(noteOver)
+        ticker.postDelayed(noteOver, OPEN_NOTE_MS)
+        refresh()
+    }
+
+    /** Open mode's line under the state word: PAUSED's steady one, or the last thing it did, for 5 s. */
+    private fun openLine(): String? = when {
+        open.atOpen && open.machine.state == OpenMode.State.PAUSED -> OpenSwitch.PAUSED_LINE
+        SystemClock.elapsedRealtime() < noteUntil -> noteLine
+        else -> null
+    }
+
+    /**
+     * Going open or closed: the two-note chime, rising or falling, and the words on screen, spoken
+     * too if the R1 has a voice. OpenMode listens only once the speaker is quiet again.
+     */
+    private fun announceOpen(on: Boolean) {
+        val line = if (on) OpenSwitch.openLine(channel) else OpenSwitch.CLOSED_LINE
+        Log.i(TAG, "Open: $line")
+        cues.play(if (on) CuePlayer.Cue.TRANSCRIBE else CuePlayer.Cue.PRIVATE)
+        chimeUntil = SystemClock.elapsedRealtime() + CHIME_MUTE_MS
+        openNote(line)
+        val t = tts
+        if (t != null && ttsReady) {
+            speaking = true
+            ticker.postDelayed({ t.speak(line, TextToSpeech.QUEUE_FLUSH, null, "open") }, CHIME_MUTE_MS)
+        }
+    }
+
+    /** The platform's speech, if the R1 has a voice installed; else open mode only shows its lines. */
+    private fun startVoice() {
+        tts = TextToSpeech(this) { status ->
+            val t = tts ?: return@TextToSpeech
+            ttsReady = status == TextToSpeech.SUCCESS && t.setLanguage(Locale.getDefault()) >= TextToSpeech.LANG_AVAILABLE
+            Log.i(TAG, if (ttsReady) "A voice is installed: open mode speaks its lines" else "No voice installed: open mode shows its lines")
+            t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) { ticker.post { speaking = false } }
+                @Deprecated("Deprecated in Java")
+                override fun onError(id: String?) { ticker.post { speaking = false } }
+            })
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // The screen sleeps after the normal timeout (#97). The radio stays on the Channel
@@ -114,6 +230,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         applySettings(intent)
         buildUi()
         cues = CuePlayer()
+        startVoice()
         RadioService.button = { down -> if (down) pressed() else released() }
         AdbSettingsReceiver.changed = { if (applySettings(null)) serviceChanged() }
     }
@@ -124,6 +241,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         RadioService.button = null
         AdbSettingsReceiver.changed = null
         cues.release()
+        tts?.shutdown()
         super.onDestroy()
     }
 
@@ -175,6 +293,9 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     override fun onStop() {
         ticker.removeCallbacks(tick)
+        // Open closes when the screen goes off by the power button, or Pop leaves the radio screen (#658).
+        if (open.atOpen) { Log.i(TAG, "Open: closing, the radio screen stopped"); open.close(SystemClock.elapsedRealtime()) }
+        ticker.removeCallbacks(openTick)
         // The screen went to sleep: stay on the Channel (#97). Pop left the radio for the
         // home screen or Zello: get off it, so two radios never talk at once.
         if (getSystemService(PowerManager::class.java).isInteractive) offChannel()
@@ -189,6 +310,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private fun offChannel() {
         gen++ // drops any answer still on its way, and stops the pairing screen asking
         ticker.removeCallbacks(pollTick); ticker.removeCallbacks(listTick)
+        open.linkDown(SystemClock.elapsedRealtime())
         client?.stop()
         client = null
         onChannel.restarted(); whosOn.clear(); you = 0 // off the Channel: the screen mustn't say READY
@@ -256,13 +378,14 @@ class MainActivity : Activity(), ChannelClient.Events {
         "mic" -> MicSource(MediaRecorder.AudioSource.MIC, "MIC", { sendCodec })
         "tone" -> MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "TEST TONE", { sendCodec }, testTone = true)
         else -> MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION", { sendCodec })
-    }
+    }.also { it.ear = ear } // open mode hears through it (#658)
 
     /**
      * Joins the Channel [to], by its reference (#208), leaving the one it was on. [replay] asks for
      * its kept Turn from the start, as a tap on the line for a Turn elsewhere does (#507).
      */
     private fun join(to: String, replay: Boolean = false) {
+        open.linkDown(SystemClock.elapsedRealtime())
         client?.stop()
         if (to != ref) elsewhere.clear() // the line goes on a change of Channel
         ref = to
@@ -280,7 +403,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         scheduleGraceOver()
         // The audio seam: what this R1 sends, and where what it hears goes.
         val source: FrameSource = micSource().also { micIn = it }
-        val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
+        val sink: FrameSink = SinkFanOut(PlaybackSink().also { playback = it }, counter)
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
         client = ChannelClient(link, BuildConfig.TEST_TOKEN, to, channel, this, source, sink, replay)
             .also { it.start() }
@@ -358,6 +481,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private fun accountClosed(retryMs: Long, why: String) {
         val wait = closed.closed(SystemClock.elapsedRealtime(), retryMs)
         Log.i(TAG, "The Account is closed ($why): checking again in ${wait / 1_000} s")
+        open.linkDown(SystemClock.elapsedRealtime())
         client?.stop(); client = null
         // Off the Channel for what may be days: no microphone service, wake lock or Wi-Fi lock.
         radioService(false)
@@ -373,6 +497,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     /** Off the Channel, onto the pairing screen, asking every 5 s whether an Admin has added this Radio. */
     private fun showPairing() {
         if (client != null) Log.i(TAG, "No Channels: the pairing screen")
+        open.linkDown(SystemClock.elapsedRealtime())
         client?.stop(); client = null
         radioService(false)
         ticker.removeCallbacks(listTick) // the pairing screen's own asking finds out when it's added
@@ -487,6 +612,25 @@ class MainActivity : Activity(), ChannelClient.Events {
             gravity = Gravity.CENTER
             // Shrinks to fit one line: "NOT CONNECTED" needs about 22sp on the R1.
             setAutoSizeTextTypeUniformWithConfiguration(22, 40, 2, TypedValue.COMPLEX_UNIT_SP)
+            // A 2 s touch-hold goes open, and another closes (#658, RFC 0012 Decision 4).
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> ticker.postDelayed(holdDone, OpenSwitch.HOLD_MS)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> ticker.removeCallbacks(holdDone)
+                }
+                true
+            }
+        }
+        // Red, with the Channel's name, for as long as this R1 is open; PAUSED, grey, while paused.
+        band = TextView(this).apply {
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(8, 10, 8, 10)
+            visibility = View.GONE
         }
         talkerLine = TextView(this).apply {
             textSize = 26f
@@ -545,6 +689,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         // the Transcript's space alone holds only a line or two (#126).
         val middle = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            addView(band, LinearLayout.LayoutParams(full, wrap))
             // Autosize needs a fixed height: one line of 40sp.
             addView(word, LinearLayout.LayoutParams(full, TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 52f, resources.displayMetrics).toInt()))
             addView(talkerLine, LinearLayout.LayoutParams(full, wrap))
@@ -789,6 +934,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     /** Leave this Channel and join the next one on the Channel list, in the Portal's order (#208), and say which. */
     private fun changeChannel(by: Int) {
         if (buttonDown) return // not while talking
+        if (open.atOpen) return // locked while open, so the microphone can't be turned onto another Channel (#658)
         if (closed.isClosed) return // every Channel is closed with the Account, and a join would ask before Retry-After
         val from = ref ?: return // the pairing screen: no Channels to move through
         val to = ChannelPlan.wheel(channels, from, by)
@@ -807,6 +953,8 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private fun pressed() {
         if (buttonDown) return
+        // At OPEN the button pauses and resumes, and never talks (#658).
+        if (open.button(SystemClock.elapsedRealtime())) { Log.i(TAG, "Button at OPEN: ${open.machine.state}"); return }
         buttonDown = true
         val c = client
         // A press off the Channel: the low double buzz, and NOT CONNECTED while it's held (#114).
@@ -848,8 +996,21 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
         showPanel()
         showMode()
-        note.text = extra ?: ""
-        note.visibility = if (extra != null) View.VISIBLE else View.GONE
+        val line = extra ?: openLine()
+        note.text = line ?: ""
+        note.visibility = if (line != null) View.VISIBLE else View.GONE
+        showOpen()
+    }
+
+    /** The OPEN band, the talk button's words, and the screen kept on (dimmed) while open (#658). */
+    private fun showOpen() {
+        val b = open.band(channel)
+        band.text = b ?: ""
+        band.visibility = if (b != null) View.VISIBLE else View.GONE
+        band.setBackgroundColor(if (open.machine.showing) RadioState.TALKING.colour else RadioState.CONNECTING.colour)
+        talk.text = open.buttonLabel() ?: "HOLD TO TALK"
+        if (open.machine.showing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     // ChannelClient.Events, all on the main thread.
@@ -859,6 +1020,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     override fun onConnecting() = refresh()
 
     override fun onDisconnected(why: String) {
+        open.linkDown(SystemClock.elapsedRealtime())
         you = 0; whosOn.clear(); waiting = false
         onChannel.dropped(SystemClock.elapsedRealtime())
         dropNote = why
@@ -883,6 +1045,10 @@ class MainActivity : Activity(), ChannelClient.Events {
         whosOn.joined(you, members, talking, client?.joinedOpen.orEmpty())
         known.putAll(members)
         if (talking != null) show(RadioState.LISTENING) else show(RadioState.READY)
+        // On the Channel: open again if the switch is at OPEN and it wasn't paused (RFC 0012).
+        val now = SystemClock.elapsedRealtime()
+        open.linkUp(now)
+        if (talking != null && talking != you) open.otherTalking(now)
     }
 
     override fun onMember(id: Int, name: String, present: Boolean) {
@@ -896,6 +1062,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     // for 5 s with the chime, rising for open and falling for closed, once, only while READY. A
     // dimmed screen brightens; a sleeping R1 is not woken.
     override fun onOpen(who: Int, on: Boolean) {
+        open.opened(who, on, you, SystemClock.elapsedRealtime()) // this R1's own, on: the receipt (#658)
         val noticed = whosOn.opened(who, on, SystemClock.elapsedRealtime())
         Log.i(TAG, "${known[who] ?: who} is ${if (on) "open" else "not open"}")
         OpenLines.chime(noticed, on, state())?.let { cues.play(it) }
@@ -905,8 +1072,13 @@ class MainActivity : Activity(), ChannelClient.Events {
         ticker.postDelayed(endBanner, WhosOn.NOTICE_MS) // on the dot, not at the next tick
     }
 
-    // Only called while the button is still down: no chirp if it came up before granted.
+    // Only called while the button is still down, or an open Turn still asks: no chirp if it came
+    // up before granted, and none for an open Turn, since nobody pressed anything (#658).
     override fun onGranted() {
+        if (open.granted(SystemClock.elapsedRealtime())) {
+            if (open.machine.state == OpenMode.State.TALKING) { talker = you; show(RadioState.TALKING) }
+            return
+        }
         // The chirp plays through the speaker while the microphone captures: send silence
         // for its 100 ms plus the speaker's and microphone's latency, so it isn't in the Turn.
         micIn?.muteFor(CHIRP_MUTE_MS)
@@ -916,6 +1088,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     override fun onDenied(who: Int) {
+        if (open.denied(SystemClock.elapsedRealtime())) { talker = who; return refresh() } // no busy tone for an open Turn
         cues.play(CuePlayer.Cue.BUSY)
         talker = who
         if (!buttonDown) return refresh()
@@ -925,6 +1098,7 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     override fun onTalking(who: Int) {
         talker = who
+        if (who != you) open.otherTalking(SystemClock.elapsedRealtime()) // half duplex (#658)
         if (who != you) RadioService.wakeScreen(this) // a heard Turn wakes a sleeping radio
         show(RadioState.LISTENING)
     }
@@ -932,6 +1106,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     override fun onEnd(who: Int, reason: String) {
         lastReason = reason
         waiting = false
+        val now = SystemClock.elapsedRealtime()
+        if (who == you) open.endMine(now) else open.otherEnd(now)
         if (talker == who) talker = null
         show(RadioState.READY, OpenLines.endNote(who, reason, you, known))
     }
@@ -1002,7 +1178,7 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     /** A tap on the line: go to that Channel, hearing its kept Turn from the start (`replay=1`). */
     private fun goElsewhere() {
-        if (buttonDown || closed.isClosed) return
+        if (buttonDown || closed.isClosed || open.atOpen) return // not while open either (#658)
         val to = elsewhere.to
         if (elsewhere.show(ref ?: "", SystemClock.elapsedRealtime()) == null || ChannelPlan.nameOf(channels, to) == null) return
         Log.i(TAG, "Elsewhere line tapped: #$channel -> #${ChannelPlan.nameOf(channels, to)}, with replay=1")
@@ -1073,6 +1249,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         const val CHIP_PAD_PX = 11
         const val CHIP_CLEAR_OF_DOT_PX = 48
         const val CHIME_MUTE_MS = 600L // the 330 ms chime, about 240 ms of R1 speaker latency (#90), and a margin
+        /** How long open mode's lines stay under the state word (#658). */
+        const val OPEN_NOTE_MS = 5_000L
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
 
         const val TAG = "PopsRadio"
