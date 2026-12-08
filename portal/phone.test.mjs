@@ -64,7 +64,7 @@ function api(method, path) {
   }
   if (method !== "GET") return json({ error: "Not in the test data" }, 404);
   const members = path.match(/^\/portal\/api\/channels\/(\w+)\/members$/);
-  if (members) return json({ list: RADIOS.filter((r) => r.channels.some((c) => c.ref === members[1])).map((r) => ({ ref: r.ref, name: r.name, model: r.model, on: r.ref === ref("1") })) });
+  if (members) return json({ list: RADIOS.filter((r) => r.channels.some((c) => c.ref === members[1])).map((r) => ({ ref: r.ref, name: r.name, model: r.model, on: r.ref !== ref("3"), open: r.ref === ref("1"), last: r.ref === ref("3") ? null : Date.now() - 600_000 })) }); // the long-named one open (#650)
   const routes = {
     "/portal/api/accounts": { who: ME, steward: true, list: [
       { account: "acct-1", name: "The Featherstonehaugh-Wilberforces", role: "owner" },

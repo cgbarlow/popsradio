@@ -804,7 +804,7 @@ const listNames = async () => {
 const loungeMembers = await adminApi(`/${lounge.ref}/members`).then((r) => r.json());
 // `last` (#636): this Radio took Turns on the lounge above, so it is a time, not null.
 const [{ last: loungeLast, ...loungeMember } = {}] = loungeMembers.list ?? [];
-check(loungeMembers.list?.length === 1 && JSON.stringify(loungeMember) === JSON.stringify({ ref: myRef, name: myName, model: "R1", person: null, on: true }), `GET /admin/channels/<ref>/members: the Radio, on it now (${JSON.stringify(loungeMembers.list)})`);
+check(loungeMembers.list?.length === 1 && JSON.stringify(loungeMember) === JSON.stringify({ ref: myRef, name: myName, model: "R1", person: null, on: true, open: false }), `GET /admin/channels/<ref>/members: the Radio, on it now (${JSON.stringify(loungeMembers.list)})`);
 check(typeof loungeLast === "number" && Math.abs(Date.now() - loungeLast) < 10 * 60_000, `GET /admin/channels/<ref>/members: its last Turn or Note there, as last (${loungeLast})`);
 const den = await adminApi("", "POST", { name: `lc-${RUN}` }).then((r) => r.json());
 const before280 = (await changes("&limit=500").then((r) => r.json())).list.length;
