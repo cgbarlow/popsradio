@@ -31,25 +31,25 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio, STATES } from "./talk-radio.js?v=605";
-import { createPlayer } from "./talk-player.js?v=605";
-import { openMic } from "./talk-mic.js?v=605";
-import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=605";
-import { mergeLines, timeOf, who } from "./talk-log.js?v=605";
-import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=605";
-import { safeBase, CODEC_PCM } from "./talk-wire.js?v=605";
-import { privateChip } from "./talk-private.js?v=605";
-import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=605";
-import { opusCodecs } from "./talk-opus.js?v=605";
-import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=605";
-import { browserModel } from "./talk-model.js?v=605";
-import { idbStore } from "./talk-key.js?v=605";
-import { qrSvg } from "./talk-qr.js?v=605";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=605";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark } from "./talk-press.js?v=605";
-import { Notifier } from "./talk-notify.js?v=605";
-import { named, fill } from "./talk-names.js?v=605";
-import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=605";
+import { Radio, STATES } from "./talk-radio.js?v=623";
+import { createPlayer } from "./talk-player.js?v=623";
+import { openMic } from "./talk-mic.js?v=623";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=623";
+import { mergeLines, timeOf, who } from "./talk-log.js?v=623";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=623";
+import { safeBase, CODEC_PCM } from "./talk-wire.js?v=623";
+import { privateChip } from "./talk-private.js?v=623";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=623";
+import { opusCodecs } from "./talk-opus.js?v=623";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=623";
+import { browserModel } from "./talk-model.js?v=623";
+import { idbStore } from "./talk-key.js?v=623";
+import { qrSvg } from "./talk-qr.js?v=623";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=623";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark } from "./talk-press.js?v=623";
+import { Notifier } from "./talk-notify.js?v=623";
+import { named, fill } from "./talk-names.js?v=623";
+import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=623";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -386,7 +386,15 @@ function startMic() {
 // The screens: one of #starting, #pairing, #empty, #setup and #radio shows at a time.
 function showOnly(id) {
   for (const s of ["starting", "pairing", "empty", "setup", "radio"]) $(s).hidden = s !== id;
+  changing = false; // any screen shown ends the picker opened from "change" (#623)
+  $("back").hidden = true;
 }
+
+/**
+ * The picker opened from "change" (#623): the Radio stays on its Channel, still hearing Turns,
+ * until Join. Back (or Escape) goes back to it with nothing lost.
+ */
+let changing = false;
 
 /** A link to this page joining by name on `channel` (?channel= and ?by-name), or with neither, keeping ?base= and the rest. */
 function pageLink(channel) {
@@ -418,7 +426,7 @@ let pairing = null;
 // IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
 // Its ?v= is talk.html's, as every module's is (#625): node talk/module-versions.mjs bumps it.
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const SW_URL = new URL("../talk-sw.js?v=605", import.meta.url);
+const SW_URL = new URL("../talk-sw.js?v=623", import.meta.url);
 const notifier = canNotify
   ? new Notifier({
     service,
@@ -694,9 +702,9 @@ async function lookForChannels() {
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("empty").hidden) lookForChannels(); });
 
 /** A paired browser's setup: choose one of its Channels (the first, or the last chosen) and join. */
-function showPairedSetup({ radio: name, list }, { join = false } = {}) {
-  leaveChannel();
-  const ref = whereNext(list, paired?.ref ?? store.get("ref"), params.get("channel"));
+function showPairedSetup({ radio: name, list }, { join = false, stay = false } = {}) {
+  if (!stay) leaveChannel(); // from "change", still on the Channel until Join (#623)
+  const ref = stay ? paired.ref : whereNext(list, paired?.ref ?? store.get("ref"), params.get("channel"));
   paired = { radio: name, list, ref };
   showNotify();
   syncNotify();
@@ -731,8 +739,8 @@ function joinAtOnce() {
 }
 
 /** The setup for a browser that isn't paired: join by name, as before (RFC 0004, the move). */
-function showSetup() {
-  leaveChannel();
+function showSetup({ stay = false } = {}) {
+  if (!stay) leaveChannel(); // from "change", still on the Channel until Join (#623)
   paired = null;
   showOnly("setup");
   $("pair-instead").hidden = false;
@@ -1073,7 +1081,12 @@ addEventListener("online", () => radio?.networkUp());
 
 $("setup").addEventListener("submit", (e) => {
   e.preventDefault();
-  if (radio) return; // joined already (a second tap): never a second connection (#527)
+  if (radio && !changing) return; // joined already (a second tap): never a second connection (#527)
+  if (changing) {
+    // From "change" (#623): the same Channel picked is Back; another leaves this one and joins it.
+    if (paired && $("pick").value === paired.ref) return backToChannel();
+    leaveChannel();
+  }
   if (paired) paired.ref = $("pick").value;
   else {
     store.set("name", $("name").value.trim());
@@ -1102,11 +1115,21 @@ $("private").addEventListener("click", () => radio?.setPrivate(!radio.private));
 $("sign-in").addEventListener("click", () => signIn());
 for (const b of document.querySelectorAll(".sign-out")) b.addEventListener("click", signOut);
 $("log-out").addEventListener("click", logOut);
-// Ask first, so a mis-tap (mid-Turn, say) doesn't drop you off the Channel.
+// The Channel picker at once, still on the Channel (#623): nothing is left until Join, so a
+// mis-tap (mid-Turn, say) loses nothing, and Back or Escape goes back to it.
 $("change").addEventListener("click", () => {
-  if (!confirm(`Leave #${radio?.channel ?? store.get("channel")}?`)) return;
-  if (paired) showPairedSetup(paired);
-  else showSetup();
+  if (!radio) return;
+  up(); // a Turn held meanwhile ends: no Turn starts or stays on air from the picker
+  if (paired) showPairedSetup(paired, { stay: true });
+  else showSetup({ stay: true });
+  changing = true;
+  $("back").hidden = false;
 });
+/** Back from the picker opened from "change", to the Channel still joined (#623). */
+function backToChannel() {
+  showOnly("radio");
+}
+$("back").addEventListener("click", backToChannel);
+addEventListener("keydown", (e) => { if (e.key === "Escape" && changing && radio) backToChannel(); });
 
 begin();

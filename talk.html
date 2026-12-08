@@ -10,8 +10,8 @@
 <!-- ?v=: bump when anything in talk/ or talk-sw.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page.
      Every module imports the next with this same ?v= (#625), so a deploy loads as one set:
      node talk/module-versions.mjs talk.html <new> bumps them all, and talk/module-versions.test.mjs checks it. -->
-<link rel="stylesheet" href="talk/talk.css?v=605">
-<script type="module" src="talk/talk.js?v=605"></script>
+<link rel="stylesheet" href="talk/talk.css?v=623">
+<script type="module" src="talk/talk.js?v=623"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -68,6 +68,9 @@
          Only joining by name asks for it: a paired or signed-in Radio's signature is enough (#503). -->
     <label id="token-label">Test token <input id="token" name="token" type="password" required autocomplete="off"></label>
     <button id="join" type="submit">Join</button>
+    <!-- From "change" on the Channel (#623): the Radio stays on its Channel while this shows,
+         and Back (or Escape) goes back to it. Join moves to the Channel picked. -->
+    <button id="back" class="quiet" type="button" hidden>Back to the Channel</button>
     <p id="token-note" class="small">The token stays in this browser. Ask Chris for it.</p>
     <p id="signed-in" class="small" hidden><span id="signed-in-line"></span> · <button class="sign-out quiet" type="button">Sign out</button></p>
     <!-- Logging out of this Radio (#595): a paired Radio that isn't signed in. Paired by code,
