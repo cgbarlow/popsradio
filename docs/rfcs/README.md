@@ -36,6 +36,7 @@ Every RFC carries one status line under its title:
 | `draft` | Being discussed in its PR |
 | `accepted` | Both people accepted it. Folded into the spec, or about to be |
 | `rejected` | Turned down. Decision says why |
+| `accepted; amended by NNNN` | Accepted, with part of it changed by a later RFC, named on the status line; the spec follows the later one where they differ |
 | `superseded` | Replaced by a later RFC, named on the status line, as in `superseded by 0007` |
 
 An RFC keeps its number for good, whatever its status.

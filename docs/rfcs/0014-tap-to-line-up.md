@@ -1,6 +1,6 @@
 # RFC 0014: Tap to line up, your turn in 5 seconds, and hold 3 seconds to pause
 
-Status: accepted
+Status: accepted; folded into the spec by #731
 Issue: #718
 Authors: Chris Barlow (drafted by Chris's agent, for #681)
 
