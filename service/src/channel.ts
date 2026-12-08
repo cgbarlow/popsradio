@@ -78,12 +78,15 @@
 // reference, in storage (LAST_KEY). Only a time, no words; a move carries it, the later of
 // each Radio's winning; a Radio removed from the Account is forgotten.
 //
-// On a Line up Channel it runs the Line (RFC 0013, #688; protocol "The Line"): the connections
-// waiting for the Floor, first first, at most LINE_MOST. A `floor` with `line:true` from a Member
-// that is not open, while another holds the Floor, joins the back; any other `floor` then is
-// `denied`, and nothing yields. `end` or a close takes a Member out. When a Turn ends, for any
-// reason, the first is granted at once, before any re-take hold. Each change goes to everyone as
-// `line`. The Line is in memory only and never logged: it is never longer than a Turn, and a Turn
+// On a Line up Channel it runs the Line (RFC 0013, #688, and RFC 0014, #722; protocol "The Line"):
+// the connections waiting for the Floor, first first, at most LINE_MOST. A `floor` with `line:true`,
+// from a Member open or not, while another holds the Floor, joins the back; any other `floor` then
+// is `denied`, and nothing yields. `end`, an `open` either way, or a close takes a Member out. When
+// a Turn ends, for any reason, the first is granted at once, before any re-take hold, as a Turn
+// from the Line: `granted` carries `within`, the Turn waits LINE_WITHIN_MS from the grant for its
+// first Frame in place of SILENCE_MS, and its `turn` push goes at that Frame, so a missed one
+// pushes nothing. An open Member's `line:true` granted on a free Floor is a Turn from the Line too.
+// Each change goes to everyone as `line`. The Line is in memory only and never logged: it is never longer than a Turn, and a Turn
 // keeps the object awake with its silence timer, so hibernation never finds one. Lost to a
 // restart, its Radios only miss their grant: a press after the Turn's `end` takes the Floor.
 
@@ -123,6 +126,8 @@ export const OPEN_LIMIT_MS = 30_000;
 export const OPEN_RETAKE_HOLD_MS = 2_000;
 /** RFC 0013: the most Members that wait in the Line. */
 export const LINE_MOST = 5;
+/** RFC 0014: how long a Turn from the Line waits for its first Frame, in place of SILENCE_MS; `granted`'s `within`. */
+export const LINE_WITHIN_MS = 5_000;
 // The close for a text message over TEXT_MOST: 1009, Message Too Big (RFC 6455, 7.4.1).
 const TOO_BIG_CLOSE = 1009;
 // Radios ping every 30 s, so this is two missed pings and a margin. wrangler.jsonc
@@ -166,6 +171,7 @@ interface Floor {
   radio?: string; // the Talker's paired Radio, never pushed to for its own Turn
   name?: string; // the Talker's name, for `elsewhere` (#505)
   open?: true; // an open Turn (RFC 0012, #646): its `floor` came from an open Member
+  within?: true; // a Turn from the Line (RFC 0014, #722) that has had no Frame yet: it waits LINE_WITHIN_MS for one
 }
 
 // The Turns whose `transcript` push hasn't gone yet (#479), each with its Talker's Radio and
@@ -324,6 +330,8 @@ interface Waiting {
 const limitOf = (floor: Floor) => (floor.open ? OPEN_LIMIT_MS : LIMIT_MS);
 /** RFC 0013's countdown: milliseconds from now until `floor`'s Turn ends with `limit`, by the alarm's deadline. */
 const leftOf = (floor: Floor) => Math.max(0, floor.grantedAt + limitOf(floor) - Date.now());
+/** RFC 0014: milliseconds from now in which a Turn from the Line that has had no Frame must get one. */
+const withinOf = (floor: Floor) => Math.max(0, floor.grantedAt + LINE_WITHIN_MS - Date.now());
 
 /**
  * The Turn kept for a Radio that asks to hear it from its start: from `granted`, a copy
@@ -853,13 +861,13 @@ export class Channel extends DurableObject<Env> {
       // Anyone the hold-off held back hears who has the Floor now, after `granted` and `talking`.
       const held = this.waiting;
       this.endHold();
-      await this.grant(ws, me);
+      await this.grant(ws, me, lineUp && line && attachmentOf(ws)?.open === true);
       await this.lineOrDeny(held.filter((w) => w.ws !== ws), me.id);
     } else if (this.floor.who === me.id) {
-      send(ws, { t: "granted", limit: leftOf(this.floor) });
+      send(ws, { t: "granted", limit: leftOf(this.floor), ...(this.floor.within && { within: withinOf(this.floor) }) });
     } else if (lineUp) {
-      // The Line (RFC 0013): no `floor` ends another's Turn.
-      if (line && !attachmentOf(ws)?.open && this.line.length < LINE_MOST) this.joinLine(ws);
+      // The Line (RFC 0013, RFC 0014): no `floor` ends another's Turn; a tap, open or not, joins.
+      if (line && this.line.length < LINE_MOST) this.joinLine(ws);
       else send(ws, { t: "denied", who: this.floor.who });
     } else if (this.floor.open && !attachmentOf(ws)?.open) {
       // A pressed button beats an open microphone (RFC 0012): the open Turn ends `yield`, and
@@ -912,19 +920,22 @@ export class Channel extends DurableObject<Env> {
     this.endHold();
     const me = memberOf(first.ws);
     if (!me || this.floor !== null) return;
-    await this.grant(first.ws, me);
+    // An open Member's tap that crossed the Turn's end (RFC 0014) is a Turn from the Line.
+    const fromLine = first.line === true && attachmentOf(first.ws)?.open === true && (await this.turns()) === "line-up";
+    if (this.floor !== null) return;
+    await this.grant(first.ws, me, fromLine);
     await this.lineOrDeny(waiting.filter((w) => w !== first), me.id);
   }
 
   /**
    * The `floor`s the hold-off held back, now that `who` has the Floor: on a Line up Channel each
-   * with `line:true` from a Member not open joins the Line, while it has room; any other is denied.
+   * with `line:true`, open or not (RFC 0014), joins the Line while it has room; any other is denied.
    */
   private async lineOrDeny(held: Waiting[], who: number): Promise<void> {
     if (held.length === 0) return;
     const lineUp = (await this.turns()) === "line-up";
     for (const w of held) {
-      if (lineUp && w.line && !attachmentOf(w.ws)?.open && this.line.length < LINE_MOST && this.isOn(w.ws)) this.joinLine(w.ws);
+      if (lineUp && w.line && this.line.length < LINE_MOST && this.isOn(w.ws)) this.joinLine(w.ws);
       else send(w.ws, { t: "denied", who });
     }
   }
@@ -936,7 +947,7 @@ export class Channel extends DurableObject<Env> {
     this.broadcast({ t: "line", order: this.lineOrder() });
   }
 
-  /** Takes `ws` out of the Line, its person having let go or its connection closed, and tells everyone. */
+  /** Takes `ws` out of the Line, its person having tapped to leave, its `open` changed or its connection closed, and tells everyone. */
   private leaveLine(ws: WebSocket): void {
     if (!this.line.includes(ws)) return;
     this.line = this.line.filter((w) => w !== ws);
@@ -945,7 +956,8 @@ export class Channel extends DurableObject<Env> {
 
   /**
    * The Floor is free after a Turn: the first in the Line still here is granted at once, as if
-   * the Floor were free, ahead of any re-take hold, then everyone hears the rest of the Line.
+   * the Floor were free, ahead of any re-take hold, as a Turn from the Line (RFC 0014), then
+   * everyone hears the rest of the Line.
    */
   private async passFromLine(): Promise<void> {
     if (this.floor !== null) return;
@@ -954,7 +966,7 @@ export class Channel extends DurableObject<Env> {
     const me = next && memberOf(next);
     if (!next || !me) return;
     this.endHold(); // the Line's grant: no one held back waits on it now
-    await this.grant(next, me);
+    await this.grant(next, me, true);
     this.broadcast({ t: "line", order: this.lineOrder() });
   }
 
@@ -976,8 +988,12 @@ export class Channel extends DurableObject<Env> {
     this.holds = [];
   }
 
-  /** Gives `ws`'s Member the free Floor: `granted`, then `talking` to everyone else. An open Member's Turn is open. */
-  private async grant(ws: WebSocket, me: Member): Promise<void> {
+  /**
+   * Gives `ws`'s Member the free Floor: `granted`, then `talking` to everyone else. An open
+   * Member's Turn is open. `fromLine`: a Turn from the Line (RFC 0014), whose `granted` carries
+   * `within`, which waits LINE_WITHIN_MS for its first Frame, and whose `turn` push waits for it.
+   */
+  private async grant(ws: WebSocket, me: Member, fromLine = false): Promise<void> {
     const a = attachmentOf(ws);
     const radio = a?.radio;
     this.floor = {
@@ -987,6 +1003,7 @@ export class Channel extends DurableObject<Env> {
       name: me.name,
       ...(radio && { radio }),
       ...(a?.open && { open: true as const }),
+      ...(fromLine && { within: true as const }),
     };
     this.limits = { budget: FRAME_BUDGET, at: this.floor.grantedAt, forwarded: 0 };
     // granted goes out before any of the turn's frames are accepted
@@ -994,14 +1011,20 @@ export class Channel extends DurableObject<Env> {
     this.forgetOldTurns();
     this.remembered = [...this.remembered, { turn: this.floor.turn!, name: me.name }].slice(-TURNS_REMEMBERED);
     const limit = limitOf(this.floor);
-    send(ws, { t: "granted", limit });
+    send(ws, { t: "granted", limit, ...(fromLine && { within: LINE_WITHIN_MS }) });
     this.broadcast({ t: "talking", who: me.id, limit }, ws);
-    // Only now the pushes (#312, #479): they never hold up granted or talking.
-    this.ctx.waitUntil(this.push("turn", this.floor.turn!, radio ?? null, { name: me.name }));
+    // Only now the pushes (#312, #479): they never hold up granted or talking. A Turn from the
+    // Line's goes at its first Frame (RFC 0014), so a missed one wakes no one.
+    if (!fromLine) this.pushTurn(this.floor);
     this.armSilence(); // silence is counted from the grant
     await this.ctx.storage.put("floor", this.floor);
     await this.used(radio, this.floor.grantedAt);
     await this.schedule();
+  }
+
+  /** The `turn` push for the Floor's Turn (#312, #479). */
+  private pushTurn(floor: Floor): void {
+    this.ctx.waitUntil(this.push("turn", floor.turn!, floor.radio ?? null, { name: floor.name }));
   }
 
   /** Keeps which Account the Channel is in and its reference, as the Worker says on each join (#312). */
@@ -1153,6 +1176,7 @@ export class Channel extends DurableObject<Env> {
     // Its own open Turn ends first, as if it had sent `end` (RFC 0012, #646).
     if (!on && this.floor?.who === me.id && this.floor.open) await this.endTurn("end");
     this.broadcast({ t: "open", who: me.id, on });
+    this.leaveLine(ws); // a waiter whose `open` changes leaves the Line, after its `open` (RFC 0014)
   }
 
   private onFrame(ws: WebSocket, me: Member, frame: ArrayBuffer): void {
@@ -1170,6 +1194,13 @@ export class Channel extends DurableObject<Env> {
     limits.budget -= 1;
     if (header.seq > limits.forwarded + SEQ_AHEAD) return;
     limits.forwarded++;
+    if (this.floor.within) {
+      // A Turn from the Line's first Frame (RFC 0014): from now the 1.5 s rule, and its `turn` push.
+      const { within: _, ...floor } = this.floor;
+      this.floor = floor;
+      this.pushTurn(floor);
+      this.ctx.waitUntil(this.ctx.storage.put("floor", floor));
+    }
     this.floor.spurt = header.spurt;
     this.broadcast(frame, ws); // the exact bytes, never back to the talker
     this.keep(me, header.spurt, frame);
@@ -1220,7 +1251,7 @@ export class Channel extends DurableObject<Env> {
 
   private async endTurn(reason: EndReason): Promise<void> {
     if (!this.floor) return;
-    const { who, spurt, turn, radio, name, open } = this.floor;
+    const { who, spurt, turn, radio, name, open, within: missed } = this.floor; // `within` still: a Turn from the Line with no Frame
     this.floor = null;
     this.limits = null;
     const now = Date.now();
@@ -1246,7 +1277,7 @@ export class Channel extends DurableObject<Env> {
     await this.ctx.storage.delete("floor");
     await this.passFromLine(); // the Line's first, at once (RFC 0013)
     await this.used(radio, now);
-    if (turn) await this.turnEnded(turn, radio ?? null, now, name);
+    if (turn && !missed) await this.turnEnded(turn, radio ?? null, now, name); // a missed one pushes nothing (RFC 0014)
     await this.schedule();
   }
 
@@ -1280,9 +1311,11 @@ export class Channel extends DurableObject<Env> {
     if (this.kept?.ended && Date.now() - this.kept.ended.at >= KEEP_AFTER_END_MS) this.kept = null;
   }
 
+  /** Ends the Turn with `silence` after SILENCE_MS with no Frame, or, for a Turn from the Line before its first Frame, LINE_WITHIN_MS from the grant (RFC 0014). */
   private armSilence(): void {
     this.clearSilence();
-    this.silenceTimer = setTimeout(() => void this.endTurn("silence"), SILENCE_MS);
+    const wait = this.floor?.within ? withinOf(this.floor) : SILENCE_MS;
+    this.silenceTimer = setTimeout(() => void this.endTurn("silence"), wait);
   }
 
   private clearSilence(): void {
