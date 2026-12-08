@@ -6,6 +6,8 @@ import SwiftUI
 /// With the switch at OPEN it reads PAUSE or CARRY ON, and a touch pauses or carries on (#661).
 struct TalkButton: View {
     var title = "HOLD TO TALK"
+    /// Shorter at OPEN, where it is a touch to pause, not a hold.
+    var height: CGFloat = 180
     var press: @MainActor () -> Void
     var release: @MainActor () -> Void
     @GestureState private var held = false
@@ -14,7 +16,7 @@ struct TalkButton: View {
         Text(title)
             .font(.title.bold())
             .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, minHeight: 180)
+            .frame(maxWidth: .infinity, minHeight: height)
             .background(
                 RoundedRectangle(cornerRadius: 32)
                     .fill(Color(hex: ScreenLook.talkButton))

@@ -94,12 +94,12 @@ struct RadioView: View {
                 // The closed Account's line shows even before any Channel was joined (#450).
                 if radio.closedLine != nil || canTalk && (!radio.transcripts.isEmpty || radio.pausedLine != nil) {
                     TranscriptsView(radio: radio)
-                        .frame(maxHeight: 260)
+                        .frame(maxHeight: radio.openSwitch ? 150 : 260) // room for the band and the switch at OPEN
                 }
                 if canTalk {
                     NoteField(radio: radio)
                     OpenSwitch(open: radio.openSwitch) { radio.setOpen($0) }
-                    TalkButton(title: talkTitle, press: { radio.press() }, release: { radio.release() })
+                    TalkButton(title: talkTitle, height: radio.openSwitch ? 110 : 180, press: { radio.press() }, release: { radio.release() })
                 }
             }
             .foregroundStyle(textColour)
