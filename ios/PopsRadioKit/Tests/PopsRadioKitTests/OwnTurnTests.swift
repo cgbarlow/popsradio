@@ -65,7 +65,7 @@ final class OwnTurnTests: XCTestCase {
         let t = linked()
         t.press()
         capture.feedFrames(2, from: 1) // the Pre-roll
-        t.heard(.granted)
+        t.heard(.granted())
         capture.feedFrames(3, from: 3)
         capture.feed([9, 9, 9]) // part of a Frame, never sent
         XCTAssertEqual(turns.count, 0, "nothing until the Turn ends")
@@ -83,14 +83,14 @@ final class OwnTurnTests: XCTestCase {
         capture.feedFrames(2, from: 1)
         t.release()
         XCTAssertEqual(turns.count, 0, "the Pre-roll waits for the grant")
-        t.heard(.granted)
+        t.heard(.granted())
         XCTAssertEqual(turns.map(values), [[1, 2]])
     }
 
     func testTheServiceEndingOurTurnHandsItOverOnce() {
         let t = linked()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         capture.feedFrames(2)
         t.heard(.end(who: 7, reason: .limit))
         XCTAssertEqual(turns.count, 1)
@@ -103,7 +103,7 @@ final class OwnTurnTests: XCTestCase {
         let t = linked()
         for spurt in 0..<2 {
             t.press()
-            t.heard(.granted)
+            t.heard(.granted())
             capture.feedFrames(1, from: Int16(10 + spurt))
             t.release()
             t.heard(.end(who: 7, reason: .end))
@@ -115,7 +115,7 @@ final class OwnTurnTests: XCTestCase {
     func testALongTurnKeepsOnly62Seconds() {
         let t = linked()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         capture.feedFrames(63 * 50)
         t.release()
         XCTAssertEqual(turns.first?.seconds, 62)
@@ -133,7 +133,7 @@ final class OwnTurnTests: XCTestCase {
     func testTheLinkDroppingMidTurnForgetsIt() {
         let t = linked()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         capture.feedFrames(2)
         t.linkChanged(up: false)
         t.release()

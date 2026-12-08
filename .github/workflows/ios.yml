@@ -467,14 +467,16 @@ jobs:
       # Every screen state (#302), each with RadioState's colour and word: the debug build's
       # POPSRADIO_TEST_STATE shows one in place of the real one, on the Channel with Nana on.
       # Then LISTENING again at the largest text size: the names follow Dynamic Type, and the
-      # state word stays big.
+      # state word stays big. Then the Turn's countdown (#697) on TALKING and LISTENING, as at
+      # 8 s left: POPSRADIO_TEST_COUNTDOWN shows it on the test state.
       - name: Screenshot every screen state
         shell: bash
         run: |
           mkdir -p build/states
-          shot() { # the state, the file
+          shot() { # the state, the file, and the countdown's seconds if any
             xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
             SIMCTL_CHILD_POPSRADIO_TEST_STATE=$1 \
+            SIMCTL_CHILD_POPSRADIO_TEST_COUNTDOWN=${3:-} \
             SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
             SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
             SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
@@ -490,10 +492,16 @@ jobs:
           xcrun simctl ui "$SIM_UDID" content_size accessibility-extra-extra-extra-large
           shot listening:Nana listening-largest-text
           xcrun simctl ui "$SIM_UDID" content_size large
-          for s in connecting ready asking talking wait not-connected closed listening listening-largest-text; do
+          shot talking talking-countdown 8
+          shot listening:Nana listening-countdown 8
+          for s in connecting ready asking talking wait not-connected closed listening listening-largest-text \
+                   talking-countdown listening-countdown; do
             [ -s "build/states/$s.png" ] || { echo "No screenshot of $s"; exit 1; }
           done
           grep -q "^PopsRadio: Screen: WAIT (test)$" build/states/wait.log
+          grep -q "^PopsRadio: Countdown: TALKING 8$" build/states/talking-countdown.log || { echo "TALKING showed no countdown"; exit 1; }
+          grep -q "^PopsRadio: Countdown: Nana · 8 s left$" build/states/listening-countdown.log || { echo "LISTENING showed no countdown"; exit 1; }
+          if grep -q "^PopsRadio: Countdown: " build/states/talking.log; then echo "A countdown with no limit"; exit 1; fi
           # A closed Account (#450): CLOSED with its one steady line where the newest Transcript sits.
           grep -q "^PopsRadio: Screen: CLOSED (test)$" build/states/closed.log
           grep -q "^PopsRadio: CLOSED: This Account isn't open just now. Ask its Owner.$" build/states/closed.log

@@ -155,7 +155,7 @@ public final class Playback {
         switch message {
         case .joined:
             reset()
-        case .talking(let who):
+        case .talking(let who, _):
             heardFrames.talking(sender: who)
             withLock { playout.talking(sender: who) }
         case .end(let who, _):

@@ -48,13 +48,11 @@ final class ControlMessageTests: XCTestCase {
     static let notYetSent: Set<String> = [#"{"t":"open","on":true}"#, #"{"t":"floor","line":true}"#]
 
     /// RFC 0013's messages and fields, folded into the spec by #685, that the Swift doesn't read
-    /// yet: `turns` and `line`, and `limit`, `turns` and `line` on the messages it does read. The
-    /// round trips leave them out by name. Drop each as the Swift reads it.
+    /// yet: `turns` and `line`, and `turns` and `line` on `joined`. The round trips leave them out
+    /// by name. Drop each as the Swift reads it. (`limit` it reads since #697.)
     static let notYetReadTypes: Set<String> = ["turns", "line"]
     static let notYetReadFields: [String: Set<String>] = [
-        "joined": ["limit", "turns", "line"],
-        "granted": ["limit"],
-        "talking": ["limit"],
+        "joined": ["turns", "line"],
     ]
 
     /// The spec's example as JSON, without the fields the Swift doesn't read yet.
@@ -102,11 +100,11 @@ final class ControlMessageTests: XCTestCase {
                            talking: nil, isPrivate: false)),
             .joined(Joined(v: 1, you: 3, members: [Member(id: 1, name: "Alice"), Member(id: 3, name: "Bob"),
                                                    Member(id: 5, name: "Cat")],
-                           talking: 1, isPrivate: false)),
+                           talking: 1, limit: 21400, isPrivate: false)),
             .member(Member(id: 3, name: "Bob"), present: true),
-            .granted,
+            .granted(limit: 60000),
             .denied(who: 1),
-            .talking(who: 1),
+            .talking(who: 1, limit: 30000),
             .end(who: 1, reason: .end),
             .transcript(Transcript(who: 1, name: "Alice", spurt: 12, text: "Lunch is at noon", at: 1764792000000)),
             .transcripts([Transcript(who: 1, name: "Alice", spurt: 12, text: "Lunch is at noon", at: 1764792000000)]),
@@ -176,8 +174,36 @@ final class ControlMessageTests: XCTestCase {
         XCTAssertEqual(RadioMessage.decode(#"{"t":"granted"}"#), nil)
     }
 
+    // MARK: - The Turn's limit (#697)
+
+    func testLimitIsReadOnGrantedTalkingAndJoined() {
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"granted","limit":60000}"#), .granted(limit: 60000))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"talking","who":1,"limit":30000}"#), .talking(who: 1, limit: 30000))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"joined","v":1,"you":3,"members":[],"talking":1,"limit":21400,"private":false}"#),
+                       .joined(Joined(v: 1, you: 3, members: [], talking: 1, limit: 21400, isPrivate: false)))
+    }
+
+    func testNoLimitFromAnOlderServiceIsNoCountdown() {
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"granted"}"#), .granted(limit: nil))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"talking","who":1}"#), .talking(who: 1, limit: nil))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"joined","v":1,"you":3,"members":[],"talking":1,"private":false}"#),
+                       .joined(Joined(v: 1, you: 3, members: [], talking: 1, isPrivate: false)))
+        // A limit with no Turn is none.
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"joined","v":1,"you":3,"members":[],"talking":null,"limit":5000,"private":false}"#),
+                       .joined(Joined(v: 1, you: 3, members: [], talking: nil, isPrivate: false)))
+    }
+
+    func testALimitThatIsntOneIsNoneButTheMessageStillCounts() {
+        for bad in ["null", #""5000""#, "-1", "5000.5", "86400001", "99999999999999999999", "[1]"] {
+            XCTAssertEqual(ServiceMessage.decode(#"{"t":"granted","limit":\#(bad)}"#), .granted(limit: nil), bad)
+            XCTAssertEqual(ServiceMessage.decode(#"{"t":"talking","who":2,"limit":\#(bad)}"#), .talking(who: 2, limit: nil), bad)
+        }
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"granted","limit":0}"#), .granted(limit: 0))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"granted","limit":86400000}"#), .granted(limit: 86_400_000))
+    }
+
     func testUnknownFieldsAreIgnored() {
-        XCTAssertEqual(ServiceMessage.decode(#"{"t":"granted","new":[1,{"x":null}]}"#), .granted)
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"granted","new":[1,{"x":null}]}"#), .granted())
         XCTAssertEqual(ServiceMessage.decode(#"{"t":"talking","who":2,"why":"later"}"#), .talking(who: 2))
     }
 

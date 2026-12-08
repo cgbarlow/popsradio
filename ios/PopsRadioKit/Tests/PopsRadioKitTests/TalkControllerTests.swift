@@ -95,7 +95,7 @@ final class TalkControllerTests: XCTestCase {
         t.onTurnStarted = { started += 1 }
         t.press()
         XCTAssertEqual(started, 1, "at the press, before the grant (#305)")
-        t.heard(.granted)
+        t.heard(.granted())
         t.release()
         XCTAssertEqual(started, 1)
         t.press()
@@ -116,7 +116,7 @@ final class TalkControllerTests: XCTestCase {
         t.press()
         capture.feedFrames(3, from: 1)
         XCTAssertEqual(sink.frames, [], "nothing goes out before granted")
-        t.heard(.granted)
+        t.heard(.granted())
         XCTAssertEqual(t.screen, .talking)
         capture.feedFrames(2, from: 4)
         XCTAssertEqual(sentValues, [1, 2, 3, 4, 5])
@@ -132,7 +132,7 @@ final class TalkControllerTests: XCTestCase {
     func testSamplesAreCutInto320SampleLittleEndianFrames() {
         let t = linked()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         // 700 samples in uneven chunks: two whole Frames, 60 samples left over.
         let samples = (0..<700).map { Int16($0 - 350) }
         capture.feed(Array(samples[0..<100]))
@@ -148,7 +148,7 @@ final class TalkControllerTests: XCTestCase {
         let t = linked()
         t.press()
         capture.feedFrames(60, from: 1)
-        t.heard(.granted)
+        t.heard(.granted())
         XCTAssertEqual(sentValues, Array(11...60))
         XCTAssertEqual(sink.frames.map(\.header.seq), (0..<50).map(UInt16.init))
     }
@@ -165,7 +165,7 @@ final class TalkControllerTests: XCTestCase {
         // A later Turn doesn't carry the denied Turn's audio.
         t.press()
         capture.feedFrames(1, from: 40)
-        t.heard(.granted)
+        t.heard(.granted())
         XCTAssertEqual(sentValues, [40])
         XCTAssertEqual(sink.frames[0].header.seq, 0)
     }
@@ -177,7 +177,7 @@ final class TalkControllerTests: XCTestCase {
         t.release()
         XCTAssertFalse(capture.running)
         XCTAssertEqual(t.screen, .waiting)
-        t.heard(.granted)
+        t.heard(.granted())
         XCTAssertEqual(sink.wire, ["floor", "frame", "frame", "frame", "frame", "end"])
         XCTAssertEqual(sentValues, [1, 2, 3, 4])
         XCTAssertNil(t.screen)
@@ -186,7 +186,7 @@ final class TalkControllerTests: XCTestCase {
     func testReleasingWhileTalkingStopsTheMicrophoneThenSendsEnd() {
         let t = linked()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         capture.feedFrames(2)
         capture.feed([1, 2, 3]) // part of a Frame: never sent
         t.release()
@@ -200,7 +200,7 @@ final class TalkControllerTests: XCTestCase {
         let t = linked()
         for spurt in UInt16(0)...2 {
             t.press()
-            t.heard(.granted)
+            t.heard(.granted())
             capture.feedFrames(2)
             t.release()
             XCTAssertEqual(sink.frames.suffix(2).map(\.header.spurt), [spurt, spurt])
@@ -211,7 +211,7 @@ final class TalkControllerTests: XCTestCase {
     func testTheServiceEndingOurTurnStopsTheMicrophone() {
         let t = linked()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         capture.feedFrames(1)
         t.heard(.end(who: 7, reason: .limit))
         XCTAssertFalse(capture.running)
@@ -239,7 +239,7 @@ final class TalkControllerTests: XCTestCase {
     func testTheLinkDroppingMidTurnStopsEverything() {
         let t = linked()
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         capture.feedFrames(1)
         t.linkChanged(up: false)
         XCTAssertFalse(capture.running)
@@ -267,7 +267,7 @@ final class TalkControllerTests: XCTestCase {
         t.release()
         t.press()
         first([Int16](repeating: 99, count: TalkController.samplesPerFrame)) // from the first press, late
-        t.heard(.granted)
+        t.heard(.granted())
         capture.feedFrames(1, from: 5)
         XCTAssertEqual(sentValues, [5])
     }
@@ -292,7 +292,7 @@ final class TalkControllerTests: XCTestCase {
         var changes = 0
         t.onChange = { changes += 1 }
         t.press()
-        t.heard(.granted)
+        t.heard(.granted())
         t.release()
         XCTAssertEqual(changes, 3)
     }

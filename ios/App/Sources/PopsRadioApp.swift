@@ -116,14 +116,29 @@ struct RadioView: View {
             Spacer()
             // The state word stays big whatever the text size, and on one line: NOT CONNECTED
             // shrinks to fit a narrow iPhone, as it does on the R1. The names follow Dynamic Type.
-            Text(radio.state.look.word)
-                .font(.system(size: wordSize, weight: .heavy))
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .layoutPriority(1)
-                .multilineTextAlignment(.center)
-                .accessibilityIdentifier("state")
-            if let talker = radio.state.talkerLine {
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                Text(radio.state.look.word)
+                    .font(.system(size: wordSize, weight: .heavy))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .layoutPriority(1)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("state")
+                // The Talker's countdown from 10 s left, in large figures beside TALKING (#697).
+                if case .figures(let seconds)? = radio.countdown {
+                    Text("\(seconds)")
+                        .font(.system(size: wordSize * 1.6, weight: .heavy))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .accessibilityLabel("\(seconds) seconds left")
+                        .accessibilityIdentifier("countdown")
+                }
+            }
+            // A listener's countdown, "Pop · 8 s left", in place of "Pop is talking" (#697).
+            if case .line(let line)? = radio.countdown {
+                Text(line).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("countdown-line")
+            } else if let talker = radio.state.talkerLine {
                 Text(talker).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
             }
             // READY's line while another Member is open (RFC 0012).
