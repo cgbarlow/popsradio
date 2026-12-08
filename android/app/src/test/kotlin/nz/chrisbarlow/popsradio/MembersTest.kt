@@ -61,4 +61,41 @@ class MembersTest {
         assertNull(Members.talking(JSONObject("""{"t":"joined","talking":null}""")))
         assertNull(Members.talking(JSONObject("""{"t":"joined","talking":"Alice"}""")))
     }
+
+    // Open mode (RFC 0012, docs/protocol.md "open", #654).
+
+    @Test fun joinedSaysWhoIsOpen() = assertEquals(
+        setOf(1),
+        Members.joinedOpen(JSONObject("""{"t":"joined","v":1,"you":3,"members":[{"id":1,"name":"Pop","open":true},{"id":3,"name":"Bob"},{"id":4,"name":"Ann","open":false}]}""")),
+    )
+
+    @Test fun joinedOpenSkipsWhatIsNotTrueOrNotAMember() {
+        assertEquals(emptySet<Int>(), Members.joinedOpen(JSONObject("""{"t":"joined","you":3,"members":[
+            {"id":1,"name":"Pop","open":"true"}, {"id":2,"name":"Ann","open":1}, {"name":"No id","open":true}, {"id":5,"open":true}]}""")))
+        assertEquals(emptySet<Int>(), Members.joinedOpen(JSONObject("""{"t":"joined","you":3}""")))
+    }
+
+    private fun open(s: String) = Members.open(JSONObject(s))
+
+    @Test fun anOpenIsRead() {
+        assertEquals(Members.Open(3, true), open("""{"t":"open","who":3,"on":true}"""))
+        assertEquals(Members.Open(3, false), open("""{"t":"open","who":3,"on":false}"""))
+    }
+
+    @Test fun aMalformedOpenIsIgnored() {
+        assertNull(open("""{"t":"open","on":true}"""))
+        assertNull(open("""{"t":"open","who":"3","on":true}"""))
+        assertNull(open("""{"t":"open","who":3}"""))
+        assertNull(open("""{"t":"open","who":3,"on":"yes"}"""))
+    }
+
+    private fun end(s: String) = Members.end(JSONObject(s))
+
+    @Test fun anEndYieldIsReadAsAnyReason() {
+        assertEquals(Members.End(1, "yield"), end("""{"t":"end","who":1,"reason":"yield"}"""))
+        assertEquals(Members.End(1, "end"), end("""{"t":"end","who":1,"reason":"end"}"""))
+        assertEquals(Members.End(1, "some-later-reason"), end("""{"t":"end","who":1,"reason":"some-later-reason"}"""))
+        assertEquals(Members.End(1, ""), end("""{"t":"end","who":1}"""))
+        assertNull(end("""{"t":"end","reason":"yield"}"""))
+    }
 }

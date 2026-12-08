@@ -85,7 +85,19 @@ class ChannelClient(
          * it; any other Radio ignores it, as it would an unknown message.
          */
         fun onElsewhere(m: JSONObject) {}
+        /**
+         * A Member went open, or stopped being open (`open`, RFC 0012, #654), this Radio included.
+         * Who was open at the join is [joinedOpen], read in [onJoined]. Feed both to [WhosOn].
+         */
+        fun onOpen(who: Int, on: Boolean) {}
     }
+
+    /**
+     * The Members the last `joined` listed as open (RFC 0012), for [Events.onJoined] to pass to
+     * [WhosOn.joined]; [Events.onOpen] says what changes after. Main thread only.
+     */
+    var joinedOpen: Set<Int> = emptySet()
+        private set
 
     /** The Channel's Transcribe / Private mode, from `joined` and `private` (#124). Main thread only. */
     val mode = ChannelMode()
@@ -415,6 +427,7 @@ class ChannelClient(
                 if (members.size < listed) Log.w(TAG, "joined: read ${members.size} Members from $listed entries; the others aren't {id, name} or repeat an id")
                 mode.joined(ChannelMode.fromJoined(m))
                 paused.joined() // if the Account is still paused, a `paused` follows `transcripts`
+                joinedOpen = Members.joinedOpen(m)
                 events.onJoined(you, members, Members.talking(m))
             }
             "member" -> Members.member(m)?.let { events.onMember(it.id, it.name, it.present) }
@@ -451,13 +464,18 @@ class ChannelClient(
             "channels" -> events.onListChanged("the Channel list changed") // RFC 0004: fetch it again
             "elsewhere" -> events.onElsewhere(m)
             "replay" -> Log.i(TAG, "Replay: ${m.optInt("frames")} kept Frames" + if (m.has("name")) " of ${m.optString("name")}'s Turn" else "")
+            "open" -> Members.open(m)?.let {
+                Log.i(TAG, "Member ${it.who} is ${if (it.on) "open" else "not open"}")
+                events.onOpen(it.who, it.on)
+            } ?: ignored(m, "without an integer who and a boolean on")
+            // Any reason, `yield` (RFC 0012) included, reaches onEnd as it is.
             "end" -> {
-                val who = Members.who(m) ?: return ignored(m, "without an integer who")
+                val (who, reason) = Members.end(m) ?: return ignored(m, "without an integer who")
                 if (who == you) {
                     turn.endedByService()
                     own.ended() // ended by the service; after our own `end` nothing is left
                 }
-                events.onEnd(who, m.optString("reason"))
+                events.onEnd(who, reason)
             }
             else -> Unit // unknown types are ignored, so later versions can add them
         }

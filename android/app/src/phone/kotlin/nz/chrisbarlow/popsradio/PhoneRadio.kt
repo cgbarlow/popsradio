@@ -44,6 +44,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         fun note(text: String?)
         /** Private or Transcribe was turned on: the banner. */
         fun modeFlipped()
+        /** Another Member went open or closed: "Pop opened the Channel", for [WhosOn.NOTICE_MS] (#654). */
+        fun openNoticed()
         /** The person left the Channel: the screen goes too. */
         fun left()
         /** The sign-in beneath the Pairing code, or the signed-in Radio's "no Channels" line, changed (#435). */
@@ -690,7 +692,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         onChannel.joined(); dropNote = null
         scheduleGraceOver()
         this.you = you
-        whosOn.joined(you, members, talking)
+        whosOn.joined(you, members, talking, client?.joinedOpen.orEmpty())
         known.putAll(members)
         Log.i(TAG, "On #$channel as ${members[you] ?: you}, with ${members.size} on")
         refresh()
@@ -700,6 +702,15 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         whosOn.member(id, name, present)
         if (present) known[id] = name
         refresh()
+    }
+
+    // Another Member open (RFC 0012, docs/client-behaviour.md "Open mode", #654): "Pop · OPEN"
+    // in who's on, READY's "Pop is open", and "Pop opened the Channel" for 5 s.
+    override fun onOpen(who: Int, on: Boolean) {
+        val noticed = whosOn.opened(who, on, SystemClock.elapsedRealtime())
+        Log.i(TAG, "${known[who] ?: who} is ${if (on) "open" else "not open"}")
+        refresh()
+        if (noticed) screen?.openNoticed()
     }
 
     override fun onGranted() {
