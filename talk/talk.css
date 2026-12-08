@@ -123,6 +123,7 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #settings button.quiet { font: inherit; font-weight: 600; padding: 0.25rem 0; min-height: 44px; border: 0; background: none; color: inherit; text-decoration: underline; cursor: pointer; }
 #settings button.quiet[hidden] { display: none; }
 #settings .small { text-align: left; }
+#turns-portal { color: inherit; }
 #settings-close { width: 100%; font: inherit; font-weight: 700; font-size: 1.1rem; min-height: 44px; padding: 0.6rem; border: 0; border-radius: 0.8rem; background: #e86a1c; color: #fff; cursor: pointer; }
 /* Notifications (#482): a paired Radio's one notify setting, in settings. */
 #notify-box { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }

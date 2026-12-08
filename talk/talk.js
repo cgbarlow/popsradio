@@ -31,27 +31,28 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio, STATES } from "./talk-radio.js?v=691";
-import { createPlayer } from "./talk-player.js?v=691";
-import { openMic } from "./talk-mic.js?v=691";
-import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=691";
-import { mergeLines, timeOf, who } from "./talk-log.js?v=691";
-import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=691";
-import { safeBase, CODEC_PCM } from "./talk-wire.js?v=691";
-import { privateChip } from "./talk-private.js?v=691";
-import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=691";
-import { opusCodecs } from "./talk-opus.js?v=691";
-import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=691";
-import { browserModel } from "./talk-model.js?v=691";
-import { idbStore } from "./talk-key.js?v=691";
-import { qrSvg } from "./talk-qr.js?v=691";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=691";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=691";
-import { Notifier } from "./talk-notify.js?v=691";
-import { named, fill } from "./talk-names.js?v=691";
-import { leftLine } from "./talk-countdown.js?v=691";
-import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS, OpenSwitch, talkWords } from "./talk-open.js?v=691";
-import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=691";
+import { Radio, STATES } from "./talk-radio.js?v=692";
+import { createPlayer } from "./talk-player.js?v=692";
+import { openMic } from "./talk-mic.js?v=692";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=692";
+import { mergeLines, timeOf, who } from "./talk-log.js?v=692";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=692";
+import { safeBase, CODEC_PCM } from "./talk-wire.js?v=692";
+import { privateChip } from "./talk-private.js?v=692";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=692";
+import { opusCodecs } from "./talk-opus.js?v=692";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=692";
+import { browserModel } from "./talk-model.js?v=692";
+import { idbStore } from "./talk-key.js?v=692";
+import { qrSvg } from "./talk-qr.js?v=692";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=692";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=692";
+import { Notifier } from "./talk-notify.js?v=692";
+import { named, fill } from "./talk-names.js?v=692";
+import { leftLine } from "./talk-countdown.js?v=692";
+import { placeLine, nextLine, waitingLine, turnsSetting } from "./talk-line.js?v=692";
+import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS, OpenSwitch, talkWords } from "./talk-open.js?v=692";
+import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=692";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -379,6 +380,27 @@ function noticeTone() {
   });
 }
 
+/**
+ * The Line's sounds (RFC 0013, #692): "in-line", one soft tick on landing in the Line, never the
+ * busy tone; "chirp", the squelch chirp on granted from it, the cue to talk (core/sounds.h's
+ * 1000 Hz for 60 ms).
+ */
+function lineTone(kind) {
+  const ctx = audio?.ctx;
+  if (ctx?.state !== "running") return;
+  const [hz, secs, gain] = kind === "chirp" ? [1000, 0.06, 0.15] : [1400, 0.02, 0.05];
+  const at = ctx.currentTime;
+  const note = new OscillatorNode(ctx, { frequency: hz });
+  const level = new GainNode(ctx, { gain: 0 });
+  level.gain.setValueAtTime(0, at);
+  level.gain.linearRampToValueAtTime(gain, at + 0.005);
+  level.gain.setValueAtTime(gain, at + secs - 0.005);
+  level.gain.linearRampToValueAtTime(0, at + secs);
+  note.connect(level).connect(ctx.destination);
+  note.start(at);
+  note.stop(at + secs + 0.01);
+}
+
 /** Called inside the Join tap, so the browser lets audio start. */
 function startAudio() {
   if (!audio) {
@@ -458,7 +480,7 @@ let pairing = null;
 // IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
 // Its ?v= is talk.html's, as every module's is (#625): node talk/module-versions.mjs bumps it.
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const SW_URL = new URL("../talk-sw.js?v=691", import.meta.url);
+const SW_URL = new URL("../talk-sw.js?v=692", import.meta.url);
 const notifier = canNotify
   ? new Notifier({
     service,
@@ -902,7 +924,7 @@ function join() {
   const c = sending();
   console.info(`talk: sending codec ${c} (${c === CODEC_OPUS ? "Opus" : "raw PCM"}); playing codec 0${opus.makeDecoder ? " and codec 1" : " only: this browser can't decode Opus"}`);
   $("flip").textContent = "";
-  const common = { base, token, gate, source: microphone.source, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onNote: addNote, onPrivate: flipped, onOpen: opened, onSay: speak };
+  const common = { base, token, gate, source: microphone.source, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onNote: addNote, onPrivate: flipped, onOpen: opened, onSay: speak, onTone: lineTone };
   if (paired) {
     const ref = paired.ref;
     store.set("ref", ref);
@@ -1042,10 +1064,12 @@ function render(v) {
   const count = v.state === "TALKING" ? v.countdown : null;
   $("count").hidden = count == null;
   $("count").textContent = count ?? "";
-  // LISTENING: the Talker, with the seconds left. READY: who is open, "Pop is open" (RFC 0012, #651).
-  const talker = v.countdown != null ? leftLine(v.talkerName, v.countdown) : named`${v.talkerName}`;
+  // LISTENING: the Talker, with the seconds left ("Pop · OPEN · 8 s left" while open). READY:
+  // who is open, "Pop is open" (RFC 0012, #651).
+  const talkerOpen = v.members.some((m) => m.id === v.talker && m.open);
+  const talker = v.countdown != null ? leftLine(v.talkerName, v.countdown, talkerOpen) : named`${v.talkerName}`;
   fill($("who"), v.state === "LISTENING" && v.talkerName ? talker : v.state === "READY" ? readyLine(v.members) ?? "" : "");
-  let detail = v.closed ? "" : v.note || microphone.problem; // closed: never a reason
+  let detail = v.closed ? "" : turnsLine(v) || v.note || microphone.problem; // closed: never a reason
   if (debug && v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
   fill($("detail"), detail);
   // Each name in a <bdi> (#559), so a right-to-left name can't reorder the line.
@@ -1066,7 +1090,7 @@ function render(v) {
   fill($("open-band"), open.showing ? ["OPEN · ", ...named`#${v.channel}`] : "");
   $("open-switch").setAttribute("aria-checked", String(open.on));
   $("open-switch").disabled = !v.you && !open.on; // off the Channel it would go nowhere; at OPEN it can always go back
-  $("talk").textContent = talkWords(open);
+  $("talk").textContent = v.inLine ? "IN LINE" : talkWords(open); // waiting in the Line (RFC 0013)
   if (v.paused !== paused) {
     paused = v.paused;
     drawLog();
@@ -1081,6 +1105,18 @@ function render(v) {
     if (m.id === v.talker && !m.you) li.classList.add("talking");
     return li;
   }));
+}
+
+/**
+ * The Line's line beneath the word (RFC 0013, #692): ours, "You're next. Keep holding"; a change
+ * of Taking turns for 5 s; LISTENING's "Next: Bob, Cat"; the Talker's "Bob is waiting".
+ */
+function turnsLine(v) {
+  if (v.place && v.inLine) return placeLine(v.place); // waiting, its place matters most
+  if (v.turnsNotice) return v.turnsNotice;
+  if (v.state === "LISTENING") return nextLine(v.lineNames ?? []);
+  if (v.state === "TALKING") return waitingLine(v.lineNames ?? []);
+  return null;
 }
 
 // Hold to talk: mouse, touch or pen on the button, or the space bar. With the microphone not
@@ -1201,6 +1237,9 @@ function drawSettings() {
   $("signed-in").hidden = !signedIn;
   $("signed-in-line").textContent = signedIn ? signedInLine(signedIn) : "";
   $("log-out-line").hidden = !paired || !!signedIn; // signed in, Sign out is the way out; by name, nothing to log out of
+  // Taking turns (RFC 0013): read only here; an Owner or Admin changes it in the Portal.
+  $("turns-line").hidden = !view?.you;
+  $("turns-setting").textContent = view?.you ? turnsSetting(view.turns) : "";
   $("version").textContent = `Version ${VERSION ?? "unknown"}`;
 }
 

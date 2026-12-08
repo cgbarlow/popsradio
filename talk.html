@@ -10,8 +10,8 @@
 <!-- ?v=: bump when anything in talk/ or talk-sw.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page.
      Every module imports the next with this same ?v= (#625), so a deploy loads as one set:
      node talk/module-versions.mjs talk.html <new> bumps them all, and talk/module-versions.test.mjs checks it. -->
-<link rel="stylesheet" href="talk/talk.css?v=691">
-<script type="module" src="talk/talk.js?v=691"></script>
+<link rel="stylesheet" href="talk/talk.css?v=692">
+<script type="module" src="talk/talk.js?v=692"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -108,6 +108,8 @@
       <!-- Logging out of this Radio (#595): a paired Radio that isn't signed in. Paired by code,
            only an Admin removes it from the Account, so this browser forgets its key. -->
       <p id="log-out-line" hidden><button id="log-out" class="quiet" type="button">Log out of this Radio</button></p>
+      <!-- Taking turns (RFC 0013, #692): the Channel's, read only; the Portal changes it. -->
+      <p id="turns-line" hidden><span id="turns-setting"></span><br><a id="turns-portal" class="small" href="portal/#channels">An Owner or Admin can change this in the Portal</a></p>
       <p id="version" class="small"></p>
       <button id="settings-close" type="button" autofocus>Done</button>
     </dialog>
