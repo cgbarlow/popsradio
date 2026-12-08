@@ -1,5 +1,5 @@
-/* Host tests for core/turns and the Line in core/ptt (RFC 0013): the Turn's countdown, Taking turns,
- * and waiting in the Line: make -C core test */
+/* Host tests for core/turns and the Line in core/ptt (RFC 0013 and 0014): the Turn's countdown, Taking
+ * turns, tapping to line up, and your turn: make -C core test */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -297,16 +297,16 @@ static void test_place_line(void) {
     pr_turns t = joined(JOINED_LINE_UP, 0);
     assert(strcmp(place_line(&t, 64), "") == 0);
     rd(&t, "{\"t\":\"line\",\"order\":[2,5]}", 0);
-    assert(strcmp(place_line(&t, 64), "You're next. Keep holding") == 0);
-    assert(strcmp(place_line(&t, 18), "You're next. K" ELLIPSIS) == 0);
+    assert(strcmp(place_line(&t, 64), "You're next") == 0);
+    assert(strcmp(place_line(&t, 11), "You're" ELLIPSIS) == 0);
     rd(&t, "{\"t\":\"line\",\"order\":[5,2]}", 0);
-    assert(strcmp(place_line(&t, 64), "You're 2nd in line. Keep holding") == 0);
+    assert(strcmp(place_line(&t, 64), "You're 2nd in line") == 0);
     rd(&t, "{\"t\":\"line\",\"order\":[5,3,2]}", 0);
-    assert(strcmp(place_line(&t, 64), "You're 3rd in line. Keep holding") == 0);
+    assert(strcmp(place_line(&t, 64), "You're 3rd in line") == 0);
     rd(&t, "{\"t\":\"line\",\"order\":[5,3,1,2]}", 0);
-    assert(strcmp(place_line(&t, 64), "You're 4th in line. Keep holding") == 0);
+    assert(strcmp(place_line(&t, 64), "You're 4th in line") == 0);
     rd(&t, "{\"t\":\"line\",\"order\":[5,3,1,4,2]}", 0);
-    assert(strcmp(place_line(&t, 64), "You're 5th in line. Keep holding") == 0);
+    assert(strcmp(place_line(&t, 64), "You're 5th in line") == 0);
     assert(strcmp(place_line(&t, 0), "") == 0);
 }
 
@@ -366,31 +366,148 @@ static pr_ptt listening(void) {
     return p;
 }
 
-static void test_ptt_waits_in_the_line_and_is_granted(void) {
+static void test_ptt_tap_joins_and_letting_go_stays(void) {
     pr_ptt p = listening();
-    /* No capture while it waits. */
+    /* A PUSH Radio acts on the press. No capture while it waits. */
     EV(p, DOWN, ACTS(PR_ACT_SEND_FLOOR, PR_ACT_FLOOR_LINE));
     assert(p.state == PR_IN_LINE && !p.lined);
+    /* Letting go stays in the Line: nothing is sent. */
+    EV(p, UP, NONE);
+    assert(p.state == PR_IN_LINE && !p.held);
     /* Its own id in `line` is the answer: one soft tick, no busy tone. */
     EV(p, IN_LINE, PR_ACT_IN_LINE_TONE);
     assert(p.state == PR_IN_LINE && p.lined && !p.next);
     EV(p, IN_LINE, NONE); /* once */
     EV(p, NEXT_IN_LINE, NONE);
     assert(p.next);
-    /* The Turn ends: next in the Line, so no roger, and the chirp follows. */
+    /* The Turn ends: next in the Line, so no roger, and the chirps follow. */
     EV(p, END_OTHER, NONE);
     assert(p.state == PR_IN_LINE);
-    EV(p, GRANTED, ACTS(PR_ACT_START_CAPTURE, PR_ACT_FLUSH_PREROLL, PR_ACT_CHIRP));
+}
+
+static void test_ptt_second_tap_leaves_with_end(void) {
+    pr_ptt p = listening();
+    pr_ptt_event(&p, PR_EV_DOWN);
+    pr_ptt_event(&p, PR_EV_UP);
+    pr_ptt_event(&p, PR_EV_NEXT_IN_LINE);
+    /* The next press leaves the Line, quietly, on the press. */
+    EV(p, DOWN, PR_ACT_SEND_END);
+    assert(p.state == PR_LISTENING && !p.lined && !p.next);
+    EV(p, UP, NONE);
+    assert(p.state == PR_LISTENING);
+    EV(p, NOT_IN_LINE, NONE);
+    /* A `granted` that crossed its `end` is the service's to end: nothing here. */
+    EV(p, GRANTED, NONE);
+    EV(p, YOUR_TURN, NONE);
+    assert(p.state == PR_LISTENING);
+    EV(p, END_OTHER, PR_ACT_ROGER);
+    assert(p.state == PR_READY);
+
+    /* A tap before the service answered, then another, leaves too. */
+    p = listening();
+    pr_ptt_event(&p, PR_EV_DOWN);
+    pr_ptt_event(&p, PR_EV_UP);
+    EV(p, DOWN, PR_ACT_SEND_END);
+    assert(p.state == PR_LISTENING);
+    EV(p, IN_LINE, NONE); /* the `line` sent before its `end` arrived */
+    assert(p.state == PR_LISTENING);
+}
+
+static void test_ptt_held_throughout_talks_at_once(void) {
+    pr_ptt p = listening();
+    pr_ptt_event(&p, PR_EV_DOWN);
+    pr_ptt_event(&p, PR_EV_NEXT_IN_LINE);
+    pr_ptt_event(&p, PR_EV_END_OTHER);
+    /* Your turn, with the button down: two chirps, and it captures at once, the Pre-roll afresh. */
+    EV(p, YOUR_TURN, ACTS(PR_ACT_START_CAPTURE, PR_ACT_FLUSH_PREROLL, PR_ACT_CHIRP_TWICE));
     assert(p.state == PR_TALKING && !p.lined && !p.next);
     EV(p, NOT_IN_LINE, NONE); /* the `line` with the rest, after `granted` */
     assert(p.state == PR_TALKING);
     EV(p, UP, ACTS(PR_ACT_STOP_CAPTURE, PR_ACT_SEND_END));
     assert(p.state == PR_READY);
+
+    /* From a service built to RFC 0013, with no `within`: one chirp, as any grant. */
+    p = listening();
+    pr_ptt_event(&p, PR_EV_DOWN);
+    pr_ptt_event(&p, PR_EV_NEXT_IN_LINE);
+    pr_ptt_event(&p, PR_EV_END_OTHER);
+    EV(p, GRANTED, ACTS(PR_ACT_START_CAPTURE, PR_ACT_FLUSH_PREROLL, PR_ACT_CHIRP));
+    assert(p.state == PR_TALKING);
+}
+
+/* Tapped into the Line, let go, and next: the Turn ends and it is this Radio's turn. */
+static pr_ptt your_turn(void) {
+    pr_ptt p = listening();
+    pr_ptt_event(&p, PR_EV_DOWN);
+    pr_ptt_event(&p, PR_EV_UP);
+    pr_ptt_event(&p, PR_EV_NEXT_IN_LINE);
+    pr_ptt_event(&p, PR_EV_END_OTHER);
+    /* Two chirps, and "Your turn: hold to talk". Nothing captured until a press. */
+    EV(p, YOUR_TURN, PR_ACT_CHIRP_TWICE);
+    assert(p.state == PR_YOUR_TURN && !p.lined && !p.next);
+    EV(p, NOT_IN_LINE, NONE);
+    EV(p, UP, NONE);
+    assert(p.state == PR_YOUR_TURN);
+    return p;
+}
+
+static void test_ptt_press_within_the_window(void) {
+    pr_ptt p = your_turn();
+    /* A press within the window captures and sends live: its Frames go from the press. */
+    EV(p, DOWN, ACTS(PR_ACT_START_CAPTURE, PR_ACT_FLUSH_PREROLL));
+    assert(p.state == PR_TALKING);
+    EV(p, UP, ACTS(PR_ACT_STOP_CAPTURE, PR_ACT_SEND_END));
+    assert(p.state == PR_READY);
+    EV(p, END_MINE, NONE); /* the service's echo of its `end` */
+    assert(p.state == PR_READY);
+
+    /* A press that crossed the service's `end`: the Turn is cut, as any. */
+    p = your_turn();
+    pr_ptt_event(&p, PR_EV_DOWN);
+    EV(p, END_MINE, PR_ACT_STOP_CAPTURE);
+    assert(p.state == PR_READY);
+}
+
+static void test_ptt_missed_window(void) {
+    /* The service ends the Turn with `silence`: "Missed your turn", with no sound, and READY. */
+    pr_ptt p = your_turn();
+    EV(p, END_MINE, PR_ACT_MISSED_TURN);
+    assert(p.state == PR_READY);
+    EV(p, OTHER_TALKING, NONE); /* the next in the Line is granted */
+    assert(p.state == PR_LISTENING);
+    /* A tap joins again at the back. */
+    EV(p, DOWN, ACTS(PR_ACT_SEND_FLOOR, PR_ACT_FLOOR_LINE));
+    assert(p.state == PR_IN_LINE);
+
+    /* Its own count runs out first: the same, and nothing sent. Then the service's `end` is nothing. */
+    p = your_turn();
+    EV(p, WINDOW_PASSED, PR_ACT_MISSED_TURN);
+    assert(p.state == PR_READY);
+    EV(p, END_MINE, NONE);
+    EV(p, WINDOW_PASSED, NONE);
+    assert(p.state == PR_READY);
+
+    /* The link drops in the window: nothing to stop. */
+    p = your_turn();
+    EV(p, LINK_DOWN, NONE);
+    assert(p.state == PR_NO_LINK);
+
+    /* A service that doesn't send `within` yet: granted from the Line with the button up sends `end`
+     * at once, so the next is granted, and shows "Missed your turn". */
+    p = listening();
+    pr_ptt_event(&p, PR_EV_DOWN);
+    pr_ptt_event(&p, PR_EV_UP);
+    pr_ptt_event(&p, PR_EV_NEXT_IN_LINE);
+    pr_ptt_event(&p, PR_EV_END_OTHER);
+    EV(p, GRANTED, ACTS(PR_ACT_SEND_END, PR_ACT_MISSED_TURN));
+    assert(p.state == PR_READY && !p.lined);
+    EV(p, END_MINE, NONE);
 }
 
 static void test_ptt_behind_in_the_line_hears_the_roger(void) {
     pr_ptt p = listening();
     pr_ptt_event(&p, PR_EV_DOWN);
+    pr_ptt_event(&p, PR_EV_UP);
     EV(p, IN_LINE, PR_ACT_IN_LINE_TONE);
     /* Another is granted from the Line ahead of it. */
     EV(p, END_OTHER, PR_ACT_ROGER);
@@ -398,24 +515,7 @@ static void test_ptt_behind_in_the_line_hears_the_roger(void) {
     EV(p, NEXT_IN_LINE, NONE);
     assert(p.state == PR_IN_LINE && p.next);
     EV(p, END_OTHER, NONE);
-    EV(p, GRANTED, ACTS(PR_ACT_START_CAPTURE, PR_ACT_FLUSH_PREROLL, PR_ACT_CHIRP));
-}
-
-static void test_ptt_letting_go_leaves_the_line(void) {
-    pr_ptt p = listening();
-    pr_ptt_event(&p, PR_EV_DOWN);
-    pr_ptt_event(&p, PR_EV_NEXT_IN_LINE);
-    EV(p, UP, PR_ACT_SEND_END); /* quietly */
-    assert(p.state == PR_LISTENING && !p.lined && !p.next);
-    EV(p, NOT_IN_LINE, NONE);
-    /* A `granted` that crossed its `end` is the service's to end: nothing here. */
-    EV(p, GRANTED, NONE);
-    assert(p.state == PR_LISTENING);
-    /* Letting go before the service answered leaves too. */
-    pr_ptt_event(&p, PR_EV_DOWN);
-    EV(p, UP, PR_ACT_SEND_END);
-    assert(p.state == PR_LISTENING);
-    EV(p, END_OTHER, PR_ACT_ROGER);
+    EV(p, YOUR_TURN, PR_ACT_CHIRP_TWICE);
 }
 
 static void test_ptt_line_full_is_denied(void) {
@@ -426,6 +526,12 @@ static void test_ptt_line_full_is_denied(void) {
     EV(p, END_OTHER, PR_ACT_ROGER);
     EV(p, UP, NONE);
     assert(p.state == PR_READY);
+    /* A tap already let go: the busy tone, and back to LISTENING, as a short press denied. */
+    p = listening();
+    pr_ptt_event(&p, PR_EV_DOWN);
+    pr_ptt_event(&p, PR_EV_UP);
+    EV(p, DENIED, PR_ACT_BUSY);
+    assert(p.state == PR_LISTENING);
     /* Denied after waiting: the Channel became Break in. */
     p = listening();
     pr_ptt_event(&p, PR_EV_DOWN);
@@ -450,15 +556,15 @@ static void test_ptt_press_on_a_free_floor_is_lined_by_a_race(void) {
     EV(p, END_OTHER, PR_ACT_ROGER);
     EV(p, OTHER_TALKING, NONE);
 
-    /* Let go before the `line` came: the Pre-roll goes and it leaves the Line. */
+    /* Let go before the `line` came: the Pre-roll goes, and it stays in the Line, as a tap. */
     pr_ptt_init(&p);
     pr_ptt_line_up(&p, true);
     pr_ptt_event(&p, PR_EV_LINK_UP);
     pr_ptt_event(&p, PR_EV_DOWN);
     EV(p, UP, PR_ACT_STOP_CAPTURE);
     EV(p, OTHER_TALKING, NONE);
-    EV(p, NEXT_IN_LINE, ACTS(PR_ACT_DISCARD_PREROLL, PR_ACT_SEND_END));
-    assert(p.state == PR_LISTENING && !p.lined);
+    EV(p, NEXT_IN_LINE, ACTS(PR_ACT_DISCARD_PREROLL, PR_ACT_IN_LINE_TONE));
+    assert(p.state == PR_IN_LINE && p.lined && p.next);
 }
 
 static void test_ptt_a_line_before_its_floor_arrived_means_nothing(void) {
@@ -472,6 +578,13 @@ static void test_ptt_a_line_before_its_floor_arrived_means_nothing(void) {
     assert(p.state == PR_WAIT);
     EV(p, UP, NONE);
     assert(p.state == PR_LISTENING);
+    /* Let go already: straight back, with no WAIT to let go of. */
+    p = listening();
+    pr_ptt_event(&p, PR_EV_DOWN);
+    pr_ptt_event(&p, PR_EV_UP);
+    pr_ptt_event(&p, PR_EV_IN_LINE);
+    EV(p, NOT_IN_LINE, NONE);
+    assert(p.state == PR_LISTENING && !p.lined);
 }
 
 static void test_ptt_granted_before_the_line(void) {
@@ -499,13 +612,98 @@ static void test_ptt_break_in_is_as_before(void) {
     assert(p.state == PR_REQUESTING);
     EV(p, DENIED, ACTS(PR_ACT_STOP_CAPTURE, PR_ACT_DISCARD_PREROLL, PR_ACT_BUSY));
     assert(p.state == PR_WAIT);
-    /* A stray `line` is nothing outside the Line. */
+    /* A stray `line` is nothing outside the Line, and neither is a window passing. */
     EV(p, IN_LINE, NONE);
     EV(p, NEXT_IN_LINE, NONE);
+    EV(p, WINDOW_PASSED, NONE);
     assert(p.state == PR_WAIT);
+    EV(p, UP, NONE);
+    EV(p, END_OTHER, PR_ACT_ROGER);
+    assert(p.state == PR_READY);
+    /* A press and let go on a free Floor: granted, and it sends its Pre-roll and `end`, as before. */
+    EV(p, DOWN, ACTS(PR_ACT_SEND_FLOOR, PR_ACT_START_CAPTURE));
+    EV(p, UP, PR_ACT_STOP_CAPTURE);
+    EV(p, GRANTED, ACTS(PR_ACT_FLUSH_PREROLL, PR_ACT_SEND_END));
+    assert(p.state == PR_READY);
 }
 
-/* ---- RFC 0013's example, from Bob's Radio */
+/* ---- your turn, in core/turns */
+
+static void test_within_in_granted(void) {
+    pr_turns t = joined(JOINED_LINE_UP, 0);
+    assert(pr_turns_window(&t, 0) == 0);
+    assert(rd(&t, "{\"t\":\"granted\",\"limit\":60000,\"within\":5000}", 1000) == PR_TURNS_ACT_TURN);
+    assert(t.mine && t.window && pr_turns_grant_event(&t) == PR_EV_YOUR_TURN);
+    /* The seconds left in the window, rounded up. */
+    assert(pr_turns_window(&t, 1000) == 5);
+    assert(pr_turns_window(&t, 2000) == 4);
+    assert(pr_turns_window(&t, 2001) == 4);
+    assert(pr_turns_window(&t, 5999) == 1);
+    assert(pr_turns_window(&t, 6000) == 0); /* passed: send ptt PR_EV_WINDOW_PASSED */
+    assert(pr_turns_window(&t, 9000) == 0);
+    assert(pr_turns_countdown(&t, 51000) == 10); /* the limit counts from the grant, as ever */
+    /* `end` closes it. */
+    rd(&t, "{\"t\":\"end\",\"who\":2,\"reason\":\"silence\"}", 4000);
+    assert(!t.window && pr_turns_window(&t, 4000) == 0);
+
+    /* No `within`, or one that isn't a whole number from 0 to a day: a plain grant. */
+    static const char *const plain[] = {
+        "{\"t\":\"granted\",\"limit\":60000}",
+        "{\"t\":\"granted\",\"limit\":60000,\"within\":-1}",
+        "{\"t\":\"granted\",\"limit\":60000,\"within\":1.5}",
+        "{\"t\":\"granted\",\"limit\":60000,\"within\":\"5000\"}",
+        "{\"t\":\"granted\",\"limit\":60000,\"within\":null}",
+        "{\"t\":\"granted\",\"limit\":60000,\"within\":86400001}",
+    };
+    for (size_t i = 0; i < sizeof plain / sizeof plain[0]; i++) {
+        rd(&t, plain[i], 0);
+        assert(t.mine && !t.window && pr_turns_window(&t, 0) == 0 && pr_turns_grant_event(&t) == PR_EV_GRANTED);
+    }
+    /* Another's Turn has no window here. */
+    rd(&t, "{\"t\":\"granted\",\"within\":5000}", 0);
+    rd(&t, "{\"t\":\"talking\",\"who\":1,\"within\":5000}", 0);
+    assert(!t.window && pr_turns_window(&t, 0) == 0);
+    /* Across the clock wrapping. */
+    uint32_t now = UINT32_MAX - 1000;
+    rd(&t, "{\"t\":\"granted\",\"within\":5000}", now);
+    assert(pr_turns_window(&t, now + 2500) == 3 && pr_turns_window(&t, now + 5000) == 0);
+    /* The link going down closes it. */
+    pr_turns_link_down(&t);
+    assert(pr_turns_window(&t, now) == 0);
+}
+
+static const char *your_turn_line(const pr_turns *t, uint32_t now, size_t cap) {
+    LINE_FN(pr_turns_your_turn_line, t, now);
+    return out;
+}
+static const char *missed_line(pr_turns *t, uint32_t now, size_t cap) {
+    LINE_FN(pr_turns_missed_show, t, now);
+    return out;
+}
+
+static void test_your_turn_and_missed_lines(void) {
+    pr_turns t = joined(JOINED_LINE_UP, 0);
+    assert(strcmp(your_turn_line(&t, 0, 64), "") == 0);
+    rd(&t, "{\"t\":\"granted\",\"limit\":60000,\"within\":5000}", 1000);
+    assert(strcmp(your_turn_line(&t, 1000, 64), "Your turn: hold to talk") == 0);
+    assert(strcmp(your_turn_line(&t, 1000, 15), "Your turn:" ELLIPSIS) == 0);
+    assert(strcmp(your_turn_line(&t, 1000, 0), "") == 0);
+    assert(strcmp(your_turn_line(&t, 6000, 64), "") == 0); /* the window has passed */
+
+    /* "Missed your turn" for 5 s, from when core/ptt said PR_ACT_MISSED_TURN. */
+    assert(strcmp(missed_line(&t, 6000, 64), "") == 0);
+    pr_turns_missed(&t, 6000);
+    assert(strcmp(missed_line(&t, 6000, 64), "Missed your turn") == 0);
+    assert(strcmp(missed_line(&t, 10999, 64), "Missed your turn") == 0);
+    assert(strcmp(missed_line(&t, 11000, 64), "") == 0);
+    assert(strcmp(missed_line(&t, 6000, 64), "") == 0); /* and gone */
+    /* A `joined` takes it down. */
+    pr_turns_missed(&t, 12000);
+    rd(&t, JOINED_LINE_UP, 12100);
+    assert(strcmp(missed_line(&t, 12100, 64), "") == 0);
+}
+
+/* ---- the Overline example, from Bob's Radio */
 
 static void test_the_example_turn(void) {
     pr_turns t;
@@ -521,30 +719,43 @@ static void test_the_example_turn(void) {
     /* Ann holds the Floor. */
     rd(&t, "{\"t\":\"talking\",\"who\":1,\"limit\":60000}", 0);
     EV(p, OTHER_TALKING, NONE);
-    /* Bob presses. */
+    /* Bob taps, and lets go. */
     EV(p, DOWN, ACTS(PR_ACT_SEND_FLOOR, PR_ACT_FLOOR_LINE));
+    EV(p, UP, NONE);
     assert(rd(&t, "{\"t\":\"line\",\"order\":[2]}", 1000) == PR_TURNS_ACT_LINE);
     assert(pr_ptt_event(&p, pr_turns_ptt_event(&t)) == PR_ACT_IN_LINE_TONE);
-    assert(strcmp(place_line(&t, 64), "You're next. Keep holding") == 0);
-    /* Cat presses. */
-    rd(&t, "{\"t\":\"line\",\"order\":[2,3]}", 2000);
+    assert(strcmp(place_line(&t, 64), "You're next") == 0);
+    /* Pop taps. */
+    rd(&t, "{\"t\":\"line\",\"order\":[2,4]}", 2000);
     assert(pr_ptt_event(&p, pr_turns_ptt_event(&t)) == NONE);
-    assert(strcmp(next_line(&t, &m, 64), "Next: Cat") == 0);
+    assert(strcmp(next_line(&t, &m, 64), "Next: Pop") == 0);
     assert(pr_turns_countdown(&t, 52000) == 8);
-    assert(strcmp(left_line(&t, &m, 52000, 64), "Ann 8 s left") != 0); /* with the dot */
     assert(strcmp(left_line(&t, &m, 52000, 64), "Ann " DOT " 8 s left") == 0);
-    /* Ann lets go: `end`, then Bob is granted, then the Line is Cat. */
+    /* Ann lets go: `end`, then Bob's turn, then the Line is Pop. */
     rd(&t, "{\"t\":\"end\",\"who\":1,\"reason\":\"end\"}", 53000);
-    EV(p, END_OTHER, NONE); /* no roger: the chirp is next */
-    assert(pr_turns_countdown(&t, 53000) == 0);
-    rd(&t, "{\"t\":\"granted\",\"limit\":60000}", 53000);
-    EV(p, GRANTED, ACTS(PR_ACT_START_CAPTURE, PR_ACT_FLUSH_PREROLL, PR_ACT_CHIRP));
-    rd(&t, "{\"t\":\"line\",\"order\":[3]}", 53000);
+    EV(p, END_OTHER, NONE); /* no roger: the chirps are next */
+    rd(&t, "{\"t\":\"granted\",\"limit\":60000,\"within\":5000}", 53000);
+    assert(pr_ptt_event(&p, pr_turns_grant_event(&t)) == PR_ACT_CHIRP_TWICE);
+    rd(&t, "{\"t\":\"line\",\"order\":[4]}", 53000);
     EV(p, NOT_IN_LINE, NONE);
-    assert(p.state == PR_TALKING);
-    assert(strcmp(waiting_line(&t, &m, 64), "Cat is waiting") == 0);
-    assert(pr_turns_countdown(&t, 103000) == 10);
-    assert(strcmp(left_line(&t, &m, 103000, 64), "") == 0); /* Bob's own: the big figures instead */
+    assert(p.state == PR_YOUR_TURN);
+    assert(strcmp(your_turn_line(&t, 53000, 64), "Your turn: hold to talk") == 0);
+    assert(pr_turns_window(&t, 53000) == 5);
+    assert(strcmp(waiting_line(&t, &m, 64), "Pop is waiting") == 0);
+    /* Bob has left the room. 5 seconds later the service ends it with `silence`. */
+    assert(pr_turns_window(&t, 58000) == 0);
+    rd(&t, "{\"t\":\"end\",\"who\":2,\"reason\":\"silence\"}", 58000);
+    assert(pr_ptt_event(&p, PR_EV_END_MINE) == PR_ACT_MISSED_TURN);
+    pr_turns_missed(&t, 58000);
+    assert(p.state == PR_READY);
+    assert(strcmp(missed_line(&t, 58000, 64), "Missed your turn") == 0);
+    /* Pop's turn: Bob listens. */
+    rd(&t, "{\"t\":\"talking\",\"who\":4,\"limit\":30000}", 58000);
+    EV(p, OTHER_TALKING, NONE);
+    rd(&t, "{\"t\":\"line\",\"order\":[]}", 58000);
+    EV(p, NOT_IN_LINE, NONE);
+    assert(p.state == PR_LISTENING && pr_turns_place(&t) == 0);
+    assert(strcmp(your_turn_line(&t, 58000, 64), "") == 0);
 }
 
 int main(void) {
@@ -562,15 +773,20 @@ int main(void) {
     test_line_message();
     test_place_line();
     test_next_and_waiting_lines();
-    test_ptt_waits_in_the_line_and_is_granted();
+    test_ptt_tap_joins_and_letting_go_stays();
+    test_ptt_second_tap_leaves_with_end();
+    test_ptt_held_throughout_talks_at_once();
+    test_ptt_press_within_the_window();
+    test_ptt_missed_window();
     test_ptt_behind_in_the_line_hears_the_roger();
-    test_ptt_letting_go_leaves_the_line();
     test_ptt_line_full_is_denied();
     test_ptt_press_on_a_free_floor_is_lined_by_a_race();
     test_ptt_a_line_before_its_floor_arrived_means_nothing();
     test_ptt_granted_before_the_line();
     test_ptt_link_drops_in_the_line();
     test_ptt_break_in_is_as_before();
+    test_within_in_granted();
+    test_your_turn_and_missed_lines();
     test_the_example_turn();
     puts("turns: all tests passed");
     return 0;

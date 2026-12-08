@@ -56,6 +56,17 @@ unsigned pr_ptt_event(pr_ptt *p, pr_event ev) {
             p->state = PR_REQUESTING;
             return PR_ACT_SEND_FLOOR | PR_ACT_START_CAPTURE | (p->line_up ? PR_ACT_FLOOR_LINE : 0);
         }
+        if (s == PR_IN_LINE) {
+            /* Another tap leaves the Line, quietly. */
+            unline(p);
+            p->state = idle(p);
+            return PR_ACT_SEND_END;
+        }
+        if (s == PR_YOUR_TURN) {
+            /* A press within the window: capture from now, and send it live. */
+            p->state = PR_TALKING;
+            return PR_ACT_START_CAPTURE | PR_ACT_FLUSH_PREROLL;
+        }
         /* Pressed again before the answer to the last press: the same Turn carries on. */
         if (s == PR_REQUESTING) return PR_ACT_START_CAPTURE;
         return 0;
@@ -68,21 +79,43 @@ unsigned pr_ptt_event(pr_ptt *p, pr_event ev) {
             return PR_ACT_STOP_CAPTURE | PR_ACT_SEND_END;
         }
         if (s == PR_REQUESTING) return PR_ACT_STOP_CAPTURE; /* keep the pre-roll; send it if granted */
-        if (s == PR_IN_LINE) {
-            /* Letting go leaves the Line, quietly. */
-            unline(p);
-            p->state = idle(p);
-            return PR_ACT_SEND_END;
-        }
+        /* Letting go in the Line stays in it: nothing is sent. */
         if (s == PR_WAIT) p->state = idle(p);
         return 0;
 
+    case PR_EV_YOUR_TURN:
+        if (s == PR_IN_LINE) {
+            /* Granted from the Line, with `within`: two chirps. Held already, it talks at once, the
+             * Pre-roll afresh; otherwise it waits for a press within the window. */
+            unline(p);
+            if (p->held) {
+                p->state = PR_TALKING;
+                return PR_ACT_START_CAPTURE | PR_ACT_FLUSH_PREROLL | PR_ACT_CHIRP_TWICE;
+            }
+            p->state = PR_YOUR_TURN;
+            return PR_ACT_CHIRP_TWICE;
+        }
+        /* Not from the Line here: as any `granted`. */
+        return s == PR_REQUESTING ? pr_ptt_event(p, PR_EV_GRANTED) : 0;
+
+    case PR_EV_WINDOW_PASSED:
+        /* The service's `end` follows; nothing is sent. */
+        if (s != PR_YOUR_TURN) return 0;
+        p->state = idle(p);
+        return PR_ACT_MISSED_TURN;
+
     case PR_EV_GRANTED:
         if (s == PR_IN_LINE) {
-            /* Granted from the Line: the Pre-roll starts afresh, and the chirp says go. */
             unline(p);
-            p->state = PR_TALKING;
-            return PR_ACT_START_CAPTURE | PR_ACT_FLUSH_PREROLL | PR_ACT_CHIRP;
+            if (p->held) {
+                /* Granted from the Line: the Pre-roll starts afresh, and the chirp says go. */
+                p->state = PR_TALKING;
+                return PR_ACT_START_CAPTURE | PR_ACT_FLUSH_PREROLL | PR_ACT_CHIRP;
+            }
+            /* A service with no `within` waits only 1.5 s: give the Turn up at once, so the next is
+             * granted. */
+            p->state = idle(p);
+            return PR_ACT_SEND_END | PR_ACT_MISSED_TURN;
         }
         if (s != PR_REQUESTING) return 0;
         if (p->held) {
@@ -94,9 +127,10 @@ unsigned pr_ptt_event(pr_ptt *p, pr_event ev) {
 
     case PR_EV_DENIED:
         if (s == PR_IN_LINE) {
-            /* The Line is full, the service predates it, or the Channel became Break in. */
+            /* The Line is full, the service predates it, or the Channel became Break in. WAIT while
+             * the button is down; let go already, back to LISTENING, as a short press denied. */
             unline(p);
-            p->state = PR_WAIT;
+            p->state = p->held ? PR_WAIT : idle(p);
             return PR_ACT_BUSY;
         }
         if (s != PR_REQUESTING) return 0;
@@ -110,13 +144,10 @@ unsigned pr_ptt_event(pr_ptt *p, pr_event ev) {
     case PR_EV_NEXT_IN_LINE:
     case PR_EV_IN_LINE:
         if (s == PR_REQUESTING) {
-            /* The Floor was taken before this press reached the service, which put it in the Line. */
-            if (!p->held) {
-                p->state = idle(p);
-                return PR_ACT_DISCARD_PREROLL | PR_ACT_SEND_END; /* let go already: leave it */
-            }
+            /* The Floor was taken before this press reached the service, which put it in the Line.
+             * Let go already, it stays there, as a tap does; capture stopped at the release. */
             p->state = PR_IN_LINE;
-            acts = PR_ACT_STOP_CAPTURE | PR_ACT_DISCARD_PREROLL;
+            acts = (p->held ? PR_ACT_STOP_CAPTURE : 0) | PR_ACT_DISCARD_PREROLL;
         } else if (s != PR_IN_LINE) {
             return 0;
         }
@@ -127,10 +158,11 @@ unsigned pr_ptt_event(pr_ptt *p, pr_event ev) {
 
     case PR_EV_NOT_IN_LINE:
         /* Before its own `floor` reached the service, a `line` without it means nothing. Once in, out
-         * of the Line with no `granted` or `denied` is a wait with no end: show WAIT, with no sound. */
+         * of the Line with no `granted` or `denied` is a wait with no end: show WAIT while the button is
+         * down, with no sound. */
         if (s != PR_IN_LINE || !p->lined) return 0;
         unline(p);
-        p->state = PR_WAIT;
+        p->state = p->held ? PR_WAIT : idle(p);
         return 0;
 
     case PR_EV_OTHER_TALKING:
@@ -144,11 +176,16 @@ unsigned pr_ptt_event(pr_ptt *p, pr_event ev) {
             p->state = PR_READY;
             return PR_ACT_ROGER;
         }
-        /* First in the Line, `granted` follows: no roger, so the chirp is heard clearly. */
+        /* First in the Line, `granted` follows: no roger, so the chirps are heard clearly. */
         if (s == PR_IN_LINE) return p->next ? 0 : PR_ACT_ROGER;
         return s == PR_WAIT ? PR_ACT_ROGER : 0;
 
     case PR_EV_END_MINE:
+        if (s == PR_YOUR_TURN) {
+            /* The window passed at the service with no Frame: out of the Line. */
+            p->state = idle(p);
+            return PR_ACT_MISSED_TURN;
+        }
         if (s != PR_TALKING) return 0;
         p->state = PR_READY;
         return PR_ACT_STOP_CAPTURE; /* the service cut the turn; no roger for your own turn */
