@@ -96,3 +96,7 @@ function uint16(s: string | null): number | null {
   const n = Number(s);
   return n <= 0xffff ? n : null;
 }
+
+/** A Channel's Taking turns setting (RFC 0013, docs/protocol.md "Taking Turns"): Break in, the default, or Line up. */
+export type Turns = "break-in" | "line-up";
+export const isTurns = (v: unknown): v is Turns => v === "break-in" || v === "line-up";
