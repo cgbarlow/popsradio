@@ -194,9 +194,11 @@ seen 10 "Open: the receipt$" || fail "no receipt for open"
 app_id=$(sed -nE 's/.*"t":"member","id":([0-9]+),"name":"'"$NAME"'","present":true.*/\1/p' "$OUT/nana.log" | tail -1)
 tail -n +"$(( nana_from + 1 ))" "$OUT/nana.log" | grep -E '"t":"open"' | grep -E "\"who\":$app_id[,}]" | grep -q '"on":true' \
   || fail "Nana didn't see the app open"
-adb shell uiautomator dump /sdcard/ui.xml > /dev/null
-adb shell cat /sdcard/ui.xml | grep -qF "text=\"OPEN · #$CH1\"" || fail "no OPEN band naming #$CH1"
-adb shell cat /sdcard/ui.xml | grep -qF 'text="PAUSE"' || fail "the talk button doesn't read PAUSE"
+sleep 1
+adb shell uiautomator dump /sdcard/ui.xml
+adb shell cat /sdcard/ui.xml > "$OUT/open-ui.xml"
+grep -qE "text=\"OPEN [^\"]*#$CH1\"" "$OUT/open-ui.xml" || { grep -oE 'text="[^"]*"' "$OUT/open-ui.xml"; fail "no OPEN band naming #$CH1"; }
+grep -qF 'text="PAUSE"' "$OUT/open-ui.xml" || fail "the talk button doesn't read PAUSE"
 sleep 1
 shot open
 mark

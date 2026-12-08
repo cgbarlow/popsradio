@@ -241,8 +241,12 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     /** The clock, every 100 ms while the switch is at OPEN; and PLAYED once the speaker is quiet. */
     private val openTick = Runnable {
-        if (!speaking && playback?.quiet != false) open.event(OpenMode.Event.PLAYED, SystemClock.elapsedRealtime())
-        openEvent(OpenMode.Event.TICK)
+        val was = open.state to open.open
+        val now = SystemClock.elapsedRealtime()
+        if (!speaking && playback?.quiet != false) open.event(OpenMode.Event.PLAYED, now)
+        open.event(OpenMode.Event.TICK, now)
+        // Redrawn only when something changed, so the screen is idle between (and uiautomator can read it).
+        openChanged(draw = (open.state to open.open) != was)
     }
 
     /** Says [words] with the phone's speech; the machine waits for it to finish before it hears. */
