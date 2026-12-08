@@ -1,13 +1,6 @@
 package nz.chrisbarlow.popsradio
 
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
-import android.util.Log
 import org.json.JSONObject
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
  * A Turn on another Channel of the R1's list, from the service's `elsewhere` message (#507,
@@ -31,14 +24,17 @@ data class Elsewhere(
     val text: String? = null,
     /** A quiet update: the line changes, with no tone and no brighter screen. */
     val quiet: Boolean = false,
+    /** `transcript` only: a Note (RFC 0011, #608), so [turn] is its id, [name] its sender's and [at] its own. */
+    val note: Boolean = false,
 ) {
     /**
      * The body, as docs/client-behaviour.md's Notifications table has it for `elsewhere`:
-     * "Pat is talking", "Pat: Dinner's ready", or "Pat spoke". A Private Turn never shows words.
+     * "Pat is talking", "Pat: Dinner's ready", or "Pat spoke"; for a Note, its words read as a
+     * Transcript's, or "Pat wrote" with none. A Private Turn never shows words.
      */
     fun body(private: Boolean = false): String = when {
         !transcript -> "$name is talking"
-        private || text.isNullOrEmpty() -> "$name spoke"
+        private || text.isNullOrEmpty() -> if (note) "$name wrote" else "$name spoke"
         else -> "$name: $text"
     }
 
@@ -54,18 +50,16 @@ data class Elsewhere(
         /**
          * Reads an `elsewhere` message, or null if it isn't one or a field it needs is missing or
          * bad, which the R1 ignores. A `turn` needs ref (32 hex), event, turn (16 hex) and name; a
-         * `transcript` also needs `at`, and may carry text. quiet is absent or a boolean.
+         * `transcript` also needs `at`, and may carry text. quiet and note
+         * are absent or a boolean, and note counts only on a `transcript`, as core/elsewhere.c reads it.
          */
         fun from(m: JSONObject): Elsewhere? {
             if (m.optString("t") != "elsewhere") return null
             val ref = (m.opt("ref") as? String)?.takeIf { isHex(it, REF_LEN) } ?: return null
             val turn = (m.opt("turn") as? String)?.takeIf { isHex(it, TURN_LEN) } ?: return null
             val name = (m.opt("name") as? String)?.takeIf { it.isNotEmpty() }?.let(::oneLine) ?: return null
-            val quiet = when (val q = m.opt("quiet")) {
-                null -> false
-                is Boolean -> q
-                else -> return null
-            }
+            val quiet = flag(m, "quiet") ?: return null
+            val note = flag(m, "note") ?: return null
             return when (m.opt("event")) {
                 "turn" -> Elsewhere(ref, false, turn, name, quiet = quiet)
                 "transcript" -> {
@@ -76,10 +70,17 @@ data class Elsewhere(
                         is String -> cut(oneLine(t))
                         else -> return null
                     }
-                    Elsewhere(ref, true, turn, name, at, text, quiet)
+                    Elsewhere(ref, true, turn, name, at, text, quiet, note)
                 }
                 else -> null
             }
+        }
+
+        /** An optional boolean: false when absent, null when it isn't a boolean. */
+        private fun flag(m: JSONObject, key: String): Boolean? = when (val v = m.opt(key)) {
+            null -> false
+            is Boolean -> v
+            else -> null
         }
 
         private fun isHex(s: String, len: Int) =
@@ -159,60 +160,5 @@ class ElsewhereLine {
     companion object {
         /** The line goes 10 minutes after it went up. */
         const val LINE_MS = 10 * 60_000L
-
-        /**
-         * The notice tone (docs/client-behaviour.md, Notifications): a short soft two-note chime,
-         * rising a fourth, the same notes as the puck's (core/sounds.h: 784 then 1047 Hz, 90 ms
-         * each, 40 ms apart), at the mode chime's quiet level.
-         */
-        const val NOTICE_LOW_HZ = 784.0
-        const val NOTICE_HIGH_HZ = 1_047.0
-        const val NOTICE_NOTE_MS = 90
-        const val NOTICE_GAP_MS = 40
-        const val NOTICE_LEVEL = Sounds.CHIME_LEVEL
-
-        fun notice(): ShortArray {
-            val note = Sounds.RATE * NOTICE_NOTE_MS / 1000
-            val gap = Sounds.RATE * NOTICE_GAP_MS / 1000
-            val fade = Sounds.RATE * 5 / 1000
-            fun tone(hz: Double) = ShortArray(note) { i ->
-                val edge = minOf(i, note - 1 - i)
-                val gain = if (edge >= fade) 1.0 else 0.5 - 0.5 * cos(PI * edge / fade)
-                (NOTICE_LEVEL * gain * sin(2 * PI * hz * i / Sounds.RATE) * Sounds.PEAK).toInt().toShort()
-            }
-            return tone(NOTICE_LOW_HZ) + ShortArray(gap) + tone(NOTICE_HIGH_HZ)
-        }
     }
-}
-
-/** Plays [ElsewhereLine.notice] on the media stream, as [CuePlayer] plays the Talker's cues: a ready-made static track. */
-class NoticeTone {
-    private val bytes = Sounds.toBytes(ElsewhereLine.notice())
-    private val track = AudioTrack.Builder()
-        .setAudioAttributes(AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build())
-        .setAudioFormat(AudioFormat.Builder()
-            .setSampleRate(Sounds.RATE)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .build())
-        .setTransferMode(AudioTrack.MODE_STATIC)
-        .setBufferSizeInBytes(bytes.size)
-        .build()
-        .also { it.write(bytes, 0, bytes.size) }
-
-    fun play() {
-        try {
-            track.stop()
-            track.reloadStaticData() // back to the start
-            track.play()
-            Log.i(CuePlayer.TAG, "Cue: NOTICE")
-        } catch (e: IllegalStateException) {
-            Log.e(CuePlayer.TAG, "Can't play the notice tone: $e")
-        }
-    }
-
-    fun release() = track.release()
 }

@@ -28,6 +28,9 @@ class ElsewhereTest {
     private fun turn(id: String = turnId, quiet: Boolean = false) = Elsewhere.from(json("turn" to id, "quiet" to quiet))!!
     private fun transcript(id: String = turnId, at: Long = 1_764_792_000_000, text: String? = "Dinner's ready", quiet: Boolean = false) =
         Elsewhere.from(json("event" to "transcript", "turn" to id, "at" to at, "text" to text, "quiet" to quiet))!!
+    /** A Note (RFC 0011): a `transcript` with `note`, its id in `turn`. */
+    private fun note(id: String = turnId, at: Long = 1_764_792_000_000, text: String? = "On my way", quiet: Boolean = false) =
+        Elsewhere.from(json("event" to "transcript", "turn" to id, "at" to at, "text" to text, "quiet" to quiet, "note" to true))!!
 
     // ---- reading the message, as docs/protocol.md "elsewhere" has it
 
@@ -44,6 +47,16 @@ class ElsewhereTest {
 
     @Test fun aTranscriptWithoutWordsHasNone() = assertNull(transcript(text = null).text)
 
+    @Test fun readsANote() {
+        val m = Elsewhere.from(JSONObject("""{"t":"elsewhere","ref":"$ref","event":"transcript","turn":"$turnId","name":"Bob",
+            "at":1764792000000,"text":"On my way","note":true}"""))
+        assertEquals(Elsewhere(ref, true, turnId, "Bob", 1_764_792_000_000, "On my way", note = true), m)
+        assertEquals(false, transcript().note)
+        assertEquals(false, Elsewhere.from(json("event" to "transcript", "at" to 1, "note" to false))!!.note)
+    }
+
+    @Test fun aNoteIsNeverATurn() = assertEquals(false, Elsewhere.from(json("note" to true))!!.note) // as core/elsewhere.c
+
     @Test fun refusesAMessageMissingOrBreakingAField() {
         val bad = listOf(
             json("t" to "talking"),
@@ -58,6 +71,8 @@ class ElsewhereTest {
             json("event" to "transcript", "at" to 1, "text" to 7),
             json("event" to "transcript", "at" to 1, "text" to JSONObject.NULL),
             json("quiet" to "true"),
+            json("event" to "transcript", "at" to 1, "note" to "true"),
+            json("event" to "transcript", "at" to 1, "note" to 1),
         )
         bad.forEach { assertNull(it.toString(), Elsewhere.from(it)) }
     }
@@ -84,9 +99,8 @@ class ElsewhereTest {
     @Test fun eachElsewhereRowIsTheDocsWordForWord() {
         for ((gives, title, body) in rows) {
             assertEquals(gives, "The Channel name", title)
-            // A Note's rows (RFC 0011, folded by #601): the line reads `note` in #608. Drop this then.
-            if (gives.contains("`note`")) continue
             val ours = when (gives) {
+                "`ended`, no `text`, with `note`" -> note(text = null).copy(name = "Pat").body()
                 "`talking`" -> turn().body()
                 "`ended`, with `text`" -> transcript().body()
                 "`ended`, no `text`" -> transcript(text = null).body()
@@ -99,6 +113,16 @@ class ElsewhereTest {
             assertEquals(gives, body, ours)
         }
     }
+
+    @Test fun theTableHasANoteRow() = assertTrue(rows.any { it.first == "`ended`, no `text`, with `note`" })
+
+    @Test fun aNotesWordsReadAsATranscripts() {
+        assertTrue(section.contains("its `ended`, with `text`, row is \"Pat: Dinner's ready\" as for a Transcript"))
+        assertEquals("Bob: On my way", note().copy(name = "Bob").body())
+        assertEquals("Pat: Dinner's ready", note(text = "Dinner's ready").copy(name = "Pat").body())
+    }
+
+    @Test fun aNoteOnAPrivateChannelWrote() = assertEquals("Pat wrote", note().copy(name = "Pat").body(private = true))
 
     @Test fun theBodyTakesTheTalkersNameAndWords() {
         val m = transcript(text = "Tea's on").copy(name = "Nana")
@@ -185,26 +209,37 @@ class ElsewhereTest {
         assertNull(line.show(own, 1_000 + ElsewhereLine.LINE_MS))
     }
 
+    @Test fun aNotesLineIsTheIssuesWords() {
+        line.apply(note(text = null).copy(name = "Bob"), "family", false, own, 1_000)
+        assertEquals("family · Bob wrote", line.show(own, 1_000))
+        line.apply(note().copy(name = "Bob"), "family", false, own, 2_000)
+        assertEquals("family · Bob: On my way", line.show(own, 2_000))
+    }
+
+    @Test fun aNoteAlertsUnlessQuiet() {
+        assertEquals(ElsewhereLine.Act.ALERT, line.apply(note(), "family", false, own, 1_000))
+        assertEquals(ElsewhereLine.Act.LINE, line.apply(note("1111222233334444", at = 1_764_792_000_001, quiet = true), "family", false, own, 2_000))
+    }
+
+    @Test fun aNoteNeverCoversAnotherTurnsTurnLine() {
+        line.apply(turn("1111222233334444"), "kitchen", false, own, 1_000)
+        assertEquals(ElsewhereLine.Act.NOTHING, line.apply(note(), "family", false, own, 2_000))
+        assertEquals("kitchen · Pat is talking", line.show(own, 2_000))
+    }
+
     @Test fun onlyAnUpdateThatIsntQuietAlerts() {
         assertEquals(ElsewhereLine.Act.ALERT, line.apply(turn(), "family", false, own, 1_000))
         assertEquals(ElsewhereLine.Act.LINE, line.apply(transcript(quiet = true), "family", false, own, 2_000))
         assertEquals("family · Pat: Dinner's ready", line.show(own, 2_000))
     }
 
-    @Test fun theNoticeToneIsTwoRisingNotes() {
-        val n = ElsewhereLine.notice()
-        assertEquals(Sounds.RATE * (2 * ElsewhereLine.NOTICE_NOTE_MS + ElsewhereLine.NOTICE_GAP_MS) / 1000, n.size)
-        assertTrue(ElsewhereLine.NOTICE_HIGH_HZ > ElsewhereLine.NOTICE_LOW_HZ)
-        assertTrue("soft", n.maxOf { kotlin.math.abs(it.toInt()) } <= Sounds.PEAK * Sounds.CHIME_LEVEL + 1)
-        assertEquals("fades in", 0, n.first().toInt())
-    }
-
+    /** The R1 plays the shared [Sounds.notice] (#608), so its notes are the puck's. */
     @Test fun theNoticeToneIsThePucks() {
         val h = File("../../core/sounds.h").readText()
         fun def(name: String) = Regex("#define $name (\\d+)").find(h)!!.groupValues[1].toDouble()
-        assertEquals(def("PR_NOTICE_HZ_LOW"), ElsewhereLine.NOTICE_LOW_HZ, 0.0)
-        assertEquals(def("PR_NOTICE_HZ_HIGH"), ElsewhereLine.NOTICE_HIGH_HZ, 0.0)
-        assertEquals(def("PR_NOTICE_MS"), ElsewhereLine.NOTICE_NOTE_MS.toDouble(), 0.0)
-        assertEquals(def("PR_NOTICE_GAP_MS"), ElsewhereLine.NOTICE_GAP_MS.toDouble(), 0.0)
+        assertEquals(def("PR_NOTICE_HZ_LOW"), Sounds.NOTICE_LOW_HZ, 0.0)
+        assertEquals(def("PR_NOTICE_HZ_HIGH"), Sounds.NOTICE_HIGH_HZ, 0.0)
+        assertEquals(def("PR_NOTICE_MS"), Sounds.NOTICE_NOTE_MS.toDouble(), 0.0)
+        assertEquals(def("PR_NOTICE_GAP_MS"), Sounds.NOTICE_GAP_MS.toDouble(), 0.0)
     }
 }

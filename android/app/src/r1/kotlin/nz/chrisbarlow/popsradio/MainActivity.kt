@@ -124,7 +124,6 @@ class MainActivity : Activity(), ChannelClient.Events {
         RadioService.button = null
         AdbSettingsReceiver.changed = null
         cues.release()
-        notice?.release()
         super.onDestroy()
     }
 
@@ -625,6 +624,19 @@ class MainActivity : Activity(), ChannelClient.Events {
         wake()
     }
 
+    // A Note (#608, docs/client-behaviour.md "Notes"): a row among the Transcripts, "✎ Bob: On my
+    // way", placed by its `at`. Another Member's plays the notice tone once, only while READY, so
+    // it never goes out in a Turn being sent or over one being heard. A dimmed screen brightens;
+    // a sleeping R1 is not woken. The R1 shows Notes but doesn't send them (RFC 0011).
+    override fun onNote(n: Transcript) {
+        Log.i(TAG, "Note from ${n.who}: ${n.line(known)}")
+        transcripts.add(n)
+        showTranscripts()
+        transcriptScroll.post { transcriptScroll.smoothScrollTo(0, 0) }
+        if (n.chimes(you, state())) cues.play(CuePlayer.Cue.NOTICE)
+        wake()
+    }
+
     // Straight after each join, a rejoin after a drop included: what the R1 shows is replaced,
     // so nothing shows twice (#120). It isn't news, so the screen isn't woken for it.
     override fun onTranscripts(list: List<Transcript>) {
@@ -708,8 +720,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     /**
-     * One Transcript as "7:51 <b>Pop:</b> Dinner's at six", in full, the time small and faint
-     * (#120). The newest is larger and brighter.
+     * One Transcript as "7:51 <b>Pop:</b> Dinner's at six", or a Note as "7:52 <b>✎ Bob:</b> On
+     * my way" (#608), in full, the time small and faint (#120). The newest is larger and brighter.
      */
     private fun transcriptRow(t: Transcript, newest: Boolean) = TextView(this).apply {
         text = SpannableStringBuilder().apply {
@@ -721,8 +733,8 @@ class MainActivity : Activity(), ChannelClient.Events {
                 append("  ")
             }
             val from = length
-            append(t.line(known))
-            setSpan(StyleSpan(Typeface.BOLD), from, from + t.name(known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append(TranscriptRow.words(t, known))
+            setSpan(StyleSpan(Typeface.BOLD), from, from + TranscriptRow.bold(t, known), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         textSize = if (newest) 20f else 16f
         setTextColor(if (newest) ink() else ink(0xCC))
@@ -942,7 +954,6 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private val elsewhere = ElsewhereLine()
     private lateinit var elsewhereView: TextView
-    private var notice: NoticeTone? = null // made at the first tone
 
     override fun onElsewhere(m: org.json.JSONObject) {
         val msg = Elsewhere.from(m)
@@ -953,14 +964,16 @@ class MainActivity : Activity(), ChannelClient.Events {
         // The R1 doesn't know whether another Channel is Private; the service never sends a Private Turn's words.
         val act = elsewhere.apply(msg, name, false, ref ?: "", SystemClock.elapsedRealtime())
         if (act == ElsewhereLine.Act.NOTHING) return
-        val ready = RadioState.of(onChannel.shows(SystemClock.elapsedRealtime()), buttonDown, waiting, talker, you) == RadioState.READY
-        val tone = act == ElsewhereLine.Act.ALERT && ready
+        val tone = act == ElsewhereLine.Act.ALERT && state() == RadioState.READY
         Log.i(TAG, "Elsewhere: ${elsewhere.show(ref ?: "", SystemClock.elapsedRealtime())}" +
             when { tone -> " (notice tone)"; act == ElsewhereLine.Act.ALERT -> " (no tone: not READY)"; else -> " (quiet)" })
         if (act == ElsewhereLine.Act.ALERT) wake() // brightens a dimmed screen; a sleeping one stays asleep
-        if (tone) (notice ?: NoticeTone().also { notice = it }).play()
+        if (tone) cues.play(CuePlayer.Cue.NOTICE)
         showElsewhere()
     }
+
+    /** The screen state now: the notice tone plays only in READY. */
+    private fun state() = RadioState.of(onChannel.shows(SystemClock.elapsedRealtime()), buttonDown, waiting, talker, you)
 
     /** The line, or nothing: it goes on a change of Channel, or after 10 minutes. Called on each change and each second. */
     private fun showElsewhere() {
