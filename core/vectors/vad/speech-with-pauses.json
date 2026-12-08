@@ -1,0 +1,9 @@
+{
+  "what": "Three phrases, 500 ms then 1.2 s apart. Two Turns: a pause under 800 ms doesn't end one",
+  "frames": 280,
+  "speech": [[25, 64], [88, 127], [187, 226]],
+  "turns": [
+    {"start": 34, "preroll": 15, "end": 166},
+    {"start": 196, "preroll": 15, "end": 265}
+  ]
+}

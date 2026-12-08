@@ -1,0 +1,8 @@
+{
+  "what": "Five syllables in a quiet room. One Turn, with all of the ring as Pre-roll",
+  "frames": 150,
+  "speech": [[30, 97]],
+  "turns": [
+    {"start": 42, "preroll": 15, "end": 136}
+  ]
+}
