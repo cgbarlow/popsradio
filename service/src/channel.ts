@@ -77,6 +77,15 @@
 // its last Turn, at `granted` and again at its end, or of its last Note, by the Radio's
 // reference, in storage (LAST_KEY). Only a time, no words; a move carries it, the later of
 // each Radio's winning; a Radio removed from the Account is forgotten.
+//
+// On a Line up Channel it runs the Line (RFC 0013, #688; protocol "The Line"): the connections
+// waiting for the Floor, first first, at most LINE_MOST. A `floor` with `line:true` from a Member
+// that is not open, while another holds the Floor, joins the back; any other `floor` then is
+// `denied`, and nothing yields. `end` or a close takes a Member out. When a Turn ends, for any
+// reason, the first is granted at once, before any re-take hold. Each change goes to everyone as
+// `line`. The Line is in memory only and never logged: it is never longer than a Turn, and a Turn
+// keeps the object awake with its silence timer, so hibernation never finds one. Lost to a
+// restart, its Radios only miss their grant: a press after the Turn's `end` takes the Floor.
 
 import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
@@ -112,6 +121,8 @@ export const RETAKE_HOLD_MS = 500;
 export const OPEN_LIMIT_MS = 30_000;
 /** RFC 0012: how long an open Member's `floor` waits after its own open Turn, in place of RETAKE_HOLD_MS. */
 export const OPEN_RETAKE_HOLD_MS = 2_000;
+/** RFC 0013: the most Members that wait in the Line. */
+export const LINE_MOST = 5;
 // The close for a text message over TEXT_MOST: 1009, Message Too Big (RFC 6455, 7.4.1).
 const TOO_BIG_CLOSE = 1009;
 // Radios ping every 30 s, so this is two missed pings and a margin. wrangler.jsonc
@@ -306,6 +317,7 @@ interface Hold {
 interface Waiting {
   ws: WebSocket;
   until: number;
+  line?: true; // its `floor` had `line:true` (RFC 0013): on a Line up Channel it joins the Line, not denied
 }
 
 /** A Turn's limit: 30 s for an open Turn, 60 s for any other. */
@@ -352,6 +364,7 @@ export class Channel extends DurableObject<Env> {
   private yielded: Omit<Hold, "at"> | null = null; // the Member the Floor's Turn yielded, held from its end
   private waiting: Waiting[] = []; // `floor`s held back by it, oldest first
   private holdTimer: number | null = null; // grants the first waiting one when it ends
+  private line: WebSocket[] = []; // the Line, first first (RFC 0013, #688): memory only, Line up only
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -394,6 +407,7 @@ export class Channel extends DurableObject<Env> {
     const isPrivate = await this.isPrivate();
     const turns = await this.turns();
     const kept = await this.transcripts();
+    this.line = this.line.filter((ws) => this.isOn(ws)); // as members(): never one that's gone
     const members = this.membersWithOpen(); // each open one with `open: true` (RFC 0012)
     if (members.length >= MAX_MEMBERS) return new Response("Channel full\n", { status: 409 });
 
@@ -415,6 +429,7 @@ export class Channel extends DurableObject<Env> {
       ...(this.floor && { limit: leftOf(this.floor) }),
       private: isPrivate,
       turns,
+      ...(turns === "line-up" && { line: this.lineOrder() }),
     });
     send(server, { t: "transcripts", list: kept });
     if (paused !== null) send(server, pausedMessage(paused));
@@ -446,7 +461,7 @@ export class Channel extends DurableObject<Env> {
     }
     ws.serializeAttachment({ ...attachmentOf(ws)!, seen: Date.now() } satisfies Attachment); // rare: kept across hibernation
 
-    let msg: { t?: unknown; on?: unknown };
+    let msg: { t?: unknown; on?: unknown; line?: unknown };
     try {
       msg = JSON.parse(message);
     } catch {
@@ -454,9 +469,10 @@ export class Channel extends DurableObject<Env> {
     }
     switch (msg?.t) {
       case "floor":
-        return this.onFloor(ws, me);
+        return this.onFloor(ws, me, msg.line === true);
       case "end":
         if (this.floor?.who === me.id) await this.endTurn("end");
+        else if (this.line.includes(ws)) this.leaveLine(ws); // its person let go (RFC 0013)
         return;
       case "private":
         return this.onPrivate(me, msg.on);
@@ -662,6 +678,13 @@ export class Channel extends DurableObject<Env> {
     if ((await this.ctx.storage.get(CLOSED_KEY)) === "deleted") return;
     const was = await this.turns();
     if (!(await this.keepTurns(mode, change)) || mode === was) return;
+    if (was === "line-up") {
+      // Break in now (RFC 0013): each waiter is denied, then everyone hears the Line empty.
+      const who = this.floor?.who;
+      for (const ws of this.line) if (who !== undefined) send(ws, { t: "denied", who });
+      this.line = [];
+      this.broadcast({ t: "line", order: [] });
+    }
     this.broadcast({ t: "turns", mode });
   }
 
@@ -703,6 +726,7 @@ export class Channel extends DurableObject<Env> {
 
   /** Closes every Member's connection with status `code` (1000 unless said) and `reason`, and lets each go. */
   private async closeSockets(reason: string, code = 1000): Promise<void> {
+    this.line = []; // all going: nobody is granted from the Line, nor pushed for
     for (const ws of this.openSockets()) {
       await this.onLeave(ws);
       try {
@@ -814,11 +838,14 @@ export class Channel extends DurableObject<Env> {
     await this.schedule();
   }
 
-  private async onFloor(ws: WebSocket, me: Member): Promise<void> {
+  /** A `floor`; `line`: it had `line:true`, from a Radio that can wait in the Line (RFC 0013). */
+  private async onFloor(ws: WebSocket, me: Member, line: boolean): Promise<void> {
+    const lineUp = (await this.turns()) === "line-up";
+    if (lineUp && this.line.includes(ws)) return; // already waiting: changes nothing, not answered
     const until = this.floor === null ? this.heldBack(ws) : null;
     if (until !== null) {
       // The re-take hold-off (RFC 0010): it waits, and is answered when it ends or someone else asks.
-      if (!this.waiting.some((w) => w.ws === ws)) this.waiting.push({ ws, until });
+      if (!this.waiting.some((w) => w.ws === ws)) this.waiting.push({ ws, until, ...(line && { line: true as const }) });
       this.armHold();
       return;
     }
@@ -827,9 +854,13 @@ export class Channel extends DurableObject<Env> {
       const held = this.waiting;
       this.endHold();
       await this.grant(ws, me);
-      for (const w of held) if (w.ws !== ws) send(w.ws, { t: "denied", who: me.id });
+      await this.lineOrDeny(held.filter((w) => w.ws !== ws), me.id);
     } else if (this.floor.who === me.id) {
       send(ws, { t: "granted", limit: leftOf(this.floor) });
+    } else if (lineUp) {
+      // The Line (RFC 0013): no `floor` ends another's Turn.
+      if (line && !attachmentOf(ws)?.open && this.line.length < LINE_MOST) this.joinLine(ws);
+      else send(ws, { t: "denied", who: this.floor.who });
     } else if (this.floor.open && !attachmentOf(ws)?.open) {
       // A pressed button beats an open microphone (RFC 0012): the open Turn ends `yield`, and
       // this `floor` is granted as if the Floor were free. The yielded Member waits until the
@@ -882,7 +913,59 @@ export class Channel extends DurableObject<Env> {
     const me = memberOf(first.ws);
     if (!me || this.floor !== null) return;
     await this.grant(first.ws, me);
-    for (const w of waiting) if (w !== first) send(w.ws, { t: "denied", who: me.id });
+    await this.lineOrDeny(waiting.filter((w) => w !== first), me.id);
+  }
+
+  /**
+   * The `floor`s the hold-off held back, now that `who` has the Floor: on a Line up Channel each
+   * with `line:true` from a Member not open joins the Line, while it has room; any other is denied.
+   */
+  private async lineOrDeny(held: Waiting[], who: number): Promise<void> {
+    if (held.length === 0) return;
+    const lineUp = (await this.turns()) === "line-up";
+    for (const w of held) {
+      if (lineUp && w.line && !attachmentOf(w.ws)?.open && this.line.length < LINE_MOST && this.isOn(w.ws)) this.joinLine(w.ws);
+      else send(w.ws, { t: "denied", who });
+    }
+  }
+
+  /** Puts `ws` at the back of the Line, and tells everyone (RFC 0013). Its own id in `line` is its answer. */
+  private joinLine(ws: WebSocket): void {
+    if (this.line.includes(ws)) return;
+    this.line.push(ws);
+    this.broadcast({ t: "line", order: this.lineOrder() });
+  }
+
+  /** Takes `ws` out of the Line, its person having let go or its connection closed, and tells everyone. */
+  private leaveLine(ws: WebSocket): void {
+    if (!this.line.includes(ws)) return;
+    this.line = this.line.filter((w) => w !== ws);
+    this.broadcast({ t: "line", order: this.lineOrder() });
+  }
+
+  /**
+   * The Floor is free after a Turn: the first in the Line still here is granted at once, as if
+   * the Floor were free, ahead of any re-take hold, then everyone hears the rest of the Line.
+   */
+  private async passFromLine(): Promise<void> {
+    if (this.floor !== null) return;
+    this.line = this.line.filter((ws) => this.isOn(ws));
+    const next = this.line.shift();
+    const me = next && memberOf(next);
+    if (!next || !me) return;
+    this.endHold(); // the Line's grant: no one held back waits on it now
+    await this.grant(next, me);
+    this.broadcast({ t: "line", order: this.lineOrder() });
+  }
+
+  /** The sender ids in the Line, first first. */
+  private lineOrder(): number[] {
+    return this.line.map((ws) => memberOf(ws)?.id).filter((id): id is number => id !== undefined);
+  }
+
+  /** Whether `ws` is still an open connection, not let go. */
+  private isOn(ws: WebSocket): boolean {
+    return !this.left.has(ws) && ws.readyState === WebSocket.OPEN;
   }
 
   /** Lets go of the hold-off and whoever waits for it. */
@@ -1099,6 +1182,7 @@ export class Channel extends DurableObject<Env> {
     const me = memberOf(ws);
     if (!me) return;
     if (this.floor?.who === me.id) await this.endTurn("left");
+    else this.leaveLine(ws);
     this.broadcast({ t: "member", id: me.id, name: me.name, present: false }, ws);
     await this.schedule();
   }
@@ -1160,6 +1244,7 @@ export class Channel extends DurableObject<Env> {
     if (remembered) remembered.ended = now;
     this.broadcast({ t: "end", who, reason }); // everyone, the talker included
     await this.ctx.storage.delete("floor");
+    await this.passFromLine(); // the Line's first, at once (RFC 0013)
     await this.used(radio, now);
     if (turn) await this.turnEnded(turn, radio ?? null, now, name);
     await this.schedule();
