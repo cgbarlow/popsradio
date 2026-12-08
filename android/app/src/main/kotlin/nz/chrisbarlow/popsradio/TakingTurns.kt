@@ -106,8 +106,12 @@ class TakingTurns {
     /** Milliseconds from [now] until the your-turn window passes; null when there is none or it has. */
     fun windowLeft(now: Long): Long? = windowEnds?.let { it - now }?.takeIf { it > 0 }
 
-    /** "Your turn: hold to talk" while the window is open; else null. */
-    fun yourTurnLine(now: Long): String? = if (window(now) > 0) YOUR_TURN else null
+    /**
+     * "Your turn: hold to talk" while the window is open, or an open Radio's "Your turn: go ahead"
+     * ([open], #728); else null.
+     */
+    fun yourTurnLine(now: Long, open: Boolean = false): String? =
+        if (window(now) > 0) (if (open) OpenMode.YOUR_TURN_WORDS else YOUR_TURN) else null
 
     /** The turn from the Line was missed at [now]: "Missed your turn" goes up for [NOTICE_MS]. */
     fun missed(now: Long) { missedAt = now }

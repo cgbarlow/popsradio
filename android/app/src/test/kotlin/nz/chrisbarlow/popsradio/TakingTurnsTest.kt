@@ -158,6 +158,7 @@ class TakingTurnsTest {
         assertTrue(t.yourTurn)
         assertEquals(5, t.window(1_000))
         assertEquals("Your turn: hold to talk", t.yourTurnLine(1_000))
+        assertEquals("Your turn: go ahead", t.yourTurnLine(1_000, open = true)) // an open Radio's (#728)
         assertEquals(5, t.window(1_999))
         assertEquals(4, t.window(2_000))
         assertEquals(1, t.window(5_999))

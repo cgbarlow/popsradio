@@ -435,4 +435,47 @@ class TurnSenderTest {
         turn.denied()
         assertEquals(listOf("start", "stop", "discard"), source.calls)
     }
+
+    // An open Radio's tap (#728): into the Line let go, out with `end`, and its turn from the
+    // Line started by speech (a down) or given up.
+
+    @Test fun anOpenTapWaitsInTheLineLetGo() {
+        assertTrue(turn.tapInLine())
+        assertEquals(listOf("floor line"), wire)
+        assertEquals(TurnSender.State.IN_LINE, turn.state)
+        assertEquals(emptyList<String>(), source.calls) // nothing captured
+        // Let go already: a grant with `within` is your turn, not a live Turn.
+        assertEquals(TurnSender.Grant.YOUR_TURN, turn.granted(within = true))
+        // Speech starts it: the source from now, and live.
+        turn.down()
+        audio(1)
+        turn.tick()
+        assertEquals(listOf("floor line", "frame s4 t0 q0 a1"), wire)
+        assertEquals(TurnSender.State.SENDING, turn.state)
+    }
+
+    @Test fun anOpenTapOnlyFromIdle() {
+        turn.down()
+        assertFalse(turn.tapInLine())
+        assertEquals(listOf("floor"), wire)
+    }
+
+    @Test fun leavingTheLineOrYourTurnSendsEnd() {
+        assertFalse(turn.leave()) // not in it: nothing
+        turn.tapInLine()
+        assertTrue(turn.leave())
+        assertEquals(listOf("floor line", "end"), wire)
+        assertEquals(TurnSender.State.IDLE, turn.state)
+        // Its turn from the Line, given up before speaking.
+        turn.tapInLine()
+        turn.granted(within = true)
+        assertTrue(turn.leave())
+        assertEquals(listOf("floor line", "end", "floor line", "end"), wire)
+        assertEquals(TurnSender.State.IDLE, turn.state)
+        // A grant with no `within` sent `end` already: nothing more.
+        turn.tapInLine()
+        assertEquals(TurnSender.Grant.MISSED, turn.granted(within = false))
+        assertFalse(turn.leave())
+        assertEquals(listOf("floor line", "end", "floor line", "end", "floor line", "end"), wire)
+    }
 }

@@ -300,6 +300,26 @@ class ChannelClient(
         }
     }
 
+    /**
+     * An open Radio's tap on a Line up Channel while another talks (#728, RFC 0014): `floor` with
+     * `line:true`, nothing captured, and let go, so its turn from the Line waits for its voice.
+     */
+    fun openLineUp() {
+        if (!connected) return
+        if (turn.tapInLine()) Log.i(TAG, "Waiting in the Line (open)")
+        else Log.w(TAG, "Open tap: not lined up, the last Turn is still settling")
+        lineChanged()
+    }
+
+    /** An open Radio leaves the Line, or gives up its turn from it (#728): `end`, quietly. */
+    fun openLeaveLine() {
+        if (turn.leave()) {
+            Log.i(TAG, "Leaving the Line (open)")
+            main.removeCallbacks(windowPassed)
+        }
+        lineChanged()
+    }
+
     private fun lineChanged() { nextInLine = turn.next }
 
     /**
