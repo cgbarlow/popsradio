@@ -97,6 +97,9 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #transcripts .head { display: flex; justify-content: space-between; gap: 0.5rem; font-size: 0.85rem; }
 #transcripts .who { font-weight: 700; color: #8fd694; }
 #transcripts li.you .who { color: #f0a46e; }
+/* A Note (#604): typed words, the pencil before the name, set apart from spoken ones. */
+#transcripts li.note { border-left: 3px solid #8fb8d6; }
+#transcripts li.note .said { font-style: italic; }
 #transcripts .at { opacity: 0.6; white-space: nowrap; }
 #transcripts .said { font-size: 1rem; overflow-wrap: anywhere; }
 #transcripts li:first-child .said, #transcripts li.steady + li .said { font-size: 1.25rem; }

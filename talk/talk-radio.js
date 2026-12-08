@@ -17,7 +17,11 @@
 // onTranscript({ who, spurt, name, text, at, you }): the service's transcript of a Turn,
 //   anyone's, our own included. at is when the Turn ended, ms since 1970.
 // onTranscripts(list): coming on the Channel, its last 20 Transcripts, oldest first,
-//   each { who, spurt, name, text, at }. They replace whatever was shown.
+//   each { who, spurt, name, text, at }. They replace whatever was shown. Notes are among
+//   them, each { who, name, text, at, note: true }.
+// onNote({ who, name, text, at, note, you, tone }): a Member's Note (RFC 0011), ours
+//   included (its receipt). at places it among the Transcripts. tone is true when the
+//   notice tone plays: another Member's Note while READY.
 // onPrivate({ on, name }): a Member flipped the Channel's mode: on is true for Private,
 //   false for Transcribe, and name is who flipped it. radio.setPrivate(on) flips it.
 // Transcripts paused (#370): view().paused is when the Account's Transcripts resume (ms
@@ -67,10 +71,10 @@ export const DROP_GRACE_MS = 2000;
 export class Radio {
   constructor({
     base, token, channel, name, source, sink = null, onChange = () => {},
-    onSent = null, onTranscript = null, onTranscripts = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
+    onSent = null, onTranscript = null, onTranscripts = null, onNote = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
     connectUrl = null, onListStale = null, now = () => Date.now(), gate = new AccountClosed(),
   }) {
-    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onPrivate, WebSocketImpl, connectUrl, onListStale, now, gate });
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onNote, onPrivate, WebSocketImpl, connectUrl, onListStale, now, gate });
     this.shut = gate.isClosed; // the Account is closed: CLOSED until a join succeeds
     this.private = false; // the Channel's mode, as the service last gave it
     this.paused = null; // when the Account's Transcripts resume, while they're paused
@@ -464,6 +468,15 @@ export class Radio {
       case "transcript": {
         if (typeof m.who !== "number" || typeof m.text !== "string") return;
         this.onTranscript?.({ who: m.who, spurt: m.spurt, name: m.name || this.#nameOf(m.who), text: m.text.trim(), at: m.at, you: m.who === this.you });
+        return;
+      }
+      case "note": {
+        // A Member's Note (RFC 0011): shown as plain text, among the Transcripts by `at`.
+        if (typeof m.who !== "number" || typeof m.text !== "string" || !Number.isFinite(m.at)) return;
+        const you = m.who === this.you;
+        // The notice tone: another Member's Note, while READY. Hearing, talking or asking, it only shows.
+        const tone = !you && this.status === STATES.READY;
+        this.onNote?.({ who: m.who, name: m.name || this.#nameOf(m.who), text: m.text.trim(), at: m.at, note: true, you, tone });
         return;
       }
       case "private":

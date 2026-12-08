@@ -26,22 +26,20 @@ const rows = section
 const NAME = "Pat";
 const TEXT = "Dinner's ready";
 
-/**
- * A Note's rows (RFC 0011, folded by #601): talk.html doesn't read `note` on a push yet, so
- * these two are left out of the word-for-word checks until it does. Drop this then.
- */
+/** A Note's rows (RFC 0011): a lookup or push with `note`. */
 const NOTE_ROWS = ["`ended`, no `text`, with `note`", "`null`, or the lookup failed, on a `transcript` push with `note`"];
-const turnRows = rows.filter(({ gives }) => !NOTE_ROWS.includes(gives));
 
 /** What our code answers for one row's "the lookup gives". */
 function ours(gives, name = NAME, text = TEXT) {
   if (gives === "`talking`") return bodyFor("turn", { name, state: "talking" });
   if (gives === "`ended`, with `text`") return bodyFor("transcript", { name, state: "ended", at: 1, text });
   if (gives === "`ended`, no `text`") return bodyFor("transcript", { name, state: "ended", at: 1 });
+  if (gives === "`ended`, no `text`, with `note`") return bodyFor("transcript", { name, state: "ended", at: 1, note: true });
   const event = /`(turn|transcript)` push/.exec(gives)?.[1];
   assert.ok(event, `a row this test doesn't know: ${gives}`);
-  assert.equal(bodyFor(event, null), bodyFor(event, undefined), "null and a failed lookup give the same row");
-  return bodyFor(event, null);
+  const note = gives.endsWith("with `note`");
+  assert.equal(bodyFor(event, null, { note }), bodyFor(event, undefined, { note }), "null and a failed lookup give the same row");
+  return bodyFor(event, null, { note });
 }
 
 test("the doc's Notifications table has its seven rows, two of them a Note's", () => {
@@ -50,11 +48,11 @@ test("the doc's Notifications table has its seven rows, two of them a Note's", (
 });
 
 test("each body is the doc's, word for word", () => {
-  for (const { gives, body } of turnRows) assert.equal(ours(gives), body, gives);
+  for (const { gives, body } of rows) assert.equal(ours(gives), body, gives);
 });
 
 test("the body takes the Talker's name and words from the lookup", () => {
-  for (const { gives, body } of turnRows) {
+  for (const { gives, body } of rows) {
     assert.equal(ours(gives, "Nana", "Tea's on"), body.replace(NAME, "Nana").replace(TEXT, "Tea's on"), gives);
   }
 });
@@ -186,6 +184,30 @@ test("a Turn the service doesn't know, or a failed lookup, is Someone", async ()
   await onPush({ ref: KITCHEN.ref, event: "transcript", turn: "bbbb" }, { ...w.deps, lookup: async () => { throw new Error("offline"); } });
   await onPush({ ref: KITCHEN.ref, event: "transcript", turn: "bbbb" }, { ...w.deps, lookup: async () => null });
   assert.deepEqual(w.shown.map((n) => n.body), [rows[3].body, rows[4].body, rows[4].body]);
+});
+
+test("the payload keeps `note` only when it is true", () => {
+  assert.deepEqual(readPayload({ ref: KITCHEN.ref, event: "transcript", turn: TURN, note: true }), { ref: KITCHEN.ref, event: "transcript", turn: TURN, quiet: false, note: true });
+  assert.equal(readPayload({ ref: KITCHEN.ref, event: "transcript", turn: TURN, note: "yes" }).note, undefined);
+});
+
+test("a Note's push: its words, Pat wrote with none, and Someone wrote when the lookup fails", async () => {
+  const { service, radio } = await paired();
+  const w = worker(radio, memoryStore({ base: BASE, list: [KITCHEN] }));
+  service.turn(KITCHEN.ref, TURN, { name: "Pat", state: "ended", at: 1, text: "Dinner's ready", note: true });
+  await onPush({ ref: KITCHEN.ref, event: "transcript", turn: TURN, note: true }, w.deps);
+  service.turn(KITCHEN.ref, "aaaa", { name: "Pat", state: "ended", at: 2, note: true }); // a Private Channel's Note
+  await onPush({ ref: KITCHEN.ref, event: "transcript", turn: "aaaa", note: true }, w.deps);
+  await onPush({ ref: KITCHEN.ref, event: "transcript", turn: "bbbb", note: true }, w.deps);
+  await onPush({ ref: KITCHEN.ref, event: "transcript", turn: "bbbb", note: true }, { ...w.deps, lookup: async () => { throw new Error("offline"); } });
+  assert.deepEqual(w.shown.map((n) => n.body), [rows[1].body, rows[5].body, rows[6].body, rows[6].body]);
+});
+
+test("where a Note's row and a Turn's both fit, the Note's wins", () => {
+  // The lookup says Note though the push didn't: still "wrote", never "spoke".
+  assert.equal(bodyFor("transcript", { name: NAME, state: "ended", at: 1, note: true }), rows[5].body);
+  assert.equal(bodyFor("transcript", { name: NAME, state: "ended", at: 1 }, { note: true }), rows[5].body);
+  assert.equal(bodyFor("transcript", { name: NAME, state: "ended", text: TEXT, note: true }, { private: true }), rows[5].body);
 });
 
 test("a ref not on the kept list: the worker fetches the list; still not there, it shows nothing", async () => {
