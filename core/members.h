@@ -124,6 +124,11 @@ bool pr_members_name_line(const pr_members *m, uint16_t who, char *out, size_t c
  * Returns false with out empty when no other Member is open or cap is too small. */
 bool pr_members_ready_line(const pr_members *m, char *out, size_t cap);
 
+/* Writes head followed by tail into out, cut to cap bytes as the `elsewhere` line is: head is cut
+ * first, so tail stays whole while there is room for it and some of head. Returns false with out
+ * empty when cap is too small to hold any of it. core/turns.h makes its lines with it too. */
+bool pr_members_fit(const char *head, const char *tail, char *out, size_t cap);
+
 /* Writes the 5 s line into out, "Pop opened the Channel" or "Pop closed the Channel", cut to cap as
  * above, and says whether there is anything to draw. It goes 5 s after it went up. */
 bool pr_members_notice_show(pr_members *m, uint32_t now_ms, char *out, size_t cap);

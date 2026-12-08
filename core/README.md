@@ -89,3 +89,34 @@ While the switch is at OPEN, the talk button goes to it and not to `ptt.c`. The 
 Carry out a call's actions in ascending bit order, as `open.h` numbers them: OPEN shows before `open` on goes, capture stops before `end`, and `end` goes before `open` off. `PLAYED` is the caller's: the speaker has gone quiet, with the playout drained and the roger tail or the announcement done. A `PLAYED` during another's Turn is a gap in the playout and doesn't count. Send `TICK` at least every 100 ms; the timers are checked after every event, so a port may check them on any event instead.
 
 Nothing but `SWITCH_ON`, a `BUTTON` with the switch at OPEN, and a `LINK_UP` with the switch at OPEN and not paused ever gives `SEND_OPEN_ON`; `test_open.c` checks that nothing received does.
+
+## Taking turns, the Line and the countdown
+
+`turns.c` reads RFC 0013's fields ([Overline, The Countdown, The Line and Taking Turns](../docs/protocol.md#the-countdown); [client-behaviour.md, The countdown and Taking turns](../docs/client-behaviour.md#the-countdown)), and `ptt.c` waits in the Line. Pure and allocation-free, with the caller's own millisecond clock. talk.html, the Android Radios and the iPhone follow the same rules, and their tests can be `test_turns.c`'s.
+
+Give `pr_turns_read` every control message from the service; it picks out `joined`, `granted`, `talking`, `end`, `turns` and `line`, and says what changed. What a port must copy:
+
+- **`limit`** in `granted`, `talking` and `joined` (only with a `talking` that is a sender id) is a whole number of milliseconds from 0 to 86400000; anything else, or none, is no countdown for that Turn. The Turn ends at the time the message came plus `limit`, by the Radio's own clock. `end` clears it.
+- **The countdown** is the seconds left rounded up, shown only from 10 down to 1: 10,000 ms left shows 10, 10,001 shows nothing, 9,001 shows 10, 9,000 shows 9, 1 shows 1, and 0 shows nothing. The same for the Talker's own Turn (the big figures) and another's ("Pop · 8 s left", with " · OPEN" after the name while it is open).
+- **`turns`** in `joined` and `mode` in the `turns` message: `"line-up"` is Line up; any other value, or none, is Break in. A `turns` that changes it shows "Taking turns is now Line up" (or "Break in") for 5 s, with no sound; a change to Break in empties the Line. `joined` shows no such line.
+- **`line`** in `joined` (read only when its `turns` is Line up) and `order` in the `line` message are the Line, first first; an entry that isn't a sender id is skipped. This Radio's place is where its own `you` is, 1 being next.
+- **The lines:** "You're next. Keep holding", "You're 2nd in line. Keep holding" (3rd, 4th, 5th), cut from the end; LISTENING's "Next: Bob, Cat" and the Talker's "Bob is waiting" ("Bob and Cat are waiting", "Bob and 2 more are waiting") name the others in the Line in order, leaving out this Radio and any Member not on the table.
+
+The talk button: turn `pr_ptt_line_up` on while `pr_turns.line_up` is true, and only once the Radio shows the Line, as RFC 0013's rollout asks; off, the machine is exactly as it was. After every `line` and `joined`, send the event `pr_turns_ptt_event` gives: `NEXT_IN_LINE`, `IN_LINE` or `NOT_IN_LINE`.
+
+| From | Event | Actions | To |
+|---|---|---|---|
+| `LISTENING` (Line up) | `DOWN` | `SEND_FLOOR` with `FLOOR_LINE`: `{"t":"floor","line":true}`. No capture | `IN_LINE` |
+| `READY` (Line up) | `DOWN` | `SEND_FLOOR` with `FLOOR_LINE`, `START_CAPTURE`, as any press | `REQUESTING` |
+| `REQUESTING`, held | `IN_LINE`, `NEXT_IN_LINE` | `STOP_CAPTURE`, `DISCARD_PREROLL`, `IN_LINE_TONE` | `IN_LINE` |
+| `REQUESTING`, let go | `IN_LINE`, `NEXT_IN_LINE` | `DISCARD_PREROLL`, `SEND_END` | `READY` or `LISTENING` |
+| `IN_LINE` | `IN_LINE`, `NEXT_IN_LINE` | `IN_LINE_TONE` the first time only: one soft tick, never the busy tone | `IN_LINE` |
+| `IN_LINE` | `UP` | `SEND_END`, quietly | `READY` or `LISTENING` |
+| `IN_LINE` | `END_OTHER` | none when next in the Line, since `granted` follows; `ROGER` otherwise | `IN_LINE` |
+| `IN_LINE` | `GRANTED` | `START_CAPTURE`, `FLUSH_PREROLL` (empty: it starts afresh), `CHIRP` | `TALKING` |
+| `IN_LINE` | `DENIED` (the Line is full, or the Channel became Break in) | `BUSY` | `WAIT` |
+| `IN_LINE`, after its own id came | `NOT_IN_LINE` | none | `WAIT` |
+| `IN_LINE`, before its own id came | `NOT_IN_LINE` | none: that `line` was sent before its `floor` arrived | `IN_LINE` |
+| `IN_LINE` | `LINK_DOWN` | none | `NO_LINK` |
+
+`IN_LINE` shows as LISTENING, green with the Talker's name, plus the place line; the talk button reads IN LINE where it has words. `PR_IN_LINE` comes last in `pr_state`, after `PR_LISTENING`, so a port's table of screens by state (the puck's `SCREEN_CONNECTING` is `PR_LISTENING + 1`) has to make room for it when it turns `pr_ptt_line_up` on. An open Radio never waits in the Line: `open.c` sends `floor` without `line`, and is `denied` as before.

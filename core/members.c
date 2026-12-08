@@ -159,7 +159,7 @@ int pr_parse_end(const char *json, size_t len, pr_end_msg *out) {
 
 /* head followed by tail into out, cut to cap: head is cut first, so tail stays whole while there is
  * room for it and some of head; otherwise the whole is cut as the `elsewhere` line is. */
-static bool fit(const char *head, const char *tail, char *out, size_t cap) {
+bool pr_members_fit(const char *head, const char *tail, char *out, size_t cap) {
     if (cap == 0) return false;
     char line[PR_MEMBERS_LINE_MAX];
     snprintf(line, sizeof line, "%s%s", head, tail);
@@ -179,7 +179,7 @@ bool pr_members_name_line(const pr_members *m, uint16_t who, char *out, size_t c
     if (cap > 0) out[0] = '\0';
     const pr_member *e = pr_members_find(m, who);
     if (!e) return false;
-    return fit(e->name, e->open ? SEPARATOR "OPEN" : "", out, cap);
+    return pr_members_fit(e->name, e->open ? SEPARATOR "OPEN" : "", out, cap);
 }
 
 bool pr_members_ready_line(const pr_members *m, char *out, size_t cap) {
@@ -194,20 +194,20 @@ bool pr_members_ready_line(const pr_members *m, char *out, size_t cap) {
         open++;
     }
     if (open == 0) return false;
-    if (open == 1) return fit(first->name, " is open", out, cap);
+    if (open == 1) return pr_members_fit(first->name, " is open", out, cap);
     char head[PR_MEMBERS_LINE_MAX];
     if (open == 2) {
         snprintf(head, sizeof head, "%s and %s", first->name, second->name);
-        return fit(head, " are open", out, cap);
+        return pr_members_fit(head, " are open", out, cap);
     }
     char tail[48];
     snprintf(tail, sizeof tail, " and %zu more are open", open - 1);
-    return fit(first->name, tail, out, cap);
+    return pr_members_fit(first->name, tail, out, cap);
 }
 
 bool pr_members_notice_show(pr_members *m, uint32_t now_ms, char *out, size_t cap) {
     if (cap > 0) out[0] = '\0';
     if (m->notice_up && (uint32_t)(now_ms - m->notice_at) >= PR_MEMBERS_NOTICE_MS) m->notice_up = false;
     if (!m->notice_up) return false;
-    return fit(m->notice_name, m->notice_on ? " opened the Channel" : " closed the Channel", out, cap);
+    return pr_members_fit(m->notice_name, m->notice_on ? " opened the Channel" : " closed the Channel", out, cap);
 }
