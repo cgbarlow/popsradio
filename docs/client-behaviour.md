@@ -119,6 +119,22 @@ From [RFC 0007](rfcs/0007-transcripts-paused.md), #341.
 - **When the mode changes,** every Radio shows a line like "Bob turned Private on" or "Bob turned transcripts back on" for 5 s, and plays a short two-note chime: falling for Private, rising for Transcribe.
 - **A dimmed screen brightens** for the change; a sleeping R1 is not woken for it.
 
+## Open mode
+
+A Radio switched to OPEN by the person with it takes Turns by voice ([Overline](protocol.md#open-mode)). From [RFC 0012](rfcs/0012-open-mode.md), #640.
+
+- **Open, on this Radio:** the red light steady, or a red band reading OPEN, with the Channel's name, for as long as it is open. On the radio and the puck, the light is the microphone's; on a screen, the band. Never shown while paused.
+- **Going open,** the Radio says or shows "Channel open to family. Everyone on this channel can hear you", naming the Channel, before it listens. **Closing,** "Channel closed". A Radio that can speak (talk.html, the phone and the iPhone, with the platform's speech) says it; the R1, the puck and the radio show it and play a two-note chime, rising for open and falling for closed, until spoken Channel names come (#452). With no receipt after 5 s it stays closed and says so ([Overline](protocol.md#open-mode)); the words are for the first ticket that sends `open`.
+- **Another Member open:** every Radio shows it beside that Member's name, "Pop · OPEN", wherever it lists who is on, and READY's line reads "Pop is open" while one is. A short line "Pop opened the Channel" or "Pop closed the Channel" shows for 5 s.
+- **Voice activity,** starting values to tune with Pop: a 300 ms ring; speech starts after 60 ms (3 Frames) above the noise floor plus 12 dB; the noise floor follows the quietest level over the last few seconds; the Turn ends 800 ms after the last speech; anything shorter than 200 ms of speech is not a Turn. The R1 and the iPhone may use the same values in their own code; `core/` has the reference, with test vectors every Radio's version must pass.
+- **Half duplex:** while it plays a Turn and for 300 ms after the roger tail, the Radio's voice detection hears nothing.
+- **Sounds in an open Turn:** no squelch chirp on `granted` and no busy tone on `denied` for an open Turn, since nobody pressed anything; the screen still shows TALKING in red. `yield` plays nothing on the open Radio; it shows LISTENING for the Member who pressed.
+- **The talk button while open** pauses and resumes. Paused: the red light goes out, the Radio sends `open` `on:false`, shows PAUSED, and says or shows "Paused. Press to carry on". The radio's orange button and the puck's lower button do this; on a screen, the talk button reads "Pause" and "Carry on". On the R1, the side button.
+- **The quiet pause:** after 10 minutes with no Turn, the Radio's own or anyone's, it pauses as above.
+- **Where the switch is:** the radio's slide switch; OPEN in the puck's settings; an on-screen PUSH / OPEN switch by the talk button on talk.html, the phone and the iPhone; on the R1, a 2 s touch-hold on the screen's state word. The radio's knobs are locked while open, so the microphone can't be turned onto another Channel.
+- **Group Channels too:** open mode is allowed on any Channel, and the Channel is named as it opens, so everyone knows who can hear.
+- **Leaving the screen:** talk.html, the phone and the iPhone close OPEN (`on:false`, "Channel closed") when the page or app leaves the screen, and do not reopen by themselves, for now. A Radio off its Channel is not open, and on rejoining reopens only if its switch is still at OPEN and it was not paused.
+
 ## Account closed
 
 When the Radio's Account is closed ([Overline](protocol.md#closed-accounts)): it is closed with the reason `closed`, or a request gets 423 `Account closed`. From [RFC 0008](rfcs/0008-account-closed.md), #390.

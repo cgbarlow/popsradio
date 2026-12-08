@@ -37,8 +37,16 @@ The Member that holds the Floor.
 _Avoid_: speaker, sender
 
 **Turn**:
-One hold of the talk button by the Talker, from `granted` to `end`. Numbered on the wire by the `spurt` field.
+One hold of the talk button by the Talker, or one Open Turn, from `granted` to `end`. Numbered on the wire by the `spurt` field.
 _Avoid_: spurt (except for the wire field itself), transmission, message, over
+
+**Open**:
+A Member whose Radio is switched to OPEN by the person with it, so that its microphone can hear without the talk button held. Its Turns start and end by voice. Only a control on the Radio itself turns it on, and every other Member on the Channel is shown it. Its opposite is PUSH, the talk button as usual. A Radio switched to OPEN but paused is not open.
+_Avoid_: hands-free (except in prose explaining it), VOX, always-on, live, listening
+
+**Open Turn**:
+A Turn taken by an open Member, started when its Radio heard speech rather than by the talk button. A Member that isn't open pressing its talk button ends it (reason `yield`), and it lasts at most 30 seconds.
+_Avoid_: voice Turn, auto Turn, VOX transmission
 
 **Frame**:
 20 ms of audio in one binary message, with its 8-byte header.

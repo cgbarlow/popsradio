@@ -76,6 +76,10 @@ informative:
     title: "Overline RFC 0011: Notes, typed words on a Channel"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0011-typed-messages.md
     date: 2026-12-08
+  OVERLINE-RFC0012:
+    title: "Overline RFC 0012: Open mode, hands-free Turns"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0012-open-mode.md
+    date: 2026-12-08
   FCM-HTTP-V1:
     title: "Send a message using the HTTP v1 API"
     target: https://firebase.google.com/docs/cloud-messaging/send/v1-api
@@ -142,7 +146,9 @@ turn-taking rules, the Transcript and Private features, and how a Radio signs it
 requests with its own key, is paired or signed in, learns its Channels, is
 woken to hear a Turn from its start, is told about Turns on the Channels it is
 not on, and is told when its Account is closed. It also specifies Notes: words
-a Member types and sends to its Channel.
+a Member types and sends to its Channel, and open mode, in which a Radio that
+the person with it has switched to OPEN takes Turns by voice, with every Member
+shown that it is open.
 
 --- middle
 
@@ -167,6 +173,9 @@ In outline:
   adds a Radio to an Account with the Pairing code it shows, or a Person signs
   in on it. The Radio then fetches its Channel list and joins each Channel by
   the Channel's reference.
+- **Open mode** lets a Radio take Turns by voice, hands-free, when the person
+  with it switches it on at the Radio. Every Member sees that it is open, and a
+  pressed button still beats it ({{open-mode}}).
 
 This version carries some shortcuts taken for early testing: TLS only with no
 end-to-end sealing, a shared test token alongside the Radio's own key, joining
@@ -176,9 +185,6 @@ before this document is submitted.
 
 What a Radio shows on its screen and which sounds it plays are not part of this
 specification. They are described in {{CLIENT-BEHAVIOUR}}.
-
-Open (hands-free) mode, in which a Radio talks without a button held, needs its
-own Floor rule and is not part of this version.
 
 ## Requirements Language
 
@@ -245,8 +251,8 @@ Talker:
 : The Member that holds the Floor.
 
 Turn:
-: One hold of the talk button by the Talker, from `granted` to `end`. Numbered on
-  the wire by the `spurt` field.
+: One hold of the talk button by the Talker, or one open Turn, from `granted` to
+  `end`. Numbered on the wire by the `spurt` field.
 
 Frame:
 : 20 ms of audio in one binary WebSocket message, with its 8-byte header.
@@ -267,6 +273,15 @@ Note:
   button ({{notes}}). A Note is not a Turn: it needs no Floor, and has no audio,
   no `spurt` and no Transcript. Radios show it with the Transcripts, in time
   order.
+
+Open:
+: A Member whose Radio is switched to OPEN by the person with it, so that its
+  microphone can hear without the talk button held. Its Turns start and end by
+  voice ({{open-mode}}).
+
+Open Turn:
+: A Turn taken by an open Member, started when its Radio heard speech rather
+  than by the talk button ({{open-turns}}).
 
 Push token:
 : A token a platform's push service gives a Radio, which the service uses to
@@ -1508,7 +1523,7 @@ Sent to the new Radio straight after it connects.
 |---|---|---|
 | `v` | integer | The connection's version N, which MUST equal the N of the selected subprotocol `overline.v<N>` ({{subprotocol}}): 1 for this document |
 | `you` | integer | This Radio's sender id |
-| `members` | array of `{"id":integer,"name":string}` | The Members on the Channel now, this Radio included |
+| `members` | array of `{"id":integer,"name":string,"open":boolean}` | The Members on the Channel now, this Radio included. `open` is present, and `true`, only for a Member that is open ({{open-mode}}) |
 | `talking` | integer or `null` | The sender id of whoever holds the Floor, or `null` |
 | `private` | boolean | The Channel's mode: `true` for Private, `false` for Transcribe ({{private}}) |
 {: title="joined"}
@@ -1527,6 +1542,9 @@ Sent to every other Member when a Member comes on the Channel or goes off it.
 | `name` | string | The Member's name |
 | `present` | boolean | `true` when it comes on the Channel, `false` when it goes off |
 {: title="member"}
+
+A Member that comes on the Channel is never open yet, and one that goes off
+stops being open ({{open-mode}}).
 
 ### granted
 
@@ -1573,7 +1591,7 @@ Sent to everyone, the Talker included: a Turn has ended.
 | Field | Type | Meaning |
 |---|---|---|
 | `who` | integer | The Talker's sender id |
-| `reason` | string | One of `end`, `silence`, `limit`, `left` ({{turn-taking}}) |
+| `reason` | string | One of `end`, `silence`, `limit`, `left`, `yield` ({{turn-taking}}, {{open-turns}}) |
 {: title="end"}
 
 ### transcript
@@ -1647,6 +1665,21 @@ See {{private}}.
 | `who` | integer | The sender id of the Member who flipped it |
 | `name` | string | That Member's name |
 {: title="private (from the service)"}
+
+### open
+
+Sent to everyone on the Channel, the sender included, when a Member goes open
+or stops being open. See {{open-mode}}.
+
+~~~ json
+{"t":"open","who":3,"on":true}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `who` | integer | The Member's sender id |
+| `on` | boolean | `true` when it is open now, `false` when it is not |
+{: title="open"}
 
 ### channels
 
@@ -1788,11 +1821,12 @@ Sent to the Radio that pinged, in reply to `ping`.
 
 | Message | When |
 |---|---|
-| `{"t":"floor"}` | The talk button went down |
-| `{"t":"end"}` | The talk button came up, after the last audio Frame has been sent |
+| `{"t":"floor"}` | The talk button went down, or an open Radio heard speech ({{open-mode}}) |
+| `{"t":"end"}` | The talk button came up, or an open Radio stopped hearing speech, after the last audio Frame has been sent |
 | `{"t":"private","on":true}` | The Member flipped the Channel's Private control. `on` is a boolean: `true` for Private, `false` for Transcribe |
 | `{"t":"ping"}` | Every 30 seconds ({{keeping-the-connection-alive}}) |
 | `{"t":"note","text":"On my way"}` | The Member sent a Note ({{notes}}) |
+| `{"t":"open","on":true}` | The Radio's person switched it to OPEN, or resumed it from a pause. `on` is a boolean: `false` when they switch back to PUSH, it pauses, or it can no longer hear ({{open-mode}}) |
 {: title="Messages from a Radio"}
 
 # Audio Frames
@@ -1921,7 +1955,8 @@ concealment.
 - **A Turn ends** when the Talker sends `end` (reason `end`), when **1.5 seconds**
   pass with no audio from the Talker, counted from the grant or the last Frame
   (reason `silence`), after **60 seconds** in total from the grant (reason
-  `limit`), or when the Talker's connection closes (reason `left`).
+  `limit`; 30 seconds for an open Turn, {{open-turns}}), or when the Talker's
+  connection closes (reason `left`).
 - **The Floor is free as soon as a Turn ends,** except to the Member whose
   Turn it was. For **500 ms** after a Turn ends, for any reason, that Member's
   `floor` waits, and so does the `floor` of any other connection of the same
@@ -1929,7 +1964,8 @@ concealment.
   `floor` while it waits, that Member is granted the Floor and the waiting one
   is answered `denied`. If no one else does, the waiting one is answered
   `granted` when the 500 ms are up. There is no queue and no priority
-  otherwise. Pre-emption is not part of this version.
+  otherwise. The only pre-emption is a pressed button's over an open Turn
+  ({{open-turns}}).
 - **Order is guaranteed.** The service MUST send `granted` before it accepts any
   of that Turn's Frames, MUST forward Frames in order, and MUST send `end` after
   the last Frame it forwarded for the Turn. Frames arriving after the end MUST be
@@ -1949,6 +1985,32 @@ Frames, as encoded Frames in the codec it sends) and, once granted, sends them i
 order from `seq` 0 and carries on live. If denied, it MUST discard them, and with
 codec 1 its encoder state too. If the button comes up before `granted` arrives,
 it still sends what it captured, then `end`.
+
+## Open Turns
+
+A Turn is an **open Turn** when the Member that sent its `floor` was open
+({{open-mode}}) when the service got it. For an open Turn:
+
+- **A pressed button beats an open microphone.** While an open Turn holds the
+  Floor, a `floor` from a Member that is not open MUST end the open Turn, with
+  `end` reason `yield` to everyone, and then be answered `granted`, with
+  `talking` to the others, as if the Floor had been free. The open Turn's Frames
+  still in flight after its `end` are dropped. The Member whose open Turn
+  yielded cannot take the Floor until the Turn that pre-empted it has ended and
+  its retake hold (below) has passed. This is the only pre-emption in this
+  version: a `floor` from an open Member, during any Turn, is answered `denied`
+  as today, and so is a `floor` from a Member that is not open during a Turn
+  that is not open.
+- **An open Turn lasts at most 30 seconds** from the grant (reason `limit`), in
+  place of 60.
+- **After its own open Turn ends, for any reason, an open Member's `floor` waits
+  2 seconds**, in place of 500 ms, and is answered as the 500 ms rule says once
+  the 2 seconds are up. Another Member's `floor` in that time is granted.
+- The 1.5-second silence rule and the rule for `left` are unchanged.
+
+A Turn's openness is fixed at its `floor`. A Member that goes open or stops
+being open during its own Turn does not change that Turn, except as
+{{open-mode}} says for `open` with `on:false`.
 
 ## The Silence Rule Counts Frames
 
@@ -2302,6 +2364,71 @@ it gets by `at`, so the list it shows live is the list it gets on joining again.
 Every Radio MUST show a Note's `text` as plain text, never as markup. How a
 Radio shows Notes is in {{CLIENT-BEHAVIOUR}}.
 
+# Open Mode
+
+A Radio is **open** while the person with it has switched it to OPEN and it has
+not paused. An open Radio's microphone can hear without the talk button held,
+so this section is about who can turn that on, who knows, and what the Radio
+sends. The reasons for the choices below are in {{OVERLINE-RFC0012}}.
+
+**Only the Radio turns itself open.** A Radio MUST go open only by a control on
+the Radio itself, worked by the person with it: a physical switch, or a control
+on its own screen. It MUST NOT go open, or resume, because of anything it
+receives: a control message, a push, a Note, an HTTP answer or anything else.
+The service has no message that asks a Radio to open, and a later version of
+this protocol MUST NOT add one. The service MUST NOT send `open` for a Member
+other than in answer to that Member's own `open`, and never with `on:true` for
+a Member that did not send it.
+
+**Saying so.** A Radio sends `{"t":"open","on":true}` when it goes open, and
+`{"t":"open","on":false}` when it stops: the person switches back, it pauses
+({{CLIENT-BEHAVIOUR}}), or it can no longer hear. A Radio MUST show that it is
+open, on itself, for as long as it is: a steady red light or a red OPEN band, as
+{{CLIENT-BEHAVIOUR}} sets out. A Radio MUST NOT send `open` with `on:true`
+while it does not show it.
+
+**The service's part.** On an `open` from a Member, the service records whether
+that Member is open and sends `{"t":"open","who":<its sender id>,"on":<on>}` to
+every Member on the Channel, the sender included. It drops the message, telling
+no one, if `on` is not a boolean, if the Member is already as `on` says, if the
+Member has sent 10 `open` messages in the last minute on this connection, or if
+the Channel is archived or deleted. A Member stops being open when its
+connection closes; the service sends no `open` then, since `member` with
+`present:false` says it. A Member is never open when it comes on the Channel,
+so on a reconnect a Radio that is still open sends `open` again.
+
+When a Member that holds an open Turn sends `open` with `on:false`, the service
+ends that Turn with reason `end`, as if it had sent `end`, then sends the
+`open`.
+
+**The receipt.** The sender's own `open` back is its receipt. A Radio MUST NOT
+treat itself as open, and MUST NOT start an open Turn, until it has its
+receipt. A Radio that sees none within 5 seconds stays closed and says so: a
+service that predates open mode ignores `open`, and no other Member could see
+it.
+
+**What an open Radio sends.** An open Radio listens for speech itself, on the
+Radio. While it hears none, it sends no Frames and no `floor`. It MAY keep up to
+300 ms of the most recent audio in memory, overwritten as it goes and never sent
+unless speech follows. When it hears speech and the Floor is free, it sends
+`floor`, and its Pre-roll ({{pre-roll}}) is that kept audio and what it
+captures until `granted`. Once granted, it sends Frames every 20 ms for as long
+as the Turn lasts, quiet or not ({{the-silence-rule-counts-frames}}), and sends
+`end` when it has heard no speech for a while ({{CLIENT-BEHAVIOUR}}), or before
+the open Turn's 30-second limit. If denied, it discards its Pre-roll quietly and
+listens again. While it plays another Member's Turn, and briefly after, it MUST
+NOT treat what its microphone hears as speech, so that it never sends what its
+own speaker played.
+
+**The talk button while open** is the Radio's own business
+({{CLIENT-BEHAVIOUR}}). A Radio that lets its person talk by the button while
+open sends that Turn as an open Turn, since the Member is open.
+
+**Pushes and Transcripts.** An open Turn is a Turn: it is pushed
+({{when-the-service-pushes}}), kept for replay
+({{hearing-a-turn-from-its-start}}) and transcribed unless the Channel is
+Private or Transcripts are paused, exactly as any other Turn.
+
 # Private
 
 Each Channel has one mode, kept by the service: **Transcribe** (the default) or
@@ -2417,10 +2544,14 @@ Any change to the wire format MUST bump the version: the subprotocol, the
 - **A new control message or close reason.** Radios ignore messages they do not
   know, and treat a close with a reason they do not know as a drop
   ({{reconnecting}}), so adding either does not bump the version (`transcript`,
-  `transcripts`, `private`, `channels`, `paused`, `replay`, `elsewhere` and
-  `note` were added this way, and the close reasons `removed`, `closed` and
-  `too big`). A Note in the `transcripts` list, with no `spurt`, came with
-  `note`: a Radio that predates it shows the entry as a Transcript or skips it.
+  `transcripts`, `private`, `channels`, `paused`, `replay`, `elsewhere`,
+  `note` and `open` were added this way, and the close reasons `removed`,
+  `closed` and `too big`). A Note in the `transcripts` list, with no `spurt`,
+  came with `note`: a Radio that predates it shows the entry as a Transcript or
+  skips it. `open` in `joined`'s `members`, and the `end` reason `yield`, came
+  with `open`: a Radio that predates them ignores the field, and ends the Turn
+  on any `end`, whatever its reason. A service that predates `open` ignores it,
+  so the Radio gets no receipt and stays closed ({{open-mode}}).
 - **A new codec value.** A codec value added by an RFC does not bump the version,
   provided every conforming Radio is required to decode it (codec 1 was added
   this way).
@@ -2451,7 +2582,7 @@ Wire changes go through a numbered RFC in `docs/rfcs/` of the repository, accept
 by both authors (issue #146). Wording fixes, and the client behaviour in
 {{CLIENT-BEHAVIOUR}}, may be changed by either author.
 
-This version folds in eleven accepted RFCs: RFC 0001 from issue #149, the
+This version folds in twelve accepted RFCs: RFC 0001 from issue #149, the
 `overline.v1` subprotocol; RFC 0002 from issue #54, Opus as codec 1; RFC 0003
 from issue #201, Radio keys and pairing {{OVERLINE-RFC0003}}; RFC 0004 from
 issue #202, the Channel list and joining by reference {{OVERLINE-RFC0004}};
@@ -2462,8 +2593,9 @@ RFC 0007 from issue #341, telling a Radio its Account's Transcripts are paused
 is closed {{OVERLINE-RFC0008}}; RFC 0009 from issue #474, notifications
 through the push path {{OVERLINE-RFC0009}}; RFC 0010 from issue #580,
 limits on Frames, text messages, `seq` and the Floor re-take
-{{OVERLINE-RFC0010}}; and RFC 0011 from issue #598, Notes, typed words on a
-Channel {{OVERLINE-RFC0011}}.
+{{OVERLINE-RFC0010}}; RFC 0011 from issue #598, Notes, typed words on a
+Channel {{OVERLINE-RFC0011}}; and RFC 0012 from issue #641, open mode,
+hands-free Turns {{OVERLINE-RFC0012}}.
 
 # Security Considerations
 
@@ -2580,6 +2712,21 @@ Points already decided:
   family. The service never renders a Note as HTML, and every Radio shows
   `text` as plain text. A Note is said by the connection it comes on, so it adds
   no new identity.
+- **Only the Radio opens itself.** It goes open only by a control worked by
+  the person with it, and no message can ask it to: not from the service, the
+  Portal, a push, a Note or another Member. No later version may add one
+  ({{open-mode}}). The Portal may later show that a Radio is open; it can never
+  set it. That keeps the promise: the microphone hears only while the talk
+  button is held, or while the person with the Radio has switched it to OPEN,
+  with the red light on and every other Radio on the Channel showing it.
+  Nothing can switch it on from anywhere else.
+- **The other end always knows.** A Radio does not go open without its receipt,
+  so it is open only where every Member that knows `open` sees it
+  ({{open-mode}}).
+- **A stuck or noisy open Radio cannot hold a Channel.** A pressed button ends
+  its Turn at once, it cannot hold the Floor past 30 seconds, and it waits 2
+  seconds between its Turns ({{open-turns}}). An `open` is dropped past 10 a
+  minute on one connection.
 
 # Privacy Considerations
 
@@ -2649,6 +2796,20 @@ Points already decided:
   is deleting it, and when it might be erased, is told to its Persons in the
   Portal, not to everyone within earshot of a Radio. One word, `closed`, tells
   the Radio all it needs.
+- **Silence never leaves an open Radio.** Voice detection runs on the Radio.
+  The up to 300 ms it keeps is memory only and overwritten, and nothing is sent
+  between open Turns ({{open-mode}}). What the service learns of an open Turn
+  is what it learns of any Turn.
+- **Bystanders.** An open microphone hears whoever is in the room, not only the
+  person who switched it on. That is why the light is red and steady, the Radio
+  says it is open as it opens, and it pauses after 10 quiet minutes
+  ({{CLIENT-BEHAVIOUR}}). An open Turn is transcribed like any Turn unless the
+  Channel is Private; a family that wants no written record of a room uses
+  Private.
+- **What `open` exposes:** to the Members of the Channel, which of them is open,
+  and when that changed. To the service, the same. The service holds it in
+  memory for the connection only and never logs or keeps it. Push services
+  learn nothing new ({{open-mode}}).
 
 # IANA Considerations
 
@@ -2774,6 +2935,13 @@ RFC ({{changing-this-specification}}).
     and no text to speech, 500 characters on one line, 20 a minute, nothing kept
     on a Private Channel, pushes to `turns` and `words` tokens, and staying
     `overline.v1`: the reasons and the alternatives are in {{OVERLINE-RFC0011}}.
+18. **Open mode.** An `open` message and Member state rather than open mode as
+    client behaviour only, a field on `floor` or a field on `member`; voice
+    detection on the Radio rather than the service; a pressed button
+    pre-empting an open Turn rather than a deny or a queue; 30 seconds and 2
+    seconds for open Turns; a receipt before going open; no message that can
+    open a Radio, now or later; and staying `overline.v1`: the reasons and the
+    alternatives are in {{OVERLINE-RFC0012}}.
 
 # Implementation Notes
 {: removeInRFC="true"}

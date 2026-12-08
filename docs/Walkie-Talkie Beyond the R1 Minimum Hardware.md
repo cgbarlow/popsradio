@@ -295,7 +295,7 @@ The relay already knows every device, so a small admin layer beside it can manag
 
 - It never holds channel keys. The admin page creates each key in your browser and wraps it for each unit's own public key; the server only stores and forwards the wrapped copies.
 - Firmware is signed with a key kept off the server, so a compromised server cannot push its own code.
-- There is no remote listen, ever. The ring is loud and obvious on purpose. Open channel mode can only be turned on by the switch on the unit; the control service can see it is on but cannot set it.
+- The microphone hears only while the talk button is held, or while the person with the Radio has switched it to OPEN, with the red light on and every other Radio on the Channel showing it. Nothing can switch it on from anywhere else. The ring is loud and obvious on purpose. The control service can see that a unit is open but cannot set it.
 - Health and last-seen data are visible to whoever runs the page, so tell Pop what it shows.
 
 ## Open channel mode
@@ -304,18 +304,19 @@ A toggle switch on the unit chooses between PUSH (hold the button to talk) and O
 
 **What OPEN is.** A hands-free walkie, not a phone call. The unit sends when it hears speech and stops when it goes quiet, and still only one person talks at a time. While the other person is talking, the local microphone is muted, so the speaker cannot feed back and no echo cancelling is needed. A true two-way call would need Espressif's echo-cancelling front end (820 KB and a third of a core) and probably a codec board that supplies an echo reference, such as the ES8311. That is a later step.
 
-**Why a physical switch.** You can see and feel which way it is set, and nothing remote can change it. A latching toggle cannot be moved by software, so the timeout pauses the mode instead of leaving it.
+**Why a physical switch.** You can see and feel which way it is set. Nothing can switch it on from anywhere else. A latching toggle cannot be moved by software, so the timeout pauses the mode instead of leaving it.
 
 **Rules.**
 
+- The microphone hears only while the talk button is held, or while the person with the Radio has switched it to OPEN, with the red light on and every other Radio on the Channel showing it. Nothing can switch it on from anywhere else.
 - The red light is on, and the screen says OPEN, whenever the microphone can hear.
 - The unit says which channel is open, such as "Channel open to family. Everyone on this channel can hear you", and "Channel closed" when it stops. Every other unit on the channel shows that it is open.
 - OPEN works on whichever channel the knob is on, group channels included. Everyone on that channel hears what the microphone picks up. The knob is locked while the channel is open, so an open microphone cannot be turned onto another channel by accident.
-- On a group channel it is still one talker at a time: the relay gives the floor to whoever starts speaking first, and the others hear them.
+- On a group channel it is still one talker at a time: the relay gives the floor to whoever starts speaking first, and the others hear them. A pressed button beats an open microphone, an open Turn lasts at most 30 seconds, and an open unit waits 2 seconds between its Turns.
 - After ten minutes with no speech the unit pauses and says so. A press of the big button resumes; a press at any time pauses.
 - Pop decides whether to use it, and the printed card explains the red light.
 
-**Cost.** One SPDT toggle switch and one GPIO pin. The relay needs a floor rule driven by voice activity for open sessions.
+**Cost.** One SPDT toggle switch and one GPIO pin. The relay's Floor rule for open Turns, and the `open` message that tells every unit, are in [Overline](protocol.md#open-mode) (RFC 0012).
 
 **Power and data.** The radio cannot use light sleep while open. At about 22 mA awake and 180 mA while sending, a 1000 mAh cell gives roughly a day and a half if mostly quiet and about 4 hours of solid talk (my arithmetic, 80% usable). So OPEN is for the dock. Data stays at about 21 MB per hour of actual talk, provided silence is not sent.
 
