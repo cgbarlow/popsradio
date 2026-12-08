@@ -49,6 +49,11 @@ final class RadioModel: ObservableObject {
     @Published private(set) var privateChip = ""
     /// "Bob turned Private on" for 5 s after a flip, or nil.
     @Published private(set) var privateLine: String?
+    /// The Note being written (#610), in the "Write a note" field under the Transcripts.
+    @Published var noteDraft = ""
+    /// The field is on: on the Channel, and the Account not closed (docs/client-behaviour.md,
+    /// "Notes"). Private and Transcripts paused don't turn it off.
+    @Published private(set) var canWriteNote = false
 
     let pairing: PairingModel
     /// Debug builds in CI: open the whole Channel list once there are two, for its screenshot.
@@ -67,6 +72,7 @@ final class RadioModel: ObservableObject {
     private var inForeground = false
     private lazy var playback: Playback = makePlayback()
     private lazy var transcriptsController: TranscriptsController = makeTranscripts()
+    private lazy var noteSender: NoteSender = makeNoteSender()
     /// The Channel the Transcripts shown are for.
     private var transcriptsChannel: TranscriptsChannel?
     /// Debug builds in CI: hold the button once on the Channel, with a tone for the microphone.
@@ -109,7 +115,10 @@ final class RadioModel: ObservableObject {
     /// New settings: save them, leave the Channel, and join again with them.
     func update(_ new: RadioSettings) {
         SettingsStore.save(new)
-        if new.channel != settings.channel || new.service != settings.service { transcriptsController.changedChannel() }
+        if new.channel != settings.channel || new.service != settings.service {
+            transcriptsController.changedChannel()
+            noteSender.changedChannel()
+        }
         settings = new
         talkController?.release()
         session?.stop()
@@ -147,6 +156,18 @@ final class RadioModel: ObservableObject {
     func togglePrivate() {
         guard let session, session.state == .onChannel else { return }
         _ = session.send(transcriptsController.mode.tap)
+    }
+
+    /// Return or Send in the note field: send the draft as a Note, and empty the field.
+    func sendNote() {
+        guard canWriteNote, noteSender.send(noteDraft) else { return }
+        noteDraft = ""
+    }
+
+    /// A tap on a Note that reads "Not sent": send it again.
+    func resendNote(_ id: Int) {
+        guard canWriteNote else { return }
+        noteSender.resend(id)
     }
 
     /// A swipe across the state area: the next Channel (1) or the one before (-1) in the
@@ -212,7 +233,10 @@ final class RadioModel: ObservableObject {
         let token = settings.token.isEmpty ? nil : settings.token
         let channel: TranscriptsChannel = s.ref.map { .reference($0) } ?? .name(settings.channel)
         if channel != transcriptsChannel {
-            if transcriptsChannel != nil { transcriptsController.changedChannel() }
+            if transcriptsChannel != nil {
+                transcriptsController.changedChannel()
+                noteSender.changedChannel()
+            }
             transcriptsChannel = channel
         }
         if case .reference = channel {
@@ -235,13 +259,18 @@ final class RadioModel: ObservableObject {
             MainActor.assumeIsolated {
                 t?.heard(message)
                 self?.playback.heard(message)
+                // Its own `note` is the receipt: off the outgoing ones, then into the list.
+                self?.noteSender.heard(message)
                 self?.transcriptsController.heard(message)
                 self?.channelModeHeard(message)
                 if case .joined = message {
                     self?.joined()
                     self?.testTurn?.begin(press: { self?.press() }, release: { self?.release() },
                                           togglePrivate: { self?.togglePrivate() },
-                                          note: { self?.transcriptsController.heard(.note($0)) })
+                                          note: { text in
+                                              self?.noteDraft = text
+                                              self?.sendNote()
+                                          })
                 }
             }
         }
@@ -307,6 +336,14 @@ final class RadioModel: ObservableObject {
         return c
     }
 
+    /// This Radio's Notes on their way (#610), sent on the Channel's connection.
+    private func makeNoteSender() -> NoteSender {
+        let n = NoteSender(send: { [weak self] message in self?.session?.send(message) ?? false })
+        n.onLog = { AppLog.line($0) }
+        n.onChange = { [weak self] in self?.refresh() }
+        return n
+    }
+
     private func makePlayback() -> Playback {
         let p = Playback(output: SpeakerOutput(), deliver: { work in DispatchQueue.main.async(execute: work) })
         p.onChange = { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
@@ -348,11 +385,19 @@ final class RadioModel: ObservableObject {
         if shown != state { AppLog.line("Screen: \(shown.look.word)\(testState == nil ? "" : " (test)")") }
         state = shown
         ScreenAwake.keepOn(shown.keepsScreenOn)
-        transcripts = transcriptsController.list.map { t in
+        // This Radio's own Notes on their way sit on top, greyed, until their receipt (#610).
+        let me = session?.you.flatMap { session?.name(of: $0) } ?? settings.name
+        transcripts = noteSender.outgoing.map { o in
+            TranscriptRow(id: "outgoing-\(o.id)", name: me, time: nil, text: o.text, isNote: true,
+                          outgoing: o.id, status: o.state.words)
+        } + transcriptsController.list.map { t in
             let id = t.at.map { "\($0)" } ?? "\(t.who)-\(t.spurt.map(String.init) ?? "note")-\(t.text.hashValue)"
             return TranscriptRow(id: id, name: t.name ?? name(of: t.who), time: transcriptsController.said(t),
                                  text: t.text.isEmpty && !t.isNote ? "(nothing heard)" : t.text, isNote: t.isNote)
         }
+        let canWrite = session?.state == .onChannel && shown != .closed
+        if canWrite != canWriteNote { AppLog.line("Note field: \(canWrite ? "on" : "off")") }
+        canWriteNote = canWrite
         let line = transcriptsController.pausedLine()
         if line != pausedLine, let line { AppLog.line(line) }
         pausedLine = line
@@ -375,4 +420,8 @@ struct TranscriptRow: Identifiable, Equatable {
     let text: String
     /// A typed Note: shown as "✎ Bob: On my way".
     let isNote: Bool
+    /// This Radio's own Note on its way: its id in `NoteSender`, for a tap to send it again.
+    var outgoing: Int? = nil
+    /// "Sending…" or "Not sent" under an outgoing Note, greyed; nil once it has its receipt.
+    var status: String? = nil
 }

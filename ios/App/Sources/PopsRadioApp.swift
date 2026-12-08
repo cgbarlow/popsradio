@@ -81,6 +81,7 @@ struct RadioView: View {
                         .frame(maxHeight: 260)
                 }
                 if canTalk {
+                    NoteField(radio: radio)
                     TalkButton(press: { radio.press() }, release: { radio.release() })
                 }
             }

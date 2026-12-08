@@ -41,10 +41,6 @@ final class ControlMessageTests: XCTestCase {
         return RepoSources.matches(#"^\| `(\{"t":[^`]*\})` \|"#, in: radio).map { $0[0] }
     }
 
-    /// RFC 0011's Notes, folded into the spec by #601: the Swift reads `note` (#609) and sends
-    /// it in #610. Until then the Radio's `note` is left out of the round trips. Drop it then.
-    static let notYetSent: Set<String> = [#"{"t":"note","text":"On my way"}"#]
-
     // MARK: - From the service, round trips through the spec's own examples
 
     func testFindsAnExampleUnderEveryServiceHeading() throws {
@@ -112,8 +108,9 @@ final class ControlMessageTests: XCTestCase {
             #"{"t":"end"}"#: .end,
             #"{"t":"private","on":true}"#: .privateMode(on: true),
             #"{"t":"ping"}"#: .ping,
+            #"{"t":"note","text":"On my way"}"#: .note(text: "On my way"),
         ]
-        for json in try radioExamples() where !Self.notYetSent.contains(json) {
+        for json in try radioExamples() {
             let message = try XCTUnwrap(want[json], "a Radio message the Swift doesn't send: \(json)")
             XCTAssertEqual(try JSON(Data(message.text.utf8)), try JSON(Data(json.utf8)), json)
             XCTAssertEqual(RadioMessage.decode(json), message, json)
@@ -124,6 +121,14 @@ final class ControlMessageTests: XCTestCase {
         XCTAssertEqual(RadioMessage.floor.text, #"{"t":"floor"}"#)
         XCTAssertEqual(RadioMessage.end.text, #"{"t":"end"}"#)
         XCTAssertEqual(RadioMessage.ping.text, #"{"t":"ping"}"#)
+    }
+
+    func testANotesTextIsEscapedAsJSON() throws {
+        let text = "She said \"hi\" \\ <b>/</b> \u{270E} \u{1F600}"
+        let json = RadioMessage.note(text: text).text
+        let back = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: String]
+        XCTAssertEqual(back, ["t": "note", "text": text])
+        XCTAssertEqual(RadioMessage.decode(json), .note(text: text))
     }
 
     func testPrivateOffIsTranscribe() throws {
