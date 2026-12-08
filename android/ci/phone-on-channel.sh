@@ -19,6 +19,8 @@
 # 3. The app's own Turn: the debug build's test tone in place of the microphone (`--es mic
 #    tone`; the emulator has none), the talk button held 3 s by touch. The scripted Member
 #    Nana (ios/ci/second-member.mjs) counts its Frames. Screenshot: TALKING.
+#    Then a scripted Member Pop (android/ci/open-member.mjs) says it is open (#654): the app
+#    shows "Pop · OPEN" and "Pop is open". Screenshot: open-member.
 # 4. With the screen off (#430): the app stays on the Channel through its foreground service,
 #    whose notification names the Channel. A scripted Member's Turn is played: the app's log
 #    counts its Frames, and the player's says it played them. A headset button press talks and
@@ -158,6 +160,17 @@ echo "$line" | grep -q "codec 1$" || fail "the app's Turn wasn't codec 1"
 seen 20 "Transcript of [0-9]+'s Turn 0: $NAME: " || fail "no Transcript of the app's Turn"
 sleep 1
 shot transcripts
+
+# 3b. Another Member open (#654, RFC 0012): a scripted Member Pop comes on and says it is open.
+# The app shows "Pop · OPEN" in who's on, READY's "Pop is open" and, for 5 s, "Pop opened the Channel".
+mark
+BASE=$BASE TOKEN=$TOKEN nohup node "$here/android/ci/open-member.mjs" "$CH1" Pop > "$OUT/open-member.log" 2>&1 &
+opener=$!
+seen 15 "Pop is open$" || { kill "$opener" 2>/dev/null || true; cat "$OUT/open-member.log"; fail "the app didn't see Pop open"; }
+sleep 1
+shot open-member
+kill "$opener" 2>/dev/null || true
+wait "$opener" 2>/dev/null || true
 
 # 4. The screen off, and the app in the background with it (#430).
 grep -E "Radio service: on" "$log" || fail "no foreground service on the Channel"

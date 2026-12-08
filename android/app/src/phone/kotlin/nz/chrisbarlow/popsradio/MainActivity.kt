@@ -182,6 +182,14 @@ class MainActivity : Activity(), PhoneRadio.Screen {
 
     private val endBanner = Runnable { showMode() }
 
+    override fun openNoticed() {
+        showMode()
+        ticker.removeCallbacks(endOpenNotice)
+        ticker.postDelayed(endOpenNotice, WhosOn.NOTICE_MS)
+    }
+
+    private val endOpenNotice = Runnable { showMode() }
+
     override fun left() = finish()
 
     override fun signIn() {
@@ -695,7 +703,8 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         word.text = state.word
         if (pairingScroll.visibility != View.VISIBLE) frame.setBackgroundColor(state.colour)
         root.setBackgroundColor(state.colour)
-        val who = if (state.namesTalker) radio.talkerName else null
+        // LISTENING and WAIT name the Talker; READY says who else is open (#654).
+        val who = if (state.namesTalker) radio.talkerName else if (state == RadioState.READY) radio.whosOn.openLine() else null
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
         val channel = radio.channel
@@ -742,7 +751,9 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val private = c?.mode?.private ?: false
         modeChip.alpha = if (c?.connected == true) 1f else 0.5f
         if (chipShows != private) drawChip(private)
-        val banner = c?.mode?.banner(SystemClock.elapsedRealtime())
+        val now = SystemClock.elapsedRealtime()
+        // Private's banner, else "Pop opened the Channel" for 5 s (#654).
+        val banner = c?.mode?.banner(now) ?: radio.whosOn.openNotice(now)
         modeLine.text = banner ?: ""
         modeLine.visibility = if (banner != null) View.VISIBLE else View.GONE
     }
