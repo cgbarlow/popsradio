@@ -66,6 +66,20 @@ class PlayoutTest {
         assertEquals(true, p.lastRoger) // only that Turn's
     }
 
+    /**
+     * A Turn from the Line missed with no Frame (#727, RFC 0014): `end` with nothing heard
+     * plays nothing, no kerchunk and no roger beep, and leaves the Talker's last Turn as it was.
+     */
+    @Test fun aTurnThatEndsWithNoFramePlaysNothing() {
+        heard(1, 0, 0, 0); p.ended(1)
+        assertEquals(listOf("0", "-"), (1..2).map { play(100) })
+        p.ended(2) // granted to 2 from the Line, missed
+        p.ended(1) // and 1 again
+        assertEquals("-", play(200))
+        assertEquals(1, p.turnsStarted)
+        assertEquals(1, p.turnsFinished)
+    }
+
     @Test fun endBeforeThe80msStillPlaysTheTurn() {
         heard(1, 0, 0, 0)
         p.ended(1)

@@ -10,16 +10,22 @@ package nz.chrisbarlow.popsradio
  * - Button up before `granted`: wait for the answer; on `granted`, send what was
  *   captured, then `end`.
  *
- * Waiting in the Line (#694, RFC 0013, docs/protocol.md "The Line"), as core/ptt.c's IN_LINE:
+ * Tapping to wait in the Line (#694, #727, RFC 0013 and 0014, docs/protocol.md "The Line"), as
+ * core/ptt.c's IN_LINE and YOUR_TURN. A PUSH Radio acts on the press:
  *
  * - [waitInLine]: a press on a Line up Channel while another holds the Floor. `floor` goes
  *   with `line:true`, and nothing is captured.
  * - [line]: the Line changed. The first time this Radio's id is in it, [Lined.JOINED] (the
  *   in-line tone). A press that went as a plain ask (the Floor looked free) but was put in the
- *   Line stops capturing and drops its Pre-roll; let go already, it sends `end`. Out of the
- *   Line once in, with no `granted` or `denied`, [Lined.LEFT]: WAIT, with no sound.
- * - [up] while in the Line leaves it, quietly: `end`.
- * - [granted] from the Line: the source starts afresh (its Pre-roll is empty) and it sends.
+ *   Line drops its Pre-roll and stays in it, held or let go, as a tap does. Out of the Line
+ *   once in, with no `granted` or `denied`, [Lined.LEFT]: WAIT while held, with no sound.
+ * - [up] while in the Line stays in it: nothing is sent.
+ * - [down] while in the Line and let go leaves it, quietly: `end`.
+ * - [granted] from the Line with `within` (RFC 0014): held, the source starts afresh (its
+ *   Pre-roll is empty) and it sends, [Grant.LIVE_FROM_LINE]; let go, [Grant.YOUR_TURN], and a
+ *   [down] within the window sends from the press. With no `within` (a service before RFC
+ *   0014) and let go, it sends `end` at once, so the next is granted: [Grant.MISSED].
+ * - [endedByService] or [windowPassed] in YOUR_TURN: the turn is missed, nothing is sent.
  * - [denied] (a full Line, or the Channel became Break in): it is out, as any `denied`.
  */
 class TurnSender(private val source: FrameSource, private val out: Out) {
@@ -33,17 +39,33 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
     }
 
     /**
-     * [IN_LINE]: held, waiting in the Line for the Floor, capturing nothing (#694). It is sent
-     * as `floor` with `line:true`, and shows LISTENING with its place.
+     * [IN_LINE]: waiting in the Line for the Floor, held or let go, capturing nothing (#694,
+     * #727). It is sent as `floor` with `line:true`, and shows LISTENING with its place.
+     * [YOUR_TURN]: granted from the Line with `within` while let go (#727): TALKING with "Your
+     * turn: hold to talk", capturing nothing until a press.
      */
-    enum class State { IDLE, ASKING_HELD, ASKING_RELEASED, SENDING, IN_LINE }
+    enum class State { IDLE, ASKING_HELD, ASKING_RELEASED, SENDING, IN_LINE, YOUR_TURN }
 
     /** What a change to the Line means for the press: [line]'s answer. */
     enum class Lined {
         /** This Radio's id came in the Line: the in-line tone, one soft tick, the first time only. */
         JOINED,
-        /** Out of the Line with no `granted` or `denied`: WAIT, with no sound, until let go. */
+        /** Out of the Line with no `granted` or `denied`: WAIT while held, with no sound. */
         LEFT,
+    }
+
+    /** What `granted` means for the press: [granted]'s answer. */
+    enum class Grant {
+        /** The Turn is live: one chirp, TALKING. */
+        LIVE,
+        /** Your turn from the Line (`within`), held already: two chirps, and it talks at once. */
+        LIVE_FROM_LINE,
+        /** Your turn from the Line (`within`), let go: two chirps, and "Your turn: hold to talk". */
+        YOUR_TURN,
+        /** From the Line with no `within`, let go: `end` went at once. "Missed your turn". */
+        MISSED,
+        /** Not live: the button already came up, so its audio and `end` went, or no press asked. */
+        SPENT,
     }
 
     var state = State.IDLE
@@ -69,14 +91,30 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
     /** In the Line, this Radio's id has come in a `line`. */
     private var lined = false
 
+    /** In the Line with the button down: `granted` talks at once. */
+    private var held = false
+
     /** In the Line and next: `granted` follows the Turn's `end`, so its roger beep is skipped. */
     var next = false
         private set
 
-    /** Button down: capture from now (the Pre-roll) and ask; with [line], `floor` with `line:true`. */
+    /**
+     * Button down: capture from now (the Pre-roll) and ask; with [line], `floor` with `line:true`.
+     * In the Line and let go, it leaves (#727); in YOUR_TURN, it talks from now.
+     */
     fun down(line: Boolean = false) {
-        if (state == State.ASKING_RELEASED) { queued = true; queuedLine = line; return }
-        if (state != State.IDLE) return
+        when (state) {
+            State.ASKING_RELEASED -> { queued = true; queuedLine = line; return }
+            State.IN_LINE -> {
+                if (held) return
+                unline(); state = State.IDLE; out.end() // another tap leaves the Line, quietly
+                return
+            }
+            // A press within the window: capture from now, and send it live.
+            State.YOUR_TURN -> { source.start(); state = State.SENDING; flush(); return }
+            State.IDLE -> Unit
+            else -> return
+        }
         newTurn()
         source.start()
         state = State.ASKING_HELD
@@ -91,7 +129,7 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
         if (state != State.IDLE) return down(line = true)
         newTurn()
         state = State.IN_LINE
-        lined = false; next = false
+        lined = false; next = false; held = true
         out.floor(true)
     }
 
@@ -105,19 +143,42 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
         when (state) {
             State.ASKING_HELD -> { source.stop(); state = State.ASKING_RELEASED }
             State.SENDING -> { source.stop(); flush(); out.end(); state = State.IDLE }
-            State.IN_LINE -> { unline(); state = State.IDLE; out.end() } // leaves the Line, quietly
+            State.IN_LINE -> held = false // letting go stays in the Line: nothing is sent (#727)
             else -> Unit
         }
     }
 
-    /** `granted` arrived. True if the Turn is live, false if the button already came up. */
-    fun granted(): Boolean = when (state) {
-        State.ASKING_HELD -> { state = State.SENDING; flush(); true }
-        State.ASKING_RELEASED -> { flush(); out.end(); state = State.IDLE; askIfQueued(); false }
-        State.SENDING -> true // asked again while holding: still ours
-        // From the Line: the Pre-roll starts afresh, from now.
-        State.IN_LINE -> { unline(); source.start(); state = State.SENDING; flush(); true }
-        State.IDLE -> false
+    /**
+     * `granted` arrived; [within] when it came with `within`, your turn from the Line (RFC 0014).
+     * Says what that means for the press.
+     */
+    fun granted(within: Boolean = false): Grant = when (state) {
+        State.ASKING_HELD -> { state = State.SENDING; flush(); Grant.LIVE }
+        State.ASKING_RELEASED -> { flush(); out.end(); state = State.IDLE; askIfQueued(); Grant.SPENT }
+        State.SENDING -> Grant.LIVE // asked again while holding: still ours
+        State.IN_LINE -> {
+            val wasHeld = held
+            unline()
+            when {
+                // Held: the Pre-roll starts afresh, from now.
+                wasHeld -> { source.start(); state = State.SENDING; flush(); if (within) Grant.LIVE_FROM_LINE else Grant.LIVE }
+                within -> { state = State.YOUR_TURN; Grant.YOUR_TURN } // a press within the window talks
+                // A service with no `within` waits only 1.5 s: give the Turn up, so the next is granted.
+                else -> { state = State.IDLE; out.end(); Grant.MISSED }
+            }
+        }
+        State.YOUR_TURN -> Grant.YOUR_TURN
+        State.IDLE -> Grant.SPENT
+    }
+
+    /**
+     * The your-turn window passed by this Radio's clock with no press. True if that missed the
+     * turn: out of the Line, with nothing sent, since the service's `end` is the rule.
+     */
+    fun windowPassed(): Boolean {
+        if (state != State.YOUR_TURN) return false
+        state = State.IDLE
+        return true
     }
 
     fun denied() {
@@ -140,14 +201,15 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
                 // The Floor was taken before this press reached the service, which put it in the Line.
                 source.stop(); source.discard()
                 state = State.IN_LINE
-                lined = false
+                lined = false; held = true
             }
             State.ASKING_RELEASED -> {
                 if (place == 0) return null
-                source.discard(); out.end() // let go already: leave it
-                state = State.IDLE
-                askIfQueued()
-                return null
+                // Let go already, it stays there, as a tap does (#727). A press since, still down, holds it.
+                source.discard()
+                state = State.IN_LINE
+                lined = false; held = queued
+                queued = false
             }
             State.IN_LINE -> Unit
             else -> return null
@@ -165,7 +227,7 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
         return Lined.JOINED
     }
 
-    private fun unline() { lined = false; next = false }
+    private fun unline() { lined = false; next = false; held = false }
 
     private fun askIfQueued() {
         if (!queued) return
@@ -190,16 +252,21 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
         queued = false
     }
 
-    /** The service ended our Turn (silence or the 60 s limit): stop sending. */
-    fun endedByService() {
-        if (state == State.IDLE || state == State.IN_LINE) return // in the Line, it isn't ours
+    /**
+     * The service ended our Turn (silence or the 60 s limit): stop sending. True if that missed
+     * a turn from the Line (#727): no Frame went in its window, and it is out of the Line.
+     */
+    fun endedByService(): Boolean {
+        if (state == State.YOUR_TURN) { state = State.IDLE; return true }
+        if (state == State.IDLE || state == State.IN_LINE) return false // in the Line, it isn't ours
         source.stop(); source.discard()
         state = State.IDLE
+        return false
     }
 
     /** The connection dropped: forget the Turn. */
     fun reset() {
-        if (state != State.IDLE && state != State.IN_LINE) { source.stop(); source.discard() }
+        if (state != State.IDLE && state != State.IN_LINE && state != State.YOUR_TURN) { source.stop(); source.discard() }
         state = State.IDLE
         unline()
         queued = false

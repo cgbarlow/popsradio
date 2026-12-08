@@ -62,13 +62,13 @@ class TakingTurnsTest {
         assertNull(t.placeLine())
         assertEquals(TakingTurns.Change.LINE, read(t, """{"t":"line","order":[2]}"""))
         assertEquals(1, t.place())
-        assertEquals("You're next. Keep holding", t.placeLine())
+        assertEquals("You're next", t.placeLine())
         read(t, """{"t":"line","order":[3,2]}""")
-        assertEquals("You're 2nd in line. Keep holding", t.placeLine())
+        assertEquals("You're 2nd in line", t.placeLine())
         read(t, """{"t":"line","order":[3,4,2]}""")
-        assertEquals("You're 3rd in line. Keep holding", t.placeLine())
+        assertEquals("You're 3rd in line", t.placeLine())
         read(t, """{"t":"line","order":[3,4,5,1,2]}""")
-        assertEquals("You're 5th in line. Keep holding", t.placeLine())
+        assertEquals("You're 5th in line", t.placeLine())
         read(t, """{"t":"line","order":[]}""")
         assertEquals(0, t.place())
     }
@@ -147,6 +147,70 @@ class TakingTurnsTest {
         assertEquals(0, t.place())
         assertNull(t.talker)
         assertTrue(t.lineUp) // until the next joined says
+    }
+
+    // Your turn from the Line (#727, RFC 0014), as core/test_turns.c's.
+
+    @Test fun withinInGrantedOpensTheWindow() {
+        val t = lineUp("[2]")
+        read(t, """{"t":"end","who":1,"reason":"end"}""", 1_000)
+        read(t, """{"t":"granted","limit":60000,"within":5000}""", 1_000)
+        assertTrue(t.yourTurn)
+        assertEquals(5, t.window(1_000))
+        assertEquals("Your turn: hold to talk", t.yourTurnLine(1_000))
+        assertEquals(5, t.window(1_999))
+        assertEquals(4, t.window(2_000))
+        assertEquals(1, t.window(5_999))
+        assertEquals(1L, t.windowLeft(5_999))
+        assertEquals(0, t.window(6_000))
+        assertNull(t.windowLeft(6_000))
+        assertNull(t.yourTurnLine(6_000))
+    }
+
+    @Test fun theWindowsFigureChangesEachSecond() {
+        val t = lineUp()
+        read(t, """{"t":"granted","within":5000}""", 0)
+        assertEquals(1_000L, t.nextChange(0))
+        assertEquals(1L, t.nextChange(999))
+        assertEquals(1_000L, t.nextChange(1_000))
+        assertEquals(1L, t.nextChange(4_999))
+        assertNull(t.nextChange(5_000))
+    }
+
+    @Test fun aGrantWithoutAGoodWithinIsAPlainOne() {
+        val t = lineUp()
+        for (w in listOf("", ""","within":"5000"""", ""","within":-1""", ""","within":1.5""", ""","within":86400001""", ""","within":null""")) {
+            read(t, """{"t":"granted","limit":60000$w}""")
+            assertFalse("within $w", t.yourTurn)
+            assertEquals(0, t.window(0))
+        }
+        read(t, """{"t":"granted","within":86400000}""")
+        assertTrue(t.yourTurn)
+    }
+
+    @Test fun endClosesTheWindow() {
+        val t = lineUp()
+        read(t, """{"t":"granted","within":5000}""")
+        read(t, """{"t":"end","who":2,"reason":"silence"}""")
+        assertFalse(t.yourTurn)
+        assertNull(t.yourTurnLine(0))
+    }
+
+    @Test fun missedYourTurnShowsFor5sSilently() {
+        val t = lineUp()
+        assertNull(t.missedLine(0))
+        t.missed(1_000)
+        assertEquals("Missed your turn", t.missedLine(1_000))
+        assertEquals("Missed your turn", t.missedLine(5_999))
+        assertEquals(5_000L, t.nextChange(1_000))
+        assertNull(t.missedLine(6_000))
+        assertNull(t.nextChange(6_000))
+        t.missed(7_000)
+        read(t, """{"t":"joined","you":2,"members":[],"talking":null,"turns":"line-up"}""", 7_001)
+        assertNull(t.missedLine(7_001)) // a join clears it
+        t.missed(8_000)
+        read(t, """{"t":"granted","limit":60000}""", 8_001)
+        assertNull(t.missedLine(8_001)) // and so does a Turn of its own
     }
 
     @Test fun otherMessagesAreLeftAlone() {

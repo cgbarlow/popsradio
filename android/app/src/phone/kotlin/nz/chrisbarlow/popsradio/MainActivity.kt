@@ -56,8 +56,9 @@ import java.time.LocalDate
  *   Channel name shows the whole list to pick from, and Leave.
  * - **Talking:** a big HOLD TO TALK button, with every state's word and colour ([RadioState]),
  *   the Members' names and the Radio sounds. The microphone is asked for at the first press.
- *   On a Line up Channel, a press while someone talks waits in the Line: IN LINE, with its
- *   place, "You're next. Keep holding" (#694).
+ *   On a Line up Channel, a tap while someone talks waits in the Line: IN LINE, "Tap to leave",
+ *   with its place, "You're next" (#694, #727). Its turn: two chirps, and TALKING with "Your
+ *   turn: hold to talk" and the seconds left; with no press, "Missed your turn" for 5 s.
  * - **Transcripts:** newest first, the paused line where the newest sits, and the Private chip.
  * - **A closed Account:** CLOSED, with its line where the newest Transcript sits (#465).
  *
@@ -79,7 +80,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     private lateinit var modeLine: TextView // "Bob turned Private on", for 5 s
     private lateinit var word: TextView
     private lateinit var talkerLine: TextView // the Talker's name, in LISTENING and WAIT
-    private lateinit var lineText: TextView // the Line (#694): "You're next. Keep holding", "Next: Bob, Cat", "Bob is waiting"
+    private lateinit var lineText: TextView // the Line (#694, #727): "You're next", "Next: Bob, Cat", "Bob is waiting", "Your turn: hold to talk"
     private lateinit var note: TextView
     private lateinit var transcriptScroll: ScrollView
     private lateinit var transcriptRows: LinearLayout
@@ -366,7 +367,8 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         talk = Button(this).apply {
             text = "HOLD TO TALK"
             contentDescription = "Hold to talk"
-            maxLines = 1
+            maxLines = 2 // IN LINE, and "Tap to leave" under it (#727)
+            isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(RadioState.WHITE)
             setAutoSizeTextTypeUniformWithConfiguration(16, 32, 1, TypedValue.COMPLEX_UNIT_SP)
@@ -551,15 +553,22 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             setStroke(dp(2), RadioState.WHITE) // shows on TALKING's red too
         }
         val words = o.button
-        // Waiting in the Line (#694): the button reads IN LINE while it's held.
+        // Waiting in the Line (#694, #727): the button reads IN LINE, with "Tap to leave", held or let go.
         val inLine = words == null && radio.inLine
-        talk.text = words ?: if (inLine) IN_LINE else "HOLD TO TALK"
+        talk.text = words ?: if (inLine) inLineWords() else "HOLD TO TALK"
         talk.contentDescription = when {
-            inLine -> "In line: keep holding"
+            inLine -> "In line. Tap to leave"
             words == null -> "Hold to talk"
             words == OpenSwitch.PAUSE -> "Pause: stop listening"
             else -> "Carry on listening"
         }
+    }
+
+    /** The talk button in the Line: IN LINE, and under it, smaller, "Tap to leave". */
+    private fun inLineWords(): CharSequence = SpannableStringBuilder(TakingTurns.IN_LINE).apply {
+        val from = length
+        append("\n").append(TakingTurns.TAP_TO_LEAVE)
+        setSpan(RelativeSizeSpan(0.5f), from, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
     /** The field, the countdown and Send, as the text and the Channel are now. */
@@ -976,8 +985,6 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val OPEN_RED = 0xFFD50000.toInt()
         /** The band while paused: the light out. */
         val PAUSED_GREY = 0xFF616161.toInt()
-        /** The talk button while it's held, waiting in the Line (#694). */
-        const val IN_LINE = "IN LINE"
         /** The Custom Tabs protocol's session extra: present, even null, opens the page as a Custom Tab. */
         const val CUSTOM_TAB_SESSION = "android.support.customtabs.extra.SESSION"
         const val TAG = PhoneRadio.TAG

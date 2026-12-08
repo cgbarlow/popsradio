@@ -146,6 +146,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     var buttonDown = false
         private set
     private var waiting = false // denied, with the button still down
+    /** This press left the Line (#727): it asks for nothing, so it shows no "…" while held. */
+    private var leftLine = false
     /** The notification's and the headset's press-to-talk, press-again-to-end. */
     private val toggle = TalkToggle()
     val transcripts = TranscriptList()
@@ -161,9 +163,15 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     // ChannelClient: from 10 s left, the figures beside TALKING, or a listener's "Pop · 8 s left".
     // By this phone's clock, and no sound: a tone would go out in the Talker's own Turn.
 
-    /** The seconds left in this Radio's own Turn, 10 down to 1, for beside TALKING; else null. */
-    fun ownCountdown(): Int? = client?.countdown?.takeIf { it.mine }
-        ?.seconds(SystemClock.elapsedRealtime())?.takeIf { it > 0 }
+    /**
+     * The seconds left in this Radio's own Turn, 10 down to 1, for beside TALKING; else null.
+     * In your turn from the Line before a press (#727), the window's seconds, 5 down to 1.
+     */
+    fun ownCountdown(): Int? {
+        val now = SystemClock.elapsedRealtime()
+        if (yourTurn) return client?.turns?.window(now)?.takeIf { it > 0 }
+        return client?.countdown?.takeIf { it.mine }?.seconds(now)?.takeIf { it > 0 }
+    }
 
     /** LISTENING's and WAIT's line: the Talker's name, or "Pop · 8 s left" (" · OPEN" too, while open) from 10 s left. */
     val talkerLine: String? get() {
@@ -173,24 +181,31 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         return TurnCountdown.leftLine(talker?.let(whosOn::nameLine) ?: name, secs)
     }
 
-    // Waiting in the Line (#694, docs/client-behaviour.md "Taking turns"), kept by the ChannelClient
-    // (its [ChannelClient.turns] and the press's IN_LINE): LISTENING with the Talker's name and this
-    // Radio's place, the talk button reading IN LINE; everyone sees "Next: Bob, Cat", and the Talker
-    // "Bob is waiting".
+    // Tapping to wait in the Line (#694, #727, docs/client-behaviour.md "Taking turns"), kept by the
+    // ChannelClient (its [ChannelClient.turns] and the press's IN_LINE and YOUR_TURN): LISTENING with
+    // the Talker's name and this Radio's place, the talk button reading IN LINE, "Tap to leave";
+    // everyone sees "Next: Bob, Cat", and the Talker "Bob is waiting". Your turn: TALKING with
+    // "Your turn: hold to talk" and the seconds left; missed, "Missed your turn" for 5 s.
 
-    /** The talk button is held, waiting in the Line. */
+    /** Waiting in the Line, held or let go. */
     val inLine get() = client?.inLine == true
 
+    /** Granted from the Line, the button up: a press within the window talks. */
+    val yourTurn get() = client?.yourTurn == true
+
     /**
-     * The Line's line under the Talker's name: this Radio's place while it waits ("You're next.
-     * Keep holding"), LISTENING's and WAIT's "Next: Bob, Cat", or TALKING's "Bob is waiting".
+     * The Line's line under the Talker's name: "Missed your turn" for 5 s; this Radio's place while
+     * it waits ("You're next"), LISTENING's and WAIT's "Next: Bob, Cat"; TALKING's "Your turn: hold
+     * to talk" before a press, else "Bob is waiting".
      */
     val lineLine: String? get() {
         val t = client?.turns ?: return null
+        val now = SystemClock.elapsedRealtime()
         val name = { id: Int -> whosOn.name(id) }
         return when (shown) {
-            RadioState.LISTENING, RadioState.WAIT -> if (inLine) t.placeLine() else t.nextLine(name)
-            RadioState.TALKING -> t.waitingLine(name)
+            RadioState.LISTENING, RadioState.WAIT -> t.missedLine(now) ?: if (inLine) t.placeLine() else t.nextLine(name)
+            RadioState.TALKING -> t.missedLine(now) ?: if (yourTurn) t.yourTurnLine(now) else t.waitingLine(name)
+            RadioState.READY -> t.missedLine(now)
             else -> null
         }
     }
@@ -588,7 +603,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     /** The talk button is up, however it was down, with nothing left of the press. */
     private fun letGo() {
-        buttonDown = false; waiting = false
+        buttonDown = false; waiting = false; leftLine = false
         toggle.ended()
         main.removeCallbacks(turnLimit)
     }
@@ -799,7 +814,9 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
             return
         }
         val c = client ?: return
+        val wasInLine = c.inLine
         c.talkDown()
+        leftLine = wasInLine && !c.inLine // another tap leaves the Line (#727)
         refresh()
     }
 
@@ -909,6 +926,24 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         refresh()
     }
 
+    /**
+     * Your turn from the Line (#727): two chirps, 120 ms apart, and TALKING. Held already, it talks
+     * now; otherwise "Your turn: hold to talk" with the seconds left. The roger beep of the Turn
+     * before was left out, so the chirps are heard clearly.
+     */
+    override fun onYourTurn(live: Boolean) {
+        talker = you
+        mic?.muteFor(CHIRP_TWICE_MUTE_MS) // the chirps mustn't go out in the Turn
+        cues.play(CuePlayer.Cue.CHIRP_TWICE)
+        refresh()
+    }
+
+    /** "Missed your turn" for 5 s, with no sound (#727): out of the Line; a tap joins again at the back. */
+    override fun onMissedTurn() {
+        Log.i(TAG, "Missed your turn")
+        refresh()
+    }
+
     /** `granted` for an open Turn whose speech had already ended: its Pre-roll and `end` went at once. */
     override fun onGrantedSpent() {
         if (open.state == OpenMode.State.ASKING) openEvent(OpenMode.Event.GRANTED)
@@ -960,7 +995,9 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         else {
             openEvent(OpenMode.Event.OTHER_END) // PLAYED once the player is quiet: the clock looks
         }
-        screen?.note(OpenSwitch.endNote(known[who], yours = who == you, reason = reason))
+        // A missed turn from the Line (#727) says so on its own line: no "Your turn ended (silence)".
+        val missed = who == you && client?.turns?.missedLine(SystemClock.elapsedRealtime()) != null
+        if (missed) refresh() else screen?.note(OpenSwitch.endNote(known[who], yours = who == you, reason = reason))
     }
 
     override fun onTranscript(t: Transcript) {
@@ -1065,7 +1102,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     /** Works out the state, logs a new one, and tells the screen and the notification. */
     fun refresh() {
-        RadioState.of(onChannel.shows(SystemClock.elapsedRealtime()), buttonDown, waiting, talker, you, inLine)?.let {
+        RadioState.of(onChannel.shows(SystemClock.elapsedRealtime()), buttonDown && !leftLine, waiting, talker, you, inLine)?.let {
             if (it != shown) Log.i(TAG, "Screen: ${it.word}")
             shown = it
         }
@@ -1073,7 +1110,10 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         if (line != loggedLine) { loggedLine = line; line?.let { Log.i(TAG, "Line: $it") } }
         focus.want(shown in BUSY && client != null)
         main.removeCallbacks(countdownTick)
-        client?.countdown?.nextChange(SystemClock.elapsedRealtime())?.let { main.postDelayed(countdownTick, it) }
+        val now = SystemClock.elapsedRealtime()
+        // The countdown's figure, your turn's seconds and "Missed your turn" (#727) each change by themselves.
+        listOfNotNull(client?.countdown?.nextChange(now), client?.turns?.nextChange(now)).minOrNull()
+            ?.let { main.postDelayed(countdownTick, it) }
         screen?.draw()
         watchers.toList().forEach { it() }
     }
@@ -1143,6 +1183,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         /** Opus: a phone is often on mobile data (#55's codec 1). */
         const val SEND_CODEC = FrameHeader.CODEC_OPUS
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, the speaker's latency, and a margin (as the R1's)
+        /** Your turn's two chirps (#727): 200 ms more than one, for the gap and the second chirp. */
+        const val CHIRP_TWICE_MUTE_MS = CHIRP_MUTE_MS + 200L
         const val CHIME_MUTE_MS = 600L
         /** Open mode's clock (#656): OpenMode wants a TICK at least every 100 ms. */
         const val OPEN_TICK_MS = 100L

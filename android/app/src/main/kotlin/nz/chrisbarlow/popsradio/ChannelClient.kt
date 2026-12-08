@@ -103,6 +103,17 @@ class ChannelClient(
          * no answer (WAIT, silently, until let go), else null.
          */
         fun onLine(lined: TurnSender.Lined?) {}
+        /**
+         * Your turn from the Line (`granted` with `within`, #727, RFC 0014): two chirps, and
+         * TALKING. [live]: the button was held, so it talks at once, as [onGranted]. Otherwise
+         * "Your turn: hold to talk" with [TakingTurns.window]'s seconds, and a press talks.
+         */
+        fun onYourTurn(live: Boolean) {}
+        /**
+         * The turn from the Line was missed (#727): no press in the window, or a grant from a
+         * service with no `within` while let go. [TakingTurns.missedLine] shows for 5 s, with no sound.
+         */
+        fun onMissedTurn() {}
         /** The Channel's Taking turns changed (`turns`): [turns] has it, and its [TakingTurns.notice] shows for 5 s, silently. */
         fun onTakingTurns() {}
     }
@@ -138,8 +149,11 @@ class ChannelClient(
      */
     var waitsInLine = false
 
-    /** The talk button is held, waiting in the Line: LISTENING with its place, the button reading IN LINE. */
+    /** Waiting in the Line, held or let go: LISTENING with its place, the button reading IN LINE, "Tap to leave". */
     val inLine get() = turn.state == TurnSender.State.IN_LINE
+
+    /** Granted from the Line, the button up (#727): TALKING with "Your turn: hold to talk", until a press. */
+    val yourTurn get() = turn.state == TurnSender.State.YOUR_TURN
 
     /** In the Line and next, for the network thread's `end`: its roger beep is left out (#694). */
     @Volatile private var nextInLine = false
@@ -255,18 +269,35 @@ class ChannelClient(
     fun talkDown(open: Boolean = false) {
         if (!connected) return
         val line = waitsInLine && !open && turns.lineUp
-        if (line && turns.othersFloor) {
-            turn.waitInLine()
-            Log.i(TAG, "Waiting in the Line")
-        } else turn.down(line)
+        val was = turn.state
+        if (line && turns.othersFloor) turn.waitInLine() else turn.down(line)
+        when {
+            was == TurnSender.State.IN_LINE && turn.state == TurnSender.State.IDLE -> Log.i(TAG, "Leaving the Line")
+            turn.state == TurnSender.State.IN_LINE && was == TurnSender.State.IDLE -> Log.i(TAG, "Waiting in the Line")
+            // Your turn (#727): a press within the window talks from now.
+            was == TurnSender.State.YOUR_TURN -> {
+                Log.i(TAG, "Your turn: talking")
+                main.removeCallbacks(windowPassed)
+                main.removeCallbacks(frameTick)
+                main.postDelayed(frameTick, FrameHeader.FRAME_MS)
+            }
+        }
         lineChanged()
     }
 
-    /** Talk button up: the rest of the Turn's audio goes, then `end`. In the Line, it leaves it with `end`. */
+    /** Talk button up: the rest of the Turn's audio goes, then `end`. In the Line, it stays there (#727). */
     fun talkUp() {
-        if (inLine) Log.i(TAG, "Leaving the Line")
         turn.up()
         lineChanged()
+    }
+
+    /** The your-turn window passed by this Radio's clock with no press (#727): missed, with nothing sent. */
+    private val windowPassed = Runnable {
+        if (turn.windowPassed()) {
+            Log.i(TAG, "Missed our turn from the Line: no press in the window")
+            turns.missed(SystemClock.elapsedRealtime())
+            events.onMissedTurn()
+        }
     }
 
     private fun lineChanged() { nextInLine = turn.next }
@@ -352,7 +383,7 @@ class ChannelClient(
         turn.reset()
         own.reset()
         sink.stop()
-        main.removeCallbacks(frameTick)
+        main.removeCallbacks(frameTick); main.removeCallbacks(windowPassed)
         main.removeCallbacks(ping); main.removeCallbacks(pongMissed) // the old socket's, so they can't touch the next
         socket = null
         you = 0
@@ -515,11 +546,33 @@ class ChannelClient(
             }
             "member" -> Members.member(m)?.let { events.onMember(it.id, it.name, it.present) }
                 ?: ignored(m, "without an integer id, a string name and a boolean present")
-            "granted" -> if (turn.granted().also { lineChanged() }) {
-                main.removeCallbacks(frameTick)
-                main.postDelayed(frameTick, FrameHeader.FRAME_MS)
-                events.onGranted()
-            } else events.onGrantedSpent()
+            "granted" -> {
+                val within = turns.yourTurn
+                val grant = turn.granted(within)
+                lineChanged()
+                when (grant) {
+                    TurnSender.Grant.LIVE, TurnSender.Grant.LIVE_FROM_LINE -> {
+                        main.removeCallbacks(frameTick)
+                        main.postDelayed(frameTick, FrameHeader.FRAME_MS)
+                        if (grant == TurnSender.Grant.LIVE_FROM_LINE) {
+                            Log.i(TAG, "Your turn from the Line, held: talking")
+                            events.onYourTurn(live = true)
+                        } else events.onGranted()
+                    }
+                    TurnSender.Grant.YOUR_TURN -> {
+                        Log.i(TAG, "Your turn from the Line: ${turns.window(SystemClock.elapsedRealtime())} s to press")
+                        main.removeCallbacks(windowPassed)
+                        turns.windowLeft(SystemClock.elapsedRealtime())?.let { main.postDelayed(windowPassed, it) }
+                        events.onYourTurn(live = false)
+                    }
+                    TurnSender.Grant.MISSED -> {
+                        Log.i(TAG, "Granted from the Line with no `within`, let go: gave it up")
+                        turns.missed(SystemClock.elapsedRealtime())
+                        events.onMissedTurn()
+                    }
+                    TurnSender.Grant.SPENT -> events.onGrantedSpent()
+                }
+            }
             "denied" -> {
                 val who = Members.who(m) ?: return ignored(m, "without an integer who")
                 if (inLine) Log.i(TAG, "Denied in the Line")
@@ -571,7 +624,13 @@ class ChannelClient(
             "end" -> {
                 val (who, reason) = Members.end(m) ?: return ignored(m, "without an integer who")
                 if (who == you) {
-                    turn.endedByService()
+                    main.removeCallbacks(windowPassed)
+                    if (turn.endedByService()) {
+                        // No Frame in the window (#727): out of the Line, with no sound.
+                        Log.i(TAG, "Missed our turn from the Line: ended with $reason")
+                        turns.missed(SystemClock.elapsedRealtime())
+                        events.onMissedTurn()
+                    }
                     own.ended() // ended by the service; after our own `end` nothing is left
                 }
                 events.onEnd(who, reason)
