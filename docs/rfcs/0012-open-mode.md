@@ -1,6 +1,6 @@
 # RFC 0012: Open mode, hands-free Turns
 
-Status: accepted; folded into the spec by #667
+Status: accepted; folded into the spec by #667; amended by 0014 (a 3-second hold pauses, not a press)
 Issue: #641
 Authors: Chris Barlow (drafted by Chris's agent, for #640)
 
@@ -215,6 +215,8 @@ Each with a recommendation. Chris and Richard settle them in the PR.
 10. **The word.** Recommendation: **open**, as the switch is printed, with **open Turn**. Alternatives: "hands-free", "VOX" (the ham word for voice-operated sending).
 
 ## Decision
+
+Amended by [RFC 0014](0014-tap-to-line-up.md): decision 4's side button, and the talk button while open, now pause and resume by a 3-second hold, not a press.
 
 Accepted on 8 December 2026 by Chris Barlow and Richard Fortune. PR #642 brought it in as a draft.
 

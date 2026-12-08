@@ -49,8 +49,10 @@ final class ControlMessageTests: XCTestCase {
     /// yet: `turns` and `line`, and `turns` and `line` on `joined`. The round trips leave them out
     /// by name. Drop each as the Swift reads it. (`limit` it reads since #697.)
     static let notYetReadTypes: Set<String> = ["turns", "line"]
+    /// RFC 0014's `within` on `granted`, folded into the spec by #721, likewise.
     static let notYetReadFields: [String: Set<String>] = [
         "joined": ["turns", "line"],
+        "granted": ["within"],
     ]
 
     /// The spec's example as JSON, without the fields the Swift doesn't read yet.
@@ -72,7 +74,7 @@ final class ControlMessageTests: XCTestCase {
         let examples = try serviceExamples()
         let headings = Set(examples.map(\.heading))
         XCTAssertEqual(headings.count, 18, "one heading per message: \(headings.sorted())")
-        XCTAssertEqual(examples.count, 23, "joined has two examples, paused two, replay three, and elsewhere two")
+        XCTAssertEqual(examples.count, 24, "joined and granted have two examples, paused two, replay three, and elsewhere two")
     }
 
     func testEveryServiceExampleDecodesAndEncodesBackTheSame() throws {

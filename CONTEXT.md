@@ -57,11 +57,11 @@ The Taking turns setting in which a pressed talk button ends an Open Turn (reaso
 _Avoid_: interrupt, cut in, pre-empt (except in prose explaining it)
 
 **Line up**:
-The Taking turns setting in which a press while someone else holds the Floor joins the Line rather than getting the busy tone. Nobody's Turn is ended by another's press.
+The Taking turns setting in which a tap of the talk button while someone else holds the Floor joins the Line rather than getting the busy tone. Nobody's Turn is ended by another's press, or by an open Radio's voice.
 _Avoid_: queue mode, wait your turn
 
 **Line**:
-On a Line up Channel, the Members waiting for the Floor, in the order they pressed, at most 5. A Member stays in it while its person holds the talk button, and the first in it is granted the Floor, with the usual chirp, the moment the Turn ends. An open Member never waits in it.
+On a Line up Channel, the Members waiting for the Floor, in the order they asked, at most 5. A Member joins it with a tap of the talk button, open or not, and leaves it with another tap; letting go keeps it in. The first in it is granted the Floor the moment the Turn ends, with two chirps, and has 5 seconds to start, by holding the button or, when open, by talking; otherwise the Floor passes on and it is out of the Line. An open Member joins only by its tap, never by its voice.
 _Avoid_: queue, waiting list
 
 **Frame**:

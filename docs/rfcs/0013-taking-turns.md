@@ -1,6 +1,6 @@
 # RFC 0013: Taking turns, Break in or Line up, and the Turn's countdown
 
-Status: accepted; folded into the spec by #705
+Status: accepted; folded into the spec by #705; amended by 0014 (a tap, not a hold, waits in the Line, and open Radios join it by a tap)
 Issue: #682
 Authors: Chris Barlow (drafted by Chris's agent, for #681)
 
@@ -202,6 +202,8 @@ Each with a recommendation. Chris and Richard settle them in the PR.
 10. **The countdown's start and sound.** Recommendation: **from 10 s left, on screen only, on every Radio and both kinds of Turn**, with no sound. Alternative: one soft pip on the Talker's Radio at 10 s, for pressed Turns only.
 
 ## Decision
+
+Amended by [RFC 0014](0014-tap-to-line-up.md): decisions 3 and 4. A tap joins and leaves the Line, and letting go stays in it; your turn is two chirps and 5 s to start; an open Radio joins the Line by a tap, though its voice still never does.
 
 Accepted on 8 December 2026 by Chris Barlow and Richard Fortune. PR #683 brought it in as a draft.
 
