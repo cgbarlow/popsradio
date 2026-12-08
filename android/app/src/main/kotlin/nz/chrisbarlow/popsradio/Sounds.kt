@@ -129,7 +129,7 @@ object Sounds {
         CHIME_LEVEL * sin(2 * PI * hz * i / RATE) * exp(-(i.toDouble() / RATE) / 0.08)
     }, fadeMs = 10.0)
 
-    /** The notice tone's notes: the puck's (core/sounds.h) and the R1's `ElsewhereLine.notice`. */
+    /** The notice tone's notes: the puck's (core/sounds.h). The R1 checks them against it (ElsewhereTest). */
     const val NOTICE_LOW_HZ = 784.0
     const val NOTICE_HIGH_HZ = 1_047.0
     const val NOTICE_NOTE_MS = 90
@@ -138,7 +138,7 @@ object Sounds {
     /**
      * The notice tone (docs/client-behaviour.md, Notifications and Notes, #606): a short soft
      * two-note chime, rising a fourth, 90 ms each, 40 ms apart, at the mode chime's quiet level.
-     * Made sample for sample as the R1's `ElsewhereLine.notice`, which #608 can move here.
+     * Every Android Radio plays it: on a Note, and on the R1 for `elsewhere` too (#608).
      */
     fun notice(): ShortArray {
         val note = samples(NOTICE_NOTE_MS)
