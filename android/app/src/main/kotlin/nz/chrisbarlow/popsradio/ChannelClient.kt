@@ -107,6 +107,13 @@ class ChannelClient(
     /** The Channel's Transcribe / Private mode, from `joined` and `private` (#124). Main thread only. */
     val mode = ChannelMode()
 
+    /**
+     * The Turn's countdown (#693, RFC 0013), from `limit` in `joined`, `granted` and `talking`,
+     * by [SystemClock.elapsedRealtime]: read it in the Events those bring, and in a tick at its
+     * [TurnCountdown.nextChange]. Cleared on `end` and off the Channel. Main thread only.
+     */
+    val countdown = TurnCountdown()
+
     /** Whether the Account's Transcripts are paused, from `paused` and /transcribe's 429 (#371). Main thread only. */
     val paused = TranscriptsPaused()
 
@@ -301,6 +308,7 @@ class ChannelClient(
         main.removeCallbacks(ping); main.removeCallbacks(pongMissed) // the old socket's, so they can't touch the next
         socket = null
         you = 0
+        countdown.clear()
         Log.i(TAG, "Disconnected: $why")
         events.onDisconnected(why)
         if (!running) return
@@ -429,6 +437,7 @@ class ChannelClient(
 
     private fun handle(m: JSONObject) {
         if (m.optString("t") != "pong") Log.d(TAG, "← $m")
+        countdown.read(m, SystemClock.elapsedRealtime()) // before the Events, so they see it
         when (m.optString("t")) {
             "pong" -> main.removeCallbacks(pongMissed)
             "joined" -> {

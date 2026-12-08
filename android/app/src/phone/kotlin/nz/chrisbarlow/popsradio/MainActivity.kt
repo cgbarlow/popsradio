@@ -775,11 +775,14 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val changed = state != shown
         val inkChanged = shown?.ink != state.ink
         shown = state
-        word.text = state.word
+        // The Turn's countdown (#693): from 10 s left, the seconds beside TALKING, as large.
+        val left = if (state == RadioState.TALKING) radio.ownCountdown() else null
+        word.text = if (left != null) "${state.word} $left" else state.word
+        word.contentDescription = if (left != null) "${state.word}, $left seconds left" else null
         if (pairingScroll.visibility != View.VISIBLE) frame.setBackgroundColor(state.colour)
         root.setBackgroundColor(state.colour)
         // LISTENING and WAIT name the Talker; READY says who else is open (#654).
-        val who = if (state.namesTalker) radio.talkerName else if (state == RadioState.READY) radio.whosOn.openLine() else null
+        val who = if (state.namesTalker) radio.talkerLine else if (state == RadioState.READY) radio.whosOn.openLine() else null
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
         val channel = radio.channel
