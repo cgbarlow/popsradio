@@ -26,6 +26,16 @@
 //   told for our own, nor when nothing changed. view().members[i].open says who is open now.
 // onPrivate({ on, name }): a Member flipped the Channel's mode: on is true for Private,
 //   false for Transcribe, and name is who flipped it. radio.setPrivate(on) flips it.
+// Open mode (RFC 0012, #653): radio.setOpen(on) is the PUSH / OPEN switch, the person's own,
+//   never anything received. While it is at OPEN the talk button pauses and resumes, the
+//   microphone goes into voice detection (talk-vad.js) while the open machine (talk-open-state.js)
+//   is hearing, and an open Turn goes out by itself: `floor`, the Pre-roll, Frames, `end`.
+//   Nothing goes between Turns. view().open says { on, showing, paused, state }. onSay(words)
+//   is what to say aloud: "Channel open to family. Everyone on this channel can hear you",
+//   "Channel closed", "Paused. Press to carry on", "This Channel can't go open yet"; the same
+//   words go on the note. radio.played() says the speaker went quiet (a Turn played out, or the
+//   words said); radio.openTick() is the clock, which the Radio runs itself every 100 ms while
+//   the switch is at OPEN. clock(): whole milliseconds from any start, performance.now() if not given.
 // Transcripts paused (#370): view().paused is when the Account's Transcripts resume (ms
 //   since 1970), or null. Set by `paused` and by radio.pause(resumes) after a 429; cleared
 //   at that time, by `paused` off, and on every joined. While set, onSent isn't called.
@@ -51,10 +61,12 @@
 // most once a minute. Joined by reference, it asks for the list instead (onListStale("closed"),
 // or "press"), and joins again when the page calls radio.reopen().
 
-import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=652";
-import { Turn } from "./talk-turn.js?v=652";
-import { keptList } from "./talk-transcript.js?v=652";
-import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=652";
+import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=653";
+import { Turn } from "./talk-turn.js?v=653";
+import { keptList } from "./talk-transcript.js?v=653";
+import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=653";
+import { Vad, VAD_STARTED, VAD_ENDED, VAD_RING_FRAMES } from "./talk-vad.js?v=653";
+import { OpenMachine, OPEN_EV, OPEN_ACT, OPEN_STATE } from "./talk-open-state.js?v=653";
 
 export const STATES = {
   CONNECTING: "CONNECTING",
@@ -65,7 +77,19 @@ export const STATES = {
   WAIT: "WAIT",
   LISTENING: "LISTENING",
   CLOSED: "CLOSED",
+  PAUSED: "PAUSED", // open mode, paused by the talk button or 10 quiet minutes
 };
+
+/** Open mode's words (docs/client-behaviour.md "Open mode"), said aloud and shown. */
+export const OPEN_WORDS = {
+  open: (channel) => `Channel open to ${channel}. Everyone on this channel can hear you`,
+  closed: "Channel closed",
+  paused: "Paused. Press to carry on",
+  noReceipt: "This Channel can't go open yet",
+};
+
+/** How often the open machine's clock ticks while the switch is at OPEN. */
+export const OPEN_TICK_MS = 100;
 
 /** A drop keeps the screen it had for this long while the Radio rejoins (decided on #112). */
 export const DROP_GRACE_MS = 2000;
@@ -75,8 +99,9 @@ export class Radio {
     base, token, channel, name, source, sink = null, onChange = () => {},
     onSent = null, onTranscript = null, onTranscripts = null, onNote = null, onOpen = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
     connectUrl = null, onListStale = null, now = () => Date.now(), gate = new AccountClosed(),
+    onSay = null, clock = () => Math.floor(performance.now()),
   }) {
-    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onNote, onOpen, onPrivate, WebSocketImpl, connectUrl, onListStale, now, gate });
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onNote, onOpen, onPrivate, WebSocketImpl, connectUrl, onListStale, now, gate, onSay, clock });
     this.shut = gate.isClosed; // the Account is closed: CLOSED until a join succeeds
     this.private = false; // the Channel's mode, as the service last gave it
     this.paused = null; // when the Account's Transcripts resume, while they're paused
@@ -102,6 +127,15 @@ export class Radio {
     this.note = "";
     this.status = STATES.CONNECTING;
     this.timers = new Set();
+    // Open mode (RFC 0012, #653): the machine, the voice detection, and the last 300 ms heard.
+    this.openMachine = new OpenMachine();
+    this.vad = new Vad();
+    this.ring = []; // the Frames last heard, as the source gave them, at most VAD_RING_FRAMES
+    this.openTurn = null; // the open Turn asking or talking, until it stops
+    this.capturing = false; // heard Frames go into the open Turn
+    this.hearing = false; // the source is running for voice detection
+    this.prerollFrames = null; // on "started": the Frames from the ring that open the Turn
+    this.openPress = false; // the talk button went down while the switch was at OPEN
   }
 
   start() {
@@ -114,6 +148,7 @@ export class Radio {
   }
 
   stop() {
+    this.setOpen(false); // off the Channel: `open` off, and "Channel closed" if it was open
     this.running = false;
     this.signing = null;
     this.#stopSource();
@@ -140,10 +175,14 @@ export class Radio {
     this.#connect();
   }
 
-  /** Talk button down. */
+  /** Talk button down. While the switch is at OPEN, it pauses and resumes instead. */
   press() {
     if (this.buttonDown) return;
     this.buttonDown = true;
+    if (this.openMachine.switchOn) {
+      this.openPress = true;
+      return this.#openEvent(OPEN_EV.BUTTON);
+    }
     if (!this.you && this.shut) {
       // Closed: the press went nowhere. It checks again, at most once a minute, for someone
       // just told it's open (docs/client-behaviour.md "Account closed").
@@ -171,6 +210,10 @@ export class Radio {
   release() {
     if (!this.buttonDown) return;
     this.buttonDown = false;
+    if (this.openPress) {
+      this.openPress = false; // a pause or a resume: nothing to let go of
+      return this.#refresh();
+    }
     this.waiting = false;
     // An encoding source (codec 1) may still hold the last 20 ms or so: it stops the
     // microphone now and sends those first, then the Turn lets go (end, or wait for
@@ -185,6 +228,130 @@ export class Radio {
     }
     if (this.talker === this.you && this.you) this.talker = null; // our own end follows from the service
     this.#refresh();
+  }
+
+  /**
+   * The PUSH / OPEN switch (RFC 0012, #653): the person's own, and nothing else turns it on.
+   * A press held meanwhile is let go first. OPEN shows at once; it listens once the receipt comes.
+   */
+  setOpen(on) {
+    if (on === this.openMachine.switchOn) return;
+    if (on) {
+      if (this.buttonDown) this.release();
+      this.#openTimer();
+    }
+    this.#openEvent(on ? OPEN_EV.SWITCH_ON : OPEN_EV.SWITCH_OFF);
+  }
+
+  /** The speaker went quiet: a Turn played out, or the words said. Open mode hears again 300 ms on. */
+  played() {
+    this.#openEvent(OPEN_EV.PLAYED);
+  }
+
+  /** The open machine's clock: the receipt's 5 s, an open Turn's 30 s, muting, the quiet pause. */
+  openTick() {
+    this.#openEvent(OPEN_EV.TICK);
+  }
+
+  #openTimer() {
+    this.#timer("open", OPEN_TICK_MS, () => {
+      if (!this.openMachine.switchOn) return;
+      this.openTick();
+      this.#openTimer();
+    });
+  }
+
+  /** One event into the open machine, its actions carried out in order, then the microphone set. */
+  #openEvent(ev, refresh = true) {
+    const m = this.openMachine;
+    const acts = m.event(ev, this.clock());
+    const A = OPEN_ACT;
+    const has = (bit) => (acts & bit) !== 0;
+    // In OPEN_ACT's order: OPEN shows before `open` on, capture stops before `end`, `end` before `open` off.
+    if (has(A.SEND_OPEN_ON)) this.#send([{ t: "open", on: true }]);
+    if (has(A.SEND_FLOOR)) {
+      const t = (this.openTurn = new Turn(this.you));
+      t.open = true;
+      t.wasPrivate = this.private;
+      t.spurt = this.spurt;
+      t.press();
+      this.spurt = t.spurt;
+      t.floorDue = true;
+      this.#pump();
+    }
+    if (has(A.START_CAPTURE)) {
+      this.capturing = true;
+      for (const x of this.prerollFrames ?? []) this.#send(this.openTurn?.frame(x) ?? []);
+    }
+    if (has(A.STOP_CAPTURE)) this.capturing = false;
+    if (has(A.FLUSH_PREROLL)) {
+      const t = this.openTurn;
+      if (t) {
+        const out = t.granted();
+        this.prerollSent = out.filter((x) => x instanceof Uint8Array).length;
+        this.#send(out);
+      }
+    }
+    if (has(A.DISCARD_PREROLL)) {
+      this.openTurn?.denied();
+      if (this.openTurn) this.openTurn.floorDue = false;
+      this.openTurn = null;
+    }
+    if (has(A.SEND_END)) {
+      const t = this.openTurn;
+      this.openTurn = null;
+      if (t) this.#send(t.release()); // the service's end comes back to the holder
+    }
+    if (has(A.SEND_OPEN_OFF)) this.#send([{ t: "open", on: false }]);
+    if (has(A.SHOW_PAUSED)) this.#say(OPEN_WORDS.paused);
+    if (has(A.NO_RECEIPT)) {
+      this.#say(OPEN_WORDS.noReceipt);
+      m.event(OPEN_EV.SWITCH_OFF, this.clock()); // back to PUSH: it does nothing from CLOSED
+    }
+    if (has(A.CHIME_OPEN)) this.#say(OPEN_WORDS.open(this.channel));
+    if (has(A.CHIME_CLOSED)) this.#say(OPEN_WORDS.closed);
+    if (has(A.RESET_VAD)) {
+      this.vad.reset();
+      this.ring = [];
+    }
+    if (has(A.NO_LINK)) this.note = "Press again once connected";
+    if (!m.switchOn) this.#clearTimer("open");
+    this.#setHearing(m.hearing());
+    if (refresh && (acts || ev !== OPEN_EV.TICK)) this.#refresh();
+  }
+
+  /** Says the words aloud (the page's speech) and on the note. */
+  #say(words) {
+    this.note = words;
+    this.onSay?.(words);
+  }
+
+  /** The source runs for voice detection only while the open machine hears. */
+  #setHearing(on) {
+    if (on === this.hearing) return;
+    this.hearing = on;
+    if (on) this.source?.start((x) => this.#heardMic(x));
+    else {
+      this.capturing = false;
+      this.source?.stop();
+    }
+  }
+
+  /** A Frame from the microphone while open: into voice detection, and into the open Turn while capturing. */
+  #heardMic(x) {
+    if (!this.hearing) return;
+    this.ring.push(x);
+    if (this.ring.length > VAD_RING_FRAMES) this.ring.shift();
+    const said = this.vad.frame(x instanceof Uint8Array ? x : x.pcm);
+    if (said === VAD_STARTED) {
+      // This Frame and up to 14 before it, never one an earlier Turn sent, open the Turn.
+      this.prerollFrames = this.ring.slice(-this.vad.preroll);
+      this.#openEvent(OPEN_EV.SPEECH_STARTED);
+      this.prerollFrames = null;
+      return;
+    }
+    if (this.capturing && this.openTurn) this.#send(this.openTurn.frame(x));
+    if (said === VAD_ENDED) this.#openEvent(OPEN_EV.SPEECH_ENDED); // the Frame that says so is the Turn's last
   }
 
   /** The Channel was renamed: a new label, the same Channel. */
@@ -283,6 +450,12 @@ export class Radio {
       private: this.private,
       paused: this.paused,
       closed: this.shut,
+      open: {
+        on: this.openMachine.switchOn, // the switch is at OPEN
+        showing: this.openMachine.showing(), // the red OPEN band
+        paused: this.openMachine.state === OPEN_STATE.PAUSED,
+        state: this.openMachine.state,
+      },
     };
   }
 
@@ -346,6 +519,8 @@ export class Radio {
     this.talker = null;
     this.waiting = false;
     this.sink?.end?.(null);
+    this.openTurn = null;
+    this.#openEvent(OPEN_EV.LINK_DOWN, false); // whoever tore down shows it. Off the Channel is not open; it opens again on joining if still at OPEN
     return wasMember;
   }
 
@@ -425,7 +600,8 @@ export class Radio {
         this.#clearTimer("resume");
         this.paused = null; // if the Account is still paused, a paused follows the transcripts
         this.note = "";
-        if (this.buttonDown) this.note = "Let go and press again to talk";
+        if (this.buttonDown && !this.openPress) this.note = "Let go and press again to talk";
+        this.#openEvent(OPEN_EV.LINK_UP); // still at OPEN after a drop: `open` again
         break;
       case "member":
         if (m.present) {
@@ -441,6 +617,7 @@ export class Radio {
         if (m.on) this.open.add(m.who);
         else this.open.delete(m.who);
         if (m.who !== this.you) this.onOpen?.({ who: m.who, name: this.#nameOf(m.who), on: m.on });
+        else if (m.on) this.#openEvent(OPEN_EV.RECEIPT); // our receipt: open, and listening soon
         break;
       }
       case "granted": {
@@ -448,6 +625,11 @@ export class Radio {
         if (!t) break; // nothing asked: ignore
         this.asking = null;
         this.holder = t; // the floor is ours until our end comes back
+        if (t.open) {
+          if (t === this.openTurn) this.#openEvent(OPEN_EV.GRANTED); // no squelch chirp: nobody pressed anything
+          if (t.state === "talking") this.talker = this.you;
+          break;
+        }
         const out = t.granted();
         this.prerollSent = out.filter((x) => x instanceof Uint8Array).length; // for checks and logs
         this.#send(out);
@@ -458,6 +640,12 @@ export class Radio {
         const t = this.asking;
         if (!t) break;
         this.asking = null;
+        if (t.open) {
+          if (t === this.openTurn) this.#openEvent(OPEN_EV.DENIED); // quietly: no busy tone
+          t.denied();
+          this.#pump();
+          break;
+        }
         t.denied();
         if (t === this.turn && this.buttonDown) {
           this.#stopSource();
@@ -470,12 +658,18 @@ export class Radio {
       case "talking":
         this.talker = m.who;
         this.framesHeard = 0;
+        if (m.who !== this.you) this.#openEvent(OPEN_EV.OTHER_TALKING);
         break;
       case "end":
         if (m.who === this.you) {
           const t = this.holder;
           this.holder = null;
-          if (t && t === this.turn && t.state === "talking") {
+          if (t?.open) {
+            // Our open Turn ended: our own end back, or the service's (30 s, `yield` to a press).
+            if (t === this.openTurn) this.openTurn = null;
+            this.#openEvent(OPEN_EV.END_MINE);
+            t.ended();
+          } else if (t && t === this.turn && t.state === "talking") {
             // The service ended the Turn we're holding (silence, limit).
             t.ended();
             this.#stopSource();
@@ -488,6 +682,7 @@ export class Radio {
         } else {
           this.note = endNote(this.members.get(m.who), m.reason);
           this.sink?.end?.(m.who);
+          this.#openEvent(OPEN_EV.OTHER_END); // deaf until it has played out, and 300 ms more
         }
         if (this.talker === m.who) this.talker = null;
         break;
@@ -527,9 +722,9 @@ export class Radio {
     this.#refresh();
   }
 
-  /** Sends the latest press's floor, once nothing is owed. */
+  /** Sends the latest press's floor, or the open Turn's, once nothing is owed. */
   #pump() {
-    const t = this.turn;
+    const t = this.openTurn?.floorDue ? this.openTurn : this.turn;
     if (!t.floorDue || this.asking || this.holder || !this.you) return;
     t.floorDue = false;
     this.asking = t;
@@ -545,6 +740,14 @@ export class Radio {
   }
 
   #refresh() {
+    if (this.you && this.openMachine.switchOn) {
+      // Open (RFC 0012): its own open Turn shows TALKING in red; another's, LISTENING; paused, PAUSED.
+      const s = this.openMachine.state;
+      if (s === OPEN_STATE.TALKING) return this.#show(STATES.TALKING);
+      if (this.talker != null && this.talker !== this.you) return this.#show(STATES.LISTENING);
+      if (s === OPEN_STATE.PAUSED) return this.#show(STATES.PAUSED);
+      return this.#show(STATES.READY);
+    }
     if (!this.you) {
       if (this.shut) return this.#show(STATES.CLOSED); // whatever the button does
       if (this._t_grace) return; // a short drop: the screen stays as it was

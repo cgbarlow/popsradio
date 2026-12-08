@@ -10,8 +10,8 @@
 <!-- ?v=: bump when anything in talk/ or talk-sw.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page.
      Every module imports the next with this same ?v= (#625), so a deploy loads as one set:
      node talk/module-versions.mjs talk.html <new> bumps them all, and talk/module-versions.test.mjs checks it. -->
-<link rel="stylesheet" href="talk/talk.css?v=652">
-<script type="module" src="talk/talk.js?v=652"></script>
+<link rel="stylesheet" href="talk/talk.css?v=653">
+<script type="module" src="talk/talk.js?v=653"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -111,6 +111,8 @@
       <p id="version" class="small"></p>
       <button id="settings-close" type="button" autofocus>Done</button>
     </dialog>
+    <!-- Open (RFC 0012, #653): the red band, with the Channel's name, while this Radio is open. -->
+    <p id="open-band" role="status" hidden></p>
     <div id="face">
       <div id="word">CONNECTING</div>
       <div id="who"></div>
@@ -127,7 +129,12 @@
       <span id="note-left" aria-live="polite"></span>
       <button id="note-send" type="submit" disabled>Send</button>
     </form>
-    <button id="talk" type="button">HOLD TO TALK</button>
+    <!-- The PUSH / OPEN switch (#653, docs/client-behaviour.md "Open mode"): this page's own,
+         never kept, so each visit starts at PUSH. At OPEN the talk button pauses and resumes. -->
+    <div id="talk-row">
+      <button id="open-switch" type="button" role="switch" aria-checked="false" aria-label="Open: talk hands-free" title="PUSH: hold to talk. OPEN: talk hands-free" disabled><span class="push">PUSH</span><span class="open">OPEN</span></button>
+      <button id="talk" type="button">HOLD TO TALK</button>
+    </div>
   </section>
 </main>
 </body>

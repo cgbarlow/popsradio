@@ -31,26 +31,26 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio, STATES } from "./talk-radio.js?v=652";
-import { createPlayer } from "./talk-player.js?v=652";
-import { openMic } from "./talk-mic.js?v=652";
-import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=652";
-import { mergeLines, timeOf, who } from "./talk-log.js?v=652";
-import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=652";
-import { safeBase, CODEC_PCM } from "./talk-wire.js?v=652";
-import { privateChip } from "./talk-private.js?v=652";
-import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=652";
-import { opusCodecs } from "./talk-opus.js?v=652";
-import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=652";
-import { browserModel } from "./talk-model.js?v=652";
-import { idbStore } from "./talk-key.js?v=652";
-import { qrSvg } from "./talk-qr.js?v=652";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=652";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=652";
-import { Notifier } from "./talk-notify.js?v=652";
-import { named, fill } from "./talk-names.js?v=652";
-import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS } from "./talk-open.js?v=652";
-import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=652";
+import { Radio, STATES } from "./talk-radio.js?v=653";
+import { createPlayer } from "./talk-player.js?v=653";
+import { openMic } from "./talk-mic.js?v=653";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=653";
+import { mergeLines, timeOf, who } from "./talk-log.js?v=653";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=653";
+import { safeBase, CODEC_PCM } from "./talk-wire.js?v=653";
+import { privateChip } from "./talk-private.js?v=653";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=653";
+import { opusCodecs } from "./talk-opus.js?v=653";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=653";
+import { browserModel } from "./talk-model.js?v=653";
+import { idbStore } from "./talk-key.js?v=653";
+import { qrSvg } from "./talk-qr.js?v=653";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=653";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=653";
+import { Notifier } from "./talk-notify.js?v=653";
+import { named, fill } from "./talk-names.js?v=653";
+import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS, OpenSwitch, talkWords } from "./talk-open.js?v=653";
+import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=653";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -345,6 +345,22 @@ function chime(on) {
   });
 }
 
+/**
+ * Open mode's words aloud (#653): "Channel open to family. Everyone on this channel can hear
+ * you", "Channel closed" and the rest, with the browser's speech. The Radio hears nothing
+ * while the words are said, and again 300 ms after (radio.played()).
+ */
+function speak(words) {
+  const said = () => radio?.played();
+  if (!("speechSynthesis" in window)) return void setTimeout(said, 0);
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(words);
+  u.lang = document.documentElement.lang || "en-NZ";
+  u.onend = said;
+  u.onerror = said;
+  speechSynthesis.speak(u);
+}
+
 /** The notice tone (client-behaviour.md, Notifications): a short soft two-note chime, 784 then 1047 Hz, as the R1's and the puck's. */
 function noticeTone() {
   const ctx = audio?.ctx;
@@ -375,6 +391,7 @@ function startAudio() {
       },
       onStats: (s) => {
         if (stats && s.stalls > stats.stalls) console.info(`talk: playback underrun (${s.stalls} so far)`);
+        if (stats?.playing && !s.playing) radio?.played(); // open mode hears again 300 ms after the speaker goes quiet
         stats = s;
       },
     });
@@ -440,7 +457,7 @@ let pairing = null;
 // IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
 // Its ?v= is talk.html's, as every module's is (#625): node talk/module-versions.mjs bumps it.
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const SW_URL = new URL("../talk-sw.js?v=652", import.meta.url);
+const SW_URL = new URL("../talk-sw.js?v=653", import.meta.url);
 const notifier = canNotify
   ? new Notifier({
     service,
@@ -884,7 +901,7 @@ function join() {
   const c = sending();
   console.info(`talk: sending codec ${c} (${c === CODEC_OPUS ? "Opus" : "raw PCM"}); playing codec 0${opus.makeDecoder ? " and codec 1" : " only: this browser can't decode Opus"}`);
   $("flip").textContent = "";
-  const common = { base, token, gate, source: microphone.source, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onNote: addNote, onPrivate: flipped, onOpen: opened };
+  const common = { base, token, gate, source: microphone.source, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onNote: addNote, onPrivate: flipped, onOpen: opened, onSay: speak };
   if (paired) {
     const ref = paired.ref;
     store.set("ref", ref);
@@ -1035,6 +1052,14 @@ function render(v) {
   mayWrite = !!v.you && !v.closed;
   showNoteBox();
   $("radio").classList.toggle("private", v.private);
+  // Open (RFC 0012, #653): the red band with the Channel's name, the switch, and the talk
+  // button's words, Pause and Carry on while the switch is at OPEN.
+  const open = v.open ?? { on: false, showing: false, paused: false };
+  $("open-band").hidden = !open.showing;
+  fill($("open-band"), open.showing ? ["OPEN · ", ...named`#${v.channel}`] : "");
+  $("open-switch").setAttribute("aria-checked", String(open.on));
+  $("open-switch").disabled = !v.you && !open.on; // off the Channel it would go nowhere; at OPEN it can always go back
+  $("talk").textContent = talkWords(open);
   if (v.paused !== paused) {
     paused = v.paused;
     drawLog();
@@ -1090,6 +1115,12 @@ addEventListener("keyup", (e) => {
   up();
 });
 addEventListener("blur", up); // never stay on air because the window lost the key-up
+
+// The PUSH / OPEN switch (#653): a tap flips it, OPEN once the microphone is open. Leaving the
+// screen (the tab hidden) closes OPEN, and only the person opens it again (RFC 0012, decided).
+const openSwitch = new OpenSwitch({ radio: () => radio, mic: microphone, say: (words) => { $("detail").textContent = words; } });
+$("open-switch").addEventListener("click", () => openSwitch.flip());
+document.addEventListener("visibilitychange", () => openSwitch.hidden(document.hidden));
 
 // Network drops: react at once rather than waiting for a missing pong.
 addEventListener("offline", () => radio?.networkDown());

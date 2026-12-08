@@ -27,8 +27,8 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #radio {
   display: grid; flex: 1; gap: 0.8rem; align-content: start;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "strip" "face" "members" "log" "note" "talk";
-  grid-template-rows: auto auto auto 1fr auto auto;
+  grid-template-areas: "strip" "band" "face" "members" "log" "note" "talk";
+  grid-template-rows: auto auto auto auto 1fr auto auto;
 }
 #strip { grid-area: strip; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; font-size: 0.9rem; }
 #where { flex: 1; min-width: 0; opacity: 0.8; overflow-wrap: anywhere; }
@@ -65,13 +65,29 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 /* Open (RFC 0012): red, as an open Radio's light and band are. */
 #members li.open { box-shadow: inset 0 0 0 2px #e53935; }
 
+#talk-row { grid-area: talk; position: sticky; bottom: 1rem; box-shadow: 0 0 0 1rem #1c1c1c; display: flex; gap: 0.6rem; background: #1c1c1c; }
 #talk {
-  grid-area: talk; position: sticky; bottom: 1rem; box-shadow: 0 0 0 1rem #1c1c1c;
+  flex: 1;
   font: inherit; font-size: 1.6rem; font-weight: 800; min-height: 7rem; border: 0; border-radius: 1.2rem;
   background: #e86a1c; color: #fff; cursor: pointer;
   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 #talk.down { background: #b94f0f; transform: scale(0.98); }
+/* The PUSH / OPEN switch (#653): two words, the one it's at lit; OPEN lit red. */
+#open-switch {
+  font: inherit; font-weight: 800; display: flex; flex-direction: column; justify-content: center; gap: 0.3rem;
+  min-width: 5.5rem; padding: 0.4rem; border: 2px solid #555; border-radius: 1.2rem; background: #2a2a2a; color: #fff; cursor: pointer;
+}
+#open-switch span { border-radius: 0.7rem; padding: 0.55rem 0.4rem; opacity: 0.55; }
+#open-switch[aria-checked="false"] .push { background: #4a4a4a; opacity: 1; }
+#open-switch[aria-checked="true"] { border-color: #e53935; }
+#open-switch[aria-checked="true"] .open { background: #c62828; opacity: 1; }
+#open-switch:disabled { cursor: default; opacity: 0.5; }
+#open-switch:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+/* Open (RFC 0012, #653): the red band, with the Channel's name, while open; never while paused. */
+#open-band { grid-area: band; margin: 0; padding: 0.7rem 1rem; border-radius: 0.8rem; background: #c62828; color: #fff; font-weight: 800; font-size: 1.3rem; letter-spacing: 0.04em; text-align: center; }
+#open-band[hidden] { display: none; }
+#face[data-state="PAUSED"] { background: var(--ready); }
 /* The Private control (#136), as the R1's chip: "Private: off" quiet, an outline and an open
    padlock; "Private: on" filled purple with a closed padlock. The longer words sit invisibly
    under the shown ones, so the chip is the same width both ways and the strip doesn't jump. */
@@ -154,12 +170,12 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
   main:has(#radio:not([hidden])) { max-width: 72rem; height: 100dvh; }
   #radio {
     grid-template-columns: minmax(0, 32rem) minmax(0, 1fr); column-gap: 1.5rem;
-    grid-template-areas: "strip log" "face log" "members log" ". log" "talk note";
-    grid-template-rows: auto auto auto 1fr auto; min-height: 0;
+    grid-template-areas: "strip log" "band log" "face log" "members log" ". log" "talk note";
+    grid-template-rows: auto auto auto auto 1fr auto; min-height: 0;
   }
   #transcripts { overflow-y: auto; min-height: 0; }
   #note-box { position: static; box-shadow: none; align-self: end; }
-  #talk { position: static; box-shadow: none; }
+  #talk-row { position: static; box-shadow: none; }
 }
 /* The pairing screen (#284): the Pairing code large, in two groups of three, and its QR code. */
 #pairing { display: flex; flex-direction: column; align-items: center; gap: 0.9rem; margin-top: 2rem; text-align: center; }
