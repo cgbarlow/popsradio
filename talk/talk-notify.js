@@ -36,18 +36,22 @@ export function cut(text, n = CUT_AT) {
 
 /**
  * The body, from the Notifications table: what the lookup gave (`turn`: the Turn, null when
- * the service doesn't know it, undefined when the lookup failed) and the push's event.
+ * the service doesn't know it, undefined when the lookup failed) and the push's event. A Note
+ * (RFC 0011) is `note` on the push or on the lookup; where its row and a Turn's both fit, the
+ * Note's wins: "wrote", never "spoke".
  */
-export function bodyFor(event, turn, { private: priv = false } = {}) {
+export function bodyFor(event, turn, { private: priv = false, note = false } = {}) {
+  const isNote = note || turn?.note === true;
   if (turn && typeof turn.name === "string") {
     if (turn.state === "talking") return `${turn.name} is talking`;
     if (turn.state === "ended") {
       // A Private Turn never shows words, whatever the lookup gives.
       if (typeof turn.text === "string" && turn.text && !priv) return `${turn.name}: ${cut(turn.text)}`;
-      return `${turn.name} spoke`;
+      return isNote ? `${turn.name} wrote` : `${turn.name} spoke`;
     }
   }
-  return event === "transcript" ? "Someone spoke" : "Someone is talking";
+  if (event === "transcript") return isNote ? "Someone wrote" : "Someone spoke";
+  return "Someone is talking";
 }
 
 /** The push payload (protocol, "The Push Payload"), or null if it isn't one. Fields it doesn't know are ignored. */
@@ -63,7 +67,9 @@ export function readPayload(data) {
   if (typeof p?.ref !== "string" || !/^[0-9a-f]{1,64}$/.test(p.ref)) return null;
   if (p.event !== "turn" && p.event !== "transcript") return null;
   if (typeof p.turn !== "string" || !/^[0-9a-f]{1,64}$/.test(p.turn)) return null;
-  return { ref: p.ref, event: p.event, turn: p.turn, quiet: p.quiet === true };
+  const payload = { ref: p.ref, event: p.event, turn: p.turn, quiet: p.quiet === true };
+  if (p.note === true) payload.note = true; // a Note's push (RFC 0011)
+  return payload;
 }
 
 /** The page a tap opens: talk.html on the Channel, by its name (a Channel link joins it at once, #521). */
@@ -82,7 +88,7 @@ export function notificationFor(payload, name, turn, { url = null, private: priv
   return {
     title: name,
     options: {
-      body: bodyFor(payload.event, turn, { private: priv }),
+      body: bodyFor(payload.event, turn, { private: priv, note: payload.note === true }),
       tag: payload.ref,
       renotify: !payload.quiet,
       silent: payload.quiet,

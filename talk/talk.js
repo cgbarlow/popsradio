@@ -104,7 +104,7 @@ const sink = {
 // Not while the Channel is Private (#125): the Radio doesn't hand us those Turns.
 // History (#121): coming on the Channel replaces the list with its last 20, and
 // scrolling to the end of the list loads the 20 before the oldest shown.
-let log = []; // newest first: { name, you, text, at }
+let log = []; // newest first: { name, you, text, at, note }
 let more = false; // the service may keep Transcripts older than the oldest shown
 let loading = false;
 let joins = 0; // goes up when the list is replaced, so an answer for the old list is dropped
@@ -132,6 +132,14 @@ const myName = () => (paired ? paired.radio : store.get("name"));
 function addTranscript({ name, you, text, at = Date.now() }) {
   log = mergeLines(log, [{ name, you, text, at }]);
   drawLog();
+}
+
+// Notes (#604, RFC 0011): a Member's typed words, a row among the Transcripts placed by `at`.
+// Another Member's Note plays the notice tone while READY; then, or for our own, it only shows.
+function addNote({ name, you, text, at, tone }) {
+  log = mergeLines(log, [{ name, you, text, at, note: true }]);
+  drawLog();
+  if (tone) noticeTone();
 }
 
 // A kept Transcript's sender id may be someone else's by now, so "you" goes by its name.
@@ -203,6 +211,7 @@ function drawLog() {
     said.textContent = l.text || "(nothing heard)";
     li.append(head, said);
     if (l.you) li.classList.add("you");
+    if (l.note) li.classList.add("note");
     return li;
   }), ...(more ? [older] : []));
   // Watching afresh reports at once, so a list too short to scroll still loads the rest.
@@ -241,6 +250,23 @@ function chime(on) {
     note.connect(level).connect(ctx.destination);
     note.start(at);
     note.stop(at + 0.17);
+  });
+}
+
+/** The notice tone (client-behaviour.md, Notifications): a short soft two-note chime, 784 then 1047 Hz, as the R1's and the puck's. */
+function noticeTone() {
+  const ctx = audio?.ctx;
+  if (ctx?.state !== "running") return;
+  [784, 1047].forEach((hz, i) => {
+    const at = ctx.currentTime + i * 0.13;
+    const note = new OscillatorNode(ctx, { frequency: hz });
+    const level = new GainNode(ctx, { gain: 0 });
+    level.gain.setValueAtTime(0, at);
+    level.gain.linearRampToValueAtTime(0.12, at + 0.01);
+    level.gain.exponentialRampToValueAtTime(0.001, at + 0.09);
+    note.connect(level).connect(ctx.destination);
+    note.start(at);
+    note.stop(at + 0.1);
   });
 }
 
@@ -760,7 +786,7 @@ function join() {
   const c = sending();
   console.info(`talk: sending codec ${c} (${c === CODEC_OPUS ? "Opus" : "raw PCM"}); playing codec 0${opus.makeDecoder ? " and codec 1" : " only: this browser can't decode Opus"}`);
   $("flip").textContent = "";
-  const common = { base, token, gate, source: microphone.source, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onPrivate: flipped };
+  const common = { base, token, gate, source: microphone.source, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onNote: addNote, onPrivate: flipped };
   if (paired) {
     const ref = paired.ref;
     store.set("ref", ref);
