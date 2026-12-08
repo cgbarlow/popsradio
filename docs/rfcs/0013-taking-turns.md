@@ -1,6 +1,6 @@
 # RFC 0013: Taking turns, Break in or Line up, and the Turn's countdown
 
-Status: draft
+Status: accepted
 Issue: #682
 Authors: Chris Barlow (drafted by Chris's agent, for #681)
 
@@ -203,4 +203,17 @@ Each with a recommendation. Chris and Richard settle them in the PR.
 
 ## Decision
 
-Empty while in draft.
+Accepted on 8 December 2026 by Chris Barlow and Richard Fortune. PR #683 brought it in as a draft.
+
+The open questions, each settled as recommended:
+
+1. The setting is **Taking turns**, with **Break in** and **Line up**; those waiting are **the Line**.
+2. On a Line up Channel the Line covers every Turn, pressed or open.
+3. A Member holds the talk button to stay in the Line; letting go leaves it; the usual chirp says go.
+4. An open Radio's voice never waits in the Line.
+5. At most 5 wait in the Line.
+6. Everyone sees the Line ("Next: Bob, Cat"), and the Talker sees "Bob is waiting".
+7. Break in is the default, for existing and new Channels.
+8. Only the Portal changes it; Radios show it read only, and talk.html links to the Portal.
+9. `limit` goes on the wire for the countdown.
+10. The countdown starts at 10 s left, on screen only, on every Radio and for both kinds of Turn, with no sound.
