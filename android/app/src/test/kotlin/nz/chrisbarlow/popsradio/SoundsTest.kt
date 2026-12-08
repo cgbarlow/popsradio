@@ -14,7 +14,7 @@ class SoundsTest {
         "chirp" to Sounds.chirp(), "buzz" to Sounds.buzz(), "busy" to Sounds.busy(),
         "kerchunk" to Sounds.kerchunk(), "roger" to Sounds.roger(), "tick" to Sounds.tick(),
         "chime private" to Sounds.chime(private = true), "chime transcribe" to Sounds.chime(private = false),
-        "notice" to Sounds.notice(), "in line" to Sounds.inLine(),
+        "notice" to Sounds.notice(), "in line" to Sounds.inLine(), "chirp twice" to Sounds.chirpTwice(),
     )
 
     private fun ms(s: ShortArray) = s.size * 1000 / Sounds.RATE
@@ -112,6 +112,17 @@ class SoundsTest {
         assertTrue("short: ${ms(s)} ms", ms(s) <= 50)
         assertTrue("all over in a few ms", rms(s, 8, ms(s)) < rms(s, 0, 4) / 20)
         assertTrue("softer than the tick", peak(s) < peak(Sounds.tick()) / 2)
+    }
+
+    /** Your turn from the Line (#727, RFC 0014): the squelch chirp twice, 120 ms apart. */
+    @Test fun yourTurnIsTheChirpTwice() {
+        val s = Sounds.chirpTwice()
+        val c = Sounds.chirp()
+        assertEquals(c.size * 2 + 120 * Sounds.RATE / 1000, s.size)
+        assertTrue("the first chirp", c.indices.all { s[it] == c[it] })
+        assertTrue("120 ms of quiet", (c.size until c.size + 120 * Sounds.RATE / 1000).all { s[it] == 0.toShort() })
+        val second = s.size - c.size
+        assertTrue("the second chirp", c.indices.all { s[second + it] == c[it] })
     }
 
     /**

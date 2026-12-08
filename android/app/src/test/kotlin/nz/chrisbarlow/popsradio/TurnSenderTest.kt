@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import nz.chrisbarlow.popsradio.TurnSender.Grant.LIVE
+import nz.chrisbarlow.popsradio.TurnSender.Grant.SPENT
 
 /** The Talker's side of a Turn, as protocol v0.1 sets out (Turn-taking, Pre-roll). */
 class TurnSenderTest {
@@ -76,14 +78,14 @@ class TurnSenderTest {
         audio(1, 2)
         turn.up()
         assertEquals(listOf("floor"), wire) // waits for the answer
-        assertFalse(turn.granted()) // the Turn is already over: no chirp
+        assertEquals(SPENT, turn.granted()) // the Turn is already over: no chirp
         assertEquals(listOf("floor", "frame s4 t0 q0 a1", "frame s4 t0 q1 a2", "end"), wire)
         assertEquals(TurnSender.State.IDLE, turn.state)
     }
 
     @Test fun grantedWhileHeldSaysTheTurnIsLive() {
         turn.down()
-        assertTrue(turn.granted())
+        assertEquals(LIVE, turn.granted())
         assertEquals(TurnSender.State.SENDING, turn.state)
     }
 
@@ -115,10 +117,10 @@ class TurnSenderTest {
         turn.down(); audio(1); turn.up() // released before granted
         turn.down()                      // pressed again before the answer
         assertEquals(listOf("floor"), wire)
-        assertFalse(turn.granted())      // the first press's Turn: its audio, then end
+        assertEquals(SPENT, turn.granted())      // the first press's Turn: its audio, then end
         assertEquals(listOf("floor", "frame s4 t0 q0 a1", "end", "floor"), wire)
         assertEquals(TurnSender.State.ASKING_HELD, turn.state)
-        assertTrue(turn.granted())       // the held press's own Turn
+        assertEquals(LIVE, turn.granted())       // the held press's own Turn
         audio(2); turn.tick()
         assertTrue("frame s4 t1 q0 a2" in wire)
     }
@@ -145,7 +147,7 @@ class TurnSenderTest {
     @Test fun disconnectingThrowsEverythingAway() {
         turn.down(); audio(1)
         turn.reset()
-        assertFalse(turn.granted())
+        assertEquals(SPENT, turn.granted())
         assertEquals(listOf("floor"), wire)
         assertEquals(TurnSender.State.IDLE, turn.state)
     }
@@ -169,7 +171,7 @@ class TurnSenderTest {
         audio(1, 2)
         turn.abandon()
         assertEquals(listOf("start", "stop", "discard"), source.calls)
-        assertFalse(turn.granted()) // the Floor came anyway: given straight back, with no audio
+        assertEquals(SPENT, turn.granted()) // the Floor came anyway: given straight back, with no audio
         assertEquals(listOf("floor", "end"), wire)
         assertEquals(TurnSender.State.IDLE, turn.state)
     }
@@ -225,13 +227,128 @@ class TurnSenderTest {
         assertEquals(listOf("floor line"), wire) // nothing to leave
     }
 
-    @Test fun lettingGoLeavesTheLineQuietly() {
+    // Tap to line up (#727, RFC 0014): letting go stays, a second tap leaves.
+
+    @Test fun aTapAndLetGoStaysInTheLine() {
         turn.waitInLine()
-        turn.line(1)
+        assertEquals(TurnSender.Lined.JOINED, turn.line(1))
         turn.up()
+        assertEquals(listOf("floor line"), wire) // nothing sent
+        assertEquals(TurnSender.State.IN_LINE, turn.state)
+        assertTrue(turn.next)
+        assertEquals(emptyList<String>(), source.calls)
+        assertEquals(null, turn.line(1)) // still in: no second tone
+    }
+
+    @Test fun aSecondTapLeavesTheLineQuietly() {
+        turn.waitInLine()
+        turn.line(2)
+        turn.up()
+        turn.down(line = true) // another tap
         assertEquals(listOf("floor line", "end"), wire)
         assertEquals(TurnSender.State.IDLE, turn.state)
         assertFalse(turn.next)
+        turn.up()
+        assertEquals(listOf("floor line", "end"), wire) // its release sends nothing more
+        assertEquals(emptyList<String>(), source.calls)
+    }
+
+    @Test fun aSecondTapAsTheFloorFreesLeavesToo() {
+        turn.waitInLine()
+        turn.line(1)
+        turn.up()
+        turn.waitInLine() // the caller still sees another on the Floor
+        assertEquals(listOf("floor line", "end"), wire)
+        assertEquals(TurnSender.State.IDLE, turn.state)
+    }
+
+    @Test fun heldThroughoutTalksAtOnceWithTwoChirps() {
+        turn.waitInLine()
+        turn.line(1)
+        assertEquals(TurnSender.Grant.LIVE_FROM_LINE, turn.granted(within = true))
+        assertEquals(TurnSender.State.SENDING, turn.state)
+        assertEquals(listOf("start"), source.calls) // the Pre-roll afresh, from the grant
+        audio(5)
+        turn.tick()
+        turn.up()
+        assertEquals(listOf("floor line", "frame s4 t0 q0 a5", "end"), wire)
+    }
+
+    @Test fun yourTurnLetGoWaitsForAPress() {
+        turn.waitInLine()
+        turn.line(1)
+        turn.up()
+        assertEquals(TurnSender.Grant.YOUR_TURN, turn.granted(within = true))
+        assertEquals(TurnSender.State.YOUR_TURN, turn.state)
+        assertFalse(turn.next)
+        assertEquals(emptyList<String>(), source.calls) // nothing captured until a press
+        audio(9)
+        turn.tick()
+        assertEquals(listOf("floor line"), wire)
+    }
+
+    @Test fun aPressInTheWindowTalksFromThePress() {
+        turn.waitInLine()
+        turn.line(1)
+        turn.up()
+        turn.granted(within = true)
+        turn.down()
+        assertEquals(TurnSender.State.SENDING, turn.state)
+        assertEquals(listOf("start"), source.calls)
+        audio(3, 4)
+        turn.tick()
+        turn.up()
+        // The same spurt as its `floor`, from seq 0, and no second `floor`.
+        assertEquals(listOf("floor line", "frame s4 t0 q0 a3", "frame s4 t0 q1 a4", "end"), wire)
+        assertEquals(TurnSender.State.IDLE, turn.state)
+    }
+
+    @Test fun aMissedTurnSendsNothing() {
+        turn.waitInLine()
+        turn.line(1)
+        turn.up()
+        turn.granted(within = true)
+        assertTrue(turn.endedByService()) // `end` `silence`: no Frame in the window
+        assertEquals(TurnSender.State.IDLE, turn.state)
+        assertEquals(listOf("floor line"), wire)
+        assertEquals(emptyList<String>(), source.calls)
+        turn.waitInLine() // a tap joins again, at the back
+        assertEquals(listOf("floor line", "floor line"), wire)
+    }
+
+    @Test fun theWindowPassingByOurClockMissesTheTurnQuietly() {
+        turn.waitInLine()
+        turn.line(1)
+        turn.up()
+        turn.granted(within = true)
+        assertTrue(turn.windowPassed())
+        assertEquals(TurnSender.State.IDLE, turn.state)
+        assertFalse(turn.endedByService()) // the service's `end` that follows: already out
+        assertFalse(turn.windowPassed())
+        assertEquals(listOf("floor line"), wire)
+    }
+
+    @Test fun anEndedTurnOfOurOwnIsNotAMissedOne() {
+        turn.down(); turn.granted()
+        assertFalse(turn.endedByService())
+        assertFalse(turn.windowPassed())
+    }
+
+    @Test fun aGrantWithNoWithinWhileLetGoGivesTheTurnUp() {
+        turn.waitInLine()
+        turn.line(1)
+        turn.up()
+        assertEquals(TurnSender.Grant.MISSED, turn.granted()) // a service before RFC 0014
+        assertEquals(listOf("floor line", "end"), wire)
+        assertEquals(TurnSender.State.IDLE, turn.state)
+        assertEquals(emptyList<String>(), source.calls)
+    }
+
+    @Test fun aDropInYourTurnForgetsIt() {
+        turn.waitInLine(); turn.line(1); turn.up()
+        turn.granted(within = true)
+        turn.reset()
+        assertEquals(TurnSender.State.IDLE, turn.state)
         assertEquals(emptyList<String>(), source.calls)
     }
 
@@ -239,7 +356,7 @@ class TurnSenderTest {
         turn.waitInLine()
         turn.line(1)
         assertTrue(turn.next)
-        assertTrue(turn.granted())
+        assertEquals(LIVE, turn.granted())
         assertEquals(listOf("start"), source.calls) // capture starts at `granted`, from nothing
         assertFalse(turn.next)
         audio(7)
@@ -272,13 +389,15 @@ class TurnSenderTest {
         assertEquals(listOf("floor line", "frame s4 t0 q0 a3"), wire) // the old Pre-roll is gone
     }
 
-    @Test fun aPlainAskLetGoThenPutInTheLineLeavesIt() {
+    @Test fun aPlainAskLetGoThenPutInTheLineStaysThere() {
         turn.down(line = true)
         audio(1)
         turn.up()
-        assertEquals(null, turn.line(1))
-        assertEquals(listOf("floor line", "end"), wire)
-        assertEquals(TurnSender.State.IDLE, turn.state)
+        assertEquals(TurnSender.Lined.JOINED, turn.line(1)) // as a tap: the in-line tone
+        assertEquals(listOf("floor line"), wire)
+        assertEquals(TurnSender.State.IN_LINE, turn.state)
+        assertEquals(TurnSender.Grant.YOUR_TURN, turn.granted(within = true)) // let go: hold to talk
+        assertEquals(listOf("floor line"), wire) // the old Pre-roll is gone
     }
 
     @Test fun theLineMeansNothingOutsideAPress() {
@@ -291,6 +410,8 @@ class TurnSenderTest {
 
     @Test fun eachWaitIsANewSpurt() {
         turn.waitInLine()
+        turn.up()
+        turn.down(line = true) // leaves
         turn.up()
         turn.waitInLine()
         turn.granted()

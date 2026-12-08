@@ -42,7 +42,9 @@ enum class RadioState(val word: String, val colour: Int, val dark: Boolean = fal
          * The state to show, or null to keep the screen as it is (a short drop, [OnChannel]).
          * Off the Channel comes first; on it, the Floor's: WAIT after `denied`, TALKING once
          * `granted`, … while [asking] (the button down), LISTENING while someone else talks.
-         * Held [inLine] (#694), it is LISTENING while someone else talks: the Line is a wait, not an ask.
+         * [inLine] (#694, #727), held or let go, it is LISTENING while someone else talks: the Line
+         * is a wait, not an ask. Granted from the Line with the button up, the Turn is this Radio's,
+         * so TALKING, red, with "Your turn: hold to talk".
          */
         fun of(shows: OnChannel.Shows, asking: Boolean, waiting: Boolean, talker: Int?, you: Int, inLine: Boolean = false): RadioState? = when (shows) {
             OnChannel.Shows.KEEP -> null

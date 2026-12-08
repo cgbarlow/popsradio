@@ -21,6 +21,7 @@ import kotlin.random.Random
  * | `private`: the mode changed (#124)   | [chime] (two notes)         |
  * | Another Member's Note, READY (#606)  | [notice] (two soft notes)   |
  * | Joining the Line (#694)              | [inLine] (one soft tick)    |
+ * | `granted` with `within` (#727)       | [chirpTwice]                |
  *
  * Not in the protocol's table: [tick], played when the wheel changes Channel (#57),
  * because the R1's wheel turns smoothly with nothing to feel.
@@ -55,6 +56,14 @@ object Sounds {
     fun chirp(): ShortArray = render(DoubleArray(samples(80)) { i ->
         CHIRP_LEVEL * sin(2 * PI * CHIRP_HZ * i / RATE)
     }, fadeMs = 5.0)
+
+    /**
+     * Your turn from the Line (#727, RFC 0014, docs/client-behaviour.md "Taking turns"): the
+     * squelch chirp twice, 120 ms apart, so one chirp stays a plain grant.
+     */
+    fun chirpTwice(): ShortArray = join(chirp(), silence(CHIRP_TWICE_GAP_MS), chirp())
+
+    const val CHIRP_TWICE_GAP_MS = 120
 
     /** The smoothing factor of a one-pole filter with its corner at [hz]. */
     private fun onePole(hz: Double) = 1 - exp(-2 * PI * hz / RATE)
