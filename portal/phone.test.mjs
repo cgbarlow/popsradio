@@ -28,10 +28,10 @@ const LONG_EMAIL = "margaret.featherstonehaugh-wilberforce@example-family.co.nz"
 const ME = "chris.barlow.at.home@example.co.nz";
 const ref = (c) => c.repeat(32);
 const CHANNELS = [
-  { ref: ref("a"), name: "family", position: 0, archived: false },
-  { ref: ref("b"), name: "the-grandchildren-at-nanas-house", position: 1, archived: false },
-  { ref: ref("c"), name: "kitchen", position: 2, archived: false },
-  { ref: ref("d"), name: "the-old-shed-down-by-the-orchard", position: 3, archived: true },
+  { ref: ref("a"), name: "family", position: 0, archived: false, turns: "break-in" },
+  { ref: ref("b"), name: "the-grandchildren-at-nanas-house", position: 1, archived: false, turns: "break-in" },
+  { ref: ref("c"), name: "kitchen", position: 2, archived: false, turns: "line-up" }, // Taking turns (#689)
+  { ref: ref("d"), name: "the-old-shed-down-by-the-orchard", position: 3, archived: true, turns: "break-in" },
 ];
 const live = CHANNELS.filter((c) => !c.archived).map(({ ref, name }) => ({ ref, name }));
 // A Radio named with U+202E, the right-to-left override (#559): drawn in a <bdi>, it can't
@@ -56,9 +56,19 @@ const CHANGES = [
   { at: "2026-12-03T03:00:00Z", admin: "service:popsradio-portal-cli", action: "added", ref: "", name: LONG_EMAIL, role: "none" },
 ];
 
-/** The fake admin API: GET answers from the data above; anything else is a 404. */
-function api(method, path) {
+/** The changes the page sent, each {method, path, body}, for a test to check. */
+const SENT = [];
+
+/** The fake admin API: GET answers from the data above; a Channel's Taking turns (#689) is kept; anything else is a 404. */
+function api(method, path, body) {
   const json = (body, status = 200) => ({ status, body });
+  const channel = path.match(/^\/portal\/api\/channels\/(\w+)$/);
+  if (method === "PATCH" && channel && body?.turns) {
+    SENT.push({ method, path, body });
+    const c = CHANNELS.find((x) => x.ref === channel[1]);
+    c.turns = body.turns;
+    return json(c);
+  }
   if (method === "POST" && path === "/portal/api/invites/open") {
     return json({ newAccount: true, email: LONG_EMAIL, role: "owner", expires: new Date(Date.now() + 7 * 86400000).toISOString(), region: "oc" });
   }
@@ -90,7 +100,9 @@ function serve() {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
     if (url.pathname.startsWith("/portal/api/")) {
-      const { status, body } = api(req.method, url.pathname);
+      let sent = "";
+      if (req.method === "PATCH") for await (const chunk of req) sent += chunk; // only a change the fake keeps has a body to read
+      const { status, body } = api(req.method, url.pathname, sent ? JSON.parse(sent) : undefined);
       res.writeHead(status, { "Content-Type": "application/json" });
       return res.end(JSON.stringify(body));
     }
@@ -360,4 +372,30 @@ test("names are drawn in a <bdi>: a U+202E Radio name doesn't reorder the words 
     return out;
   })()`);
   assert.ok(bare.question > bare.it, `with no <bdi>, U+202E reorders the words: ${JSON.stringify(bare)}`);
+});
+
+test("Taking turns on a Channel's card (#689): the Channel's own is chosen, and choosing the other saves it at once", { skip: !chrome && "no Chrome or Chromium on this machine", timeout: 60000 }, async (t) => {
+  const server = await serve();
+  const kitchen = CHANNELS.find((c) => c.name === "kitchen");
+  t.after(() => {
+    kitchen.turns = "line-up";
+    SENT.length = 0;
+    server.closeAllConnections();
+    server.close();
+  });
+  const browser = await launch(chrome);
+  t.after(() => browser.close());
+  await browser.page("Emulation.setDeviceMetricsOverride", { width: 1000, height: 900, deviceScaleFactor: 1, mobile: false });
+  await browser.open(`http://127.0.0.1:${server.address().port}/portal/`);
+  await browser.eval(until(`document.querySelector("#live fieldset.turns")`));
+  const chosen = `Object.fromEntries([...document.querySelectorAll("#live > li")].map((li) => [li.querySelector(".head .name").textContent, li.querySelector("fieldset.turns input:checked")?.value]))`;
+  assert.deepEqual(await browser.eval(chosen), { family: "break-in", "the-grandchildren-at-nanas-house": "break-in", kitchen: "line-up" });
+  assert.deepEqual(await browser.eval(`[...document.querySelector("#live fieldset.turns").querySelectorAll("label")].map((l) => l.textContent)`),
+    ["Break inPressing the button cuts into hands-free talk.", "Line upPressing the button waits its turn."]);
+
+  await browser.eval(`document.querySelector('#live input[name="turns-${ref("c")}"][value="break-in"]').click()`);
+  await browser.eval(until(`document.getElementById("status").textContent.includes("Taking turns")`));
+  assert.deepEqual(SENT, [{ method: "PATCH", path: `/portal/api/channels/${ref("c")}`, body: { turns: "break-in" } }]);
+  assert.equal(await browser.eval(`document.getElementById("status").textContent`), "Set kitchen's Taking turns to Break in. Its Radios show it at once.");
+  assert.equal((await browser.eval(chosen)).kitchen, "break-in");
 });

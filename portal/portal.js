@@ -5,9 +5,9 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=650-open";
+import { regionText } from "./region.js?v=689-turns";
 // Radio and Channel names go in the words as {name}, for the page to draw in a <bdi> (#559).
-import { named, nameList } from "../talk/talk-names.js?v=650-open";
+import { named, nameList } from "../talk/talk-names.js?v=689-turns";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -76,6 +76,7 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     create: (name, region) => call("POST", "", { name, ...(region && { region }) }), // in the Account's region unless one is chosen (#414)
     rename: (ref, name) => call("PATCH", `/${ref}`, { name }),
     archive: (ref, archived) => call("PATCH", `/${ref}`, { archived }),
+    setTurns: (ref, turns) => call("PATCH", `/${ref}`, { turns }), // Taking turns, "break-in" or "line-up" (#689)
     move: (ref, region) => call("PUT", `/${ref}/region`, { region }), // to another region (#415)
     reorder: async (refs) => (await call("PUT", "/order", { refs })).list,
     remove: (ref) => call("DELETE", `/${ref}`),
@@ -439,6 +440,39 @@ export function deleteWarning(name) {
   return named`Delete ${name}? The Channel and all its Transcripts go for good. This can't be undone.`;
 }
 
+// Taking turns (#689, RFC 0013): how a Channel's Floor is shared when two want it. An
+// Owner or Admin picks it on the Channel's card; anyone else sees it read only.
+
+const TURNS = [
+  { value: "break-in", text: "Break in", note: "Pressing the button cuts into hands-free talk." },
+  { value: "line-up", text: "Line up", note: "Pressing the button waits its turn." },
+];
+
+/** A Channel's Taking turns as the service gives it, or Break in, the default, for none or one this page doesn't know. */
+const turnsOf = (turns) => TURNS.find((t) => t.value === turns) ?? TURNS[0];
+
+/** The two choices, each with its line, the Channel's own checked. */
+export function turnsChoices(turns) {
+  const chosen = turnsOf(turns).value;
+  return TURNS.map((t) => ({ ...t, checked: t.value === chosen }));
+}
+
+/** "Break in" or "Line up". */
+export function turnsText(turns) {
+  return turnsOf(turns).text;
+}
+
+/** Taking turns read only, with what it does. */
+export function turnsLine(turns) {
+  const t = turnsOf(turns);
+  return `Taking turns: ${t.text}. ${t.note}`;
+}
+
+/** What saving it says, as parts with the Channel's name. */
+export function turnsSetText(name, turns) {
+  return [...named`Set ${name}`, `'s Taking turns to ${turnsText(turns)}. Its Radios show it at once.`];
+}
+
 // The recent changes (#253): GET /portal/api/changes gives entries newest first, each
 // {at, admin, action, ref, name, from?, order?} (service/README.md, "The record of changes").
 
@@ -518,6 +552,8 @@ export function changeParts(e) {
       return ["created ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
     case "renamed":
       return ["renamed ", { name: e.from }, " to ", name];
+    case "turns changed": // Taking turns (#689), by an Owner or Admin
+      return ["set ", name, `'s Taking turns to ${turnsText(e.turns)}`];
     case "reordered": {
       if (!e.order?.length) return ["put the Channels in a new order"];
       return ["put the Channels in the order ", ...nameList(e.order)];

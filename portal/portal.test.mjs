@@ -17,6 +17,7 @@ import { plain } from "../talk/talk-names.js";
 import { quotaText, deletionTarget, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js";
 import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js";
 import { logoutHref, signedInHeader, LOGOUT } from "./portal.js";
+import { turnsChoices, turnsText, turnsLine, turnsSetText } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -173,6 +174,44 @@ test("each change says what happened to which Channel, by name", () => {
 test("the Channel names are marked out, so the page can set them as names", () => {
   assert.deepEqual(changeParts(change("renamed", "hello-dave", { from: "dave" })), ["renamed ", { name: "dave" }, " to ", { name: "hello-dave" }]);
   assert.deepEqual(changeParts(change("reordered", null, { ref: null, order: ["a", "b"] })), ["put the Channels in the order ", { name: "a" }, ", ", { name: "b" }]);
+});
+
+// Taking turns (#689, RFC 0013): Break in or Line up, on each Channel's card.
+
+test("Taking turns is sent as turns, on its own, to the Channel", async () => {
+  const ref = "c".repeat(32);
+  const f = fakeFetch({ body: { ...ch(ref, "kitchen", 0), turns: "line-up" } });
+  assert.equal((await portalApi(f).setTurns(ref, "line-up")).turns, "line-up");
+  assert.deepEqual(f.calls, [{ url: `/portal/api/channels/${ref}`, method: "PATCH", body: { turns: "line-up" } }]);
+});
+
+test("Taking turns: two choices, each with a line saying what it does, the Channel's chosen", () => {
+  assert.deepEqual(turnsChoices("line-up"), [
+    { value: "break-in", text: "Break in", note: "Pressing the button cuts into hands-free talk.", checked: false },
+    { value: "line-up", text: "Line up", note: "Pressing the button waits its turn.", checked: true },
+  ]);
+  // A Channel the service gives no turns for is Break in, the default.
+  assert.deepEqual(turnsChoices(undefined).map((c) => c.checked), [true, false]);
+  assert.deepEqual(turnsChoices("something-newer").map((c) => c.checked), [true, false]);
+});
+
+test("Taking turns read only, for anyone who can't change it", () => {
+  assert.equal(turnsText("line-up"), "Line up");
+  assert.equal(turnsText("break-in"), "Break in");
+  assert.equal(turnsText(undefined), "Break in");
+  assert.equal(turnsLine("line-up"), "Taking turns: Line up. Pressing the button waits its turn.");
+  assert.equal(turnsLine("break-in"), "Taking turns: Break in. Pressing the button cuts into hands-free talk.");
+});
+
+test("saving Taking turns says what it set, by name", () => {
+  assert.equal(plain(turnsSetText("kitchen", "line-up")), "Set kitchen's Taking turns to Line up. Its Radios show it at once.");
+  assert.deepEqual(turnsSetText("kitchen", "break-in")[1], { name: "kitchen" });
+});
+
+test("the record says whose Taking turns was set, and to what", () => {
+  assert.equal(changeText(change("turns changed", "kitchen", { from: "break-in", turns: "line-up" })), "set kitchen's Taking turns to Line up");
+  assert.equal(changeText(change("turns changed", "kitchen", { from: "line-up", turns: "break-in" })), "set kitchen's Taking turns to Break in");
+  assert.deepEqual(changeParts(change("turns changed", "kitchen", { turns: "line-up" })), ["set ", { name: "kitchen" }, "'s Taking turns to Line up"]);
 });
 
 test("an action the page doesn't know yet is still shown, as the service words it", () => {
