@@ -1,22 +1,23 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=626-card";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=626-card";
-import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=626-card";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=626-card";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=626-card";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=626-card";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=626-card";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=626-card";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=626-card";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=626-card";
-import { onNow, radioFacts, moreToggle } from "./portal.js?v=626-card";
-import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=626-card";
-import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=626-card";
-import { named, drawn, fill } from "../talk/talk-names.js?v=626-card";
-import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=626-card";
-import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=626-card";
-import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=626-card";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=633-logout";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=633-logout";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=633-logout";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=633-logout";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=633-logout";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=633-logout";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=633-logout";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=633-logout";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=633-logout";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=633-logout";
+import { onNow, radioFacts, moreToggle } from "./portal.js?v=633-logout";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=633-logout";
+import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=633-logout";
+import { signedInHeader } from "./portal.js?v=633-logout";
+import { named, drawn, fill } from "../talk/talk-names.js?v=633-logout";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=633-logout";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=633-logout";
+import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=633-logout";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -1149,11 +1150,24 @@ function offerStart(token, inv) {
   };
 }
 
+/** The header's signed-in part (#633): the Person's email, and Log out, which ends their Access session. */
+function showSignedIn(email) {
+  const header = signedInHeader(email, location.origin);
+  $("who").textContent = header?.who ?? "";
+  $("who").title = header?.who ?? "";
+  $("who").hidden = !header;
+  $("logout").textContent = header?.text ?? "Log out";
+  if (header) $("logout").href = header.href;
+  else $("logout").removeAttribute("href");
+  $("logout").hidden = !header;
+}
+
 async function start(choose = null) {
   try {
     const mine = await api.accounts();
     accounts = mine.list;
     who = mine.who;
+    showSignedIn(who);
     $("beta-link").hidden = mine.steward !== true; // the Beta area, for Stewards only (#331)
   } catch (e) {
     return say(e.message, true);

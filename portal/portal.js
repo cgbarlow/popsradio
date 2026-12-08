@@ -5,9 +5,9 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=626-card";
+import { regionText } from "./region.js?v=633-logout";
 // Radio and Channel names go in the words as {name}, for the page to draw in a <bdi> (#559).
-import { named, nameList } from "../talk/talk-names.js?v=626-card";
+import { named, nameList } from "../talk/talk-names.js?v=633-logout";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -178,6 +178,22 @@ export function quotaText(q, now = new Date()) {
   const time = `${h % 12 || 12}:${String(t.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
   const tomorrow = t.toDateString() !== now.toDateString() ? " tomorrow" : "";
   return `Transcripts paused until ${time}${tomorrow}: ${Math.min(used, q.minutes)} of ${minutesText(q.minutes)} used`;
+}
+
+// Log out (#633): Cloudflare Access's own logout, on the Portal's host. It clears the
+// Access session (its CF_Authorization cookie), then goes back to the Portal, which asks
+// for sign-in again. It signs out no Radio and changes nothing in the Account.
+export const LOGOUT = "/cdn-cgi/access/logout";
+
+/** Where Log out goes: Access's logout, then back to the Portal at `origin`. */
+export function logoutHref(origin) {
+  return `${LOGOUT}?returnTo=${encodeURIComponent(`${origin}/portal/`)}`;
+}
+
+/** The header's signed-in part: who, and Log out; null when no Person is signed in. */
+export function signedInHeader(who, origin) {
+  if (!who || who.startsWith("service:")) return null;
+  return { who, text: "Log out", href: logoutHref(origin) };
 }
 
 // The Account switcher (#337): GET /portal/api/accounts gives {who, list}, each

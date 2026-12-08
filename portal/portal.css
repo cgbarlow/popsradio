@@ -205,6 +205,12 @@ dialog .row { justify-content: flex-end; }
 /* The Beta area (#331): a Steward's way in from the Portal, and the Applications. */
 .portal-nav { display: flex; align-items: center; gap: 14px; font-weight: 700; }
 .portal-nav a { color: var(--ink); }
+/* Who is signed in, and Log out (#633). A long email ends in an ellipsis; its title has it whole. */
+.portal-nav { flex-wrap: wrap; min-width: 0; }
+.portal-nav .who { font-weight: 400; font-size: 0.9rem; color: var(--muted); max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) { .portal-nav { gap: 10px; } .portal-nav .who { max-width: 14ch; } }
+.portal-nav .logout { font-weight: 700; }
+.portal-nav [hidden] { display: none; }
 .applications p { margin: 0; overflow-wrap: anywhere; }
 .applications .email { font: 500 0.9rem "IBM Plex Mono", monospace; }
 

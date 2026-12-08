@@ -15,14 +15,14 @@
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). Every module
      imports the next with this ?v= (#625): node talk/module-versions.mjs portal/index.html <new>. -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=626-card">
-<script type="module" src="/portal/page.js?v=626-card"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=633-logout">
+<script type="module" src="/portal/page.js?v=633-logout"></script>
 </head>
 <body>
 <header class="top">
   <div class="wrap">
     <a class="mark" href="/"><svg viewBox="0 0 64 64" aria-hidden="true"><g class="cap"><path d="M13 44V20a4 4 0 0 1 4-4h30a4 4 0 0 1 4 4v24z" fill="#ea6a1f"/><path d="M13 36h38v8H13z" fill="#b84d10"/></g><rect x="4" y="42" width="56" height="14" rx="2" fill="#1d1d1d"/></svg>Pop's Radio</a>
-    <nav class="portal-nav" aria-label="Portal"><a id="beta-link" href="/portal/beta/" hidden>Beta</a> <span class="tag">Portal</span></nav>
+    <nav class="portal-nav" aria-label="Portal"><a id="beta-link" href="/portal/beta/" hidden>Beta</a> <span class="tag">Portal</span> <span id="who" class="who" hidden></span> <a id="logout" class="logout" hidden>Log out</a></nav>
   </div>
 </header>
 
