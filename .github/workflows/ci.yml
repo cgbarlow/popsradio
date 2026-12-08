@@ -137,7 +137,7 @@ jobs:
       # code (#284), a Channel link joining at once before the microphone is answered and the
       # first press opening it (#521), a paired Radio's Join on the Portal's link (#522), and
       # signed in for a Person (#324), with the Portal's link signing in and joining, and
-      # notifications through Web Push (#482). Before the
+      # notifications through Web Push (#482), and writing a Note (#605). Before the
       # CLOSED check, which suspends the Account these use. About three minutes.
       - name: talk.html end to end (pairing, sign-in, Channel links)
         working-directory: .
@@ -151,6 +151,8 @@ jobs:
           node talk/talk-sign-in-e2e.mjs
           # Notifications through Web Push (#482): its own wrangler dev on 8797, with throwaway VAPID keys.
           node talk/talk-notify-e2e.mjs
+          # Writing and sending a Note (#605): two browsers by name on one Channel.
+          node talk/talk-notes-e2e.mjs
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

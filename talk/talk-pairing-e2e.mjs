@@ -177,6 +177,73 @@ await sleep(500);
 const stats = await evaluate(`JSON.stringify(talkDebug.stats())`);
 log("6. browser while the other talked:", listening, "| player stats:", stats);
 
+// 6a. "change" opens the Channel picker at once, still on the Channel (#623): no confirm, the
+// current Channel selected, a Turn from the other Member still heard, and the space bar
+// starts no Turn. Back (or Escape) goes back to the Channel; another Channel and Join moves to it.
+const name2 = `e2e-${Math.random().toString(36).slice(2, 7)}`;
+const ref2 = await makeChannel(name2);
+await admin(`radios/${added.ref}`, { method: "PATCH", body: JSON.stringify({ channels: [ref, ref2] }) });
+await sleep(2000); // the channels message, and the page's list fetched again
+await evaluate(`window.confirm = () => { window.__confirmed = true; return false; }; true`);
+await evaluate(`document.getElementById("change").click(); true`);
+const picked = await until(`!document.getElementById("setup").hidden && !document.getElementById("back").hidden && document.getElementById("pick").value`, 5000);
+if (await evaluate(`!!window.__confirmed`)) throw new Error("change asked to confirm");
+if (picked !== ref) throw new Error(`the picker has ${picked} selected, not the Channel it's on (${ref})`);
+if (!(await evaluate(`!!talkDebug.radio()`))) throw new Error("change left the Channel before Join");
+const offered = await evaluate(`[...document.getElementById("pick").options].map((o) => o.text).join(", ")`);
+log(`6a. change: the picker at once, no confirm, #${name} selected, still joined | offers`, offered);
+await shot("talk-e2e-change-picker.png");
+// The space bar while the picker shows: no Turn.
+const count = (t) => other.got.filter((m) => m.t === t).length;
+const talkingBefore = count("talking");
+await cdp("Input.dispatchKeyEvent", { type: "keyDown", code: "Space", key: " ", windowsVirtualKeyCode: 32 });
+await sleep(800);
+const stateHeld = await evaluate(`talkDebug.radio().view().state`);
+await cdp("Input.dispatchKeyEvent", { type: "keyUp", code: "Space", key: " ", windowsVirtualKeyCode: 32 });
+if (stateHeld === "TALKING" || count("talking") !== talkingBefore) throw new Error("the space bar started a Turn from the picker");
+// A Turn from the other Member is still heard while the picker shows.
+const grantedBefore = count("granted");
+other.send({ t: "floor" });
+for (let i = 0; i < 50 && count("granted") === grantedBefore; i++) await sleep(50);
+if (count("granted") === grantedBefore) throw new Error("the other Member wasn't granted the Floor");
+for (let seq = 0; seq < 25; seq++) {
+  other.ws.send(pcmFrame(joined.you, 0, seq, new Int16Array(320).fill(1000)));
+  await sleep(20);
+}
+const heardInPicker = await evaluate(`talkDebug.radio().view().state`);
+other.send({ t: "end" });
+await sleep(500);
+if (heardInPicker !== "LISTENING") throw new Error(`a Turn while the picker showed wasn't heard: ${heardInPicker}`);
+log("   space bar held in the picker:", stateHeld, "(no Turn) | the other Member's Turn meanwhile:", heardInPicker);
+// Back: on the Channel, still joined, with no new connection.
+const socketsBefore = await evaluate(`__sockets`);
+await evaluate(`document.getElementById("back").click(); true`);
+await until(`!document.getElementById("radio").hidden && document.getElementById("word").textContent === "READY"`, 3000);
+if ((await evaluate(`__sockets`)) !== socketsBefore) throw new Error("Back made a new connection");
+log("   Back: on", await evaluate(`document.getElementById("where").textContent`), "| no new connection");
+// Escape closes it too.
+await evaluate(`document.getElementById("change").click(); true`);
+await until(`!document.getElementById("setup").hidden`, 3000);
+await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+await until(`!document.getElementById("radio").hidden && !!talkDebug.radio()`, 3000);
+if ((await evaluate(`__sockets`)) !== socketsBefore) throw new Error("Escape made a new connection");
+log("   Escape: back on the Channel");
+// Another Channel picked, and Join: leaves this one and joins that one.
+await evaluate(`document.getElementById("change").click(); true`);
+await until(`!document.getElementById("setup").hidden`, 3000);
+await evaluate(`document.getElementById("pick").value = ${JSON.stringify(ref2)}; document.getElementById("setup").requestSubmit(); true`);
+await until(`document.getElementById("word").textContent === "READY" && document.getElementById("where").textContent.includes(${JSON.stringify(`#${name2}`)})`, 10000);
+const left = await other.waitFor((m) => m.t === "member" && m.present === false, 5000);
+if (!left) throw new Error("Join on another Channel didn't leave the first");
+log("   picked", name2, "and Join:", await evaluate(`document.getElementById("where").textContent`), "| the other Member saw it leave");
+// And back to the first Channel, for the steps that follow.
+await evaluate(`document.getElementById("change").click(); true`);
+await until(`!document.getElementById("setup").hidden`, 3000);
+await evaluate(`document.getElementById("pick").value = ${JSON.stringify(ref)}; document.getElementById("setup").requestSubmit(); true`);
+await until(`document.getElementById("word").textContent === "READY" && document.getElementById("where").textContent.includes(${JSON.stringify(`#${name} `)})`, 10000);
+log("   and back on", await evaluate(`document.getElementById("where").textContent`));
+
 // 6b. A paired Radio on the Portal's link to a Channel it isn't a Member of (#527): the
 // picker, and Join joins the Channel picked, with no sign-in. Two Join taps make one connection.
 const other2 = `e2e-${Math.random().toString(36).slice(2, 7)}`;
