@@ -28,7 +28,7 @@ const { Channel } = await import("../src/channel.ts");
  * again more than 500 ms after their Turn: for tests of something else that take the Floor
  * again at once. test/frame-limits.test.mjs tests the hold-off itself, with its own clock.
  */
-export const pastHoldOff = (ch) => void (ch.lastTalker = null);
+export const pastHoldOff = (ch) => void (ch.holds = []);
 
 function socket() {
   return {
