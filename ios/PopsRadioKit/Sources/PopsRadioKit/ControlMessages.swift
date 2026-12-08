@@ -323,6 +323,9 @@ public enum RadioMessage: Hashable, Sendable {
     /// A Note the Member typed (RFC 0011; docs/protocol.md, "Notes"), made one line and at most
     /// 500 characters by `NoteSender` before it is sent.
     case note(text: String)
+    /// The person switched to OPEN or carried on (`on` true); or back to PUSH, a pause, or the
+    /// app leaving the screen (`on` false) (RFC 0012; docs/protocol.md, "Open Mode").
+    case open(on: Bool)
 
     /// The WebSocket text message to send.
     public var text: String {
@@ -331,6 +334,7 @@ public enum RadioMessage: Hashable, Sendable {
         case .end: return #"{"t":"end"}"#
         case .privateMode(let on): return #"{"t":"private","on":\#(on)}"#
         case .ping: return #"{"t":"ping"}"#
+        case .open(let on): return #"{"t":"open","on":\#(on)}"#
         case .note(let text):
             // The words are the Member's: JSONEncoder escapes them, `t` first.
             let encoder = JSONEncoder()
@@ -524,6 +528,7 @@ extension RadioMessage: Decodable {
         case "private": self = .privateMode(on: try c.decode(Bool.self, forKey: .on))
         case "ping": self = .ping
         case "note": self = .note(text: try c.decode(String.self, forKey: .text))
+        case "open": self = .open(on: try c.decode(Bool.self, forKey: .on))
         case let t:
             throw DecodingError.dataCorruptedError(forKey: .t, in: c, debugDescription: "not a Radio message: \(t)")
         }

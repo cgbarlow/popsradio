@@ -15,6 +15,10 @@ import PopsRadioKit
 ///
 /// For Notes (#610): POPSRADIO_TEST_SEND_NOTE=<words> types them in the note field 2 s after
 /// joining and sends them, as Return does, through the service like any Note.
+///
+/// For open mode (#661): POPSRADIO_TEST_OPEN=<after>:<for> moves the PUSH / OPEN switch to OPEN
+/// that long after joining, and back to PUSH that long later (0 leaves it at OPEN). The tone
+/// then comes and goes, 3 s quiet and 2 s on, so the voice detection hears speech in it.
 @MainActor
 final class TestTurn {
     let seconds: Double?
@@ -24,17 +28,21 @@ final class TestTurn {
     /// Each press: seconds after joining, and how long it's held.
     let presses: [(after: Double, hold: Double)]
     let offlinePress: Double?
+    /// The switch to OPEN this long after joining, and back to PUSH `hold` later (never if 0).
+    let open: (after: Double, hold: Double)?
     private var done = false
     private var offlineDone = false
 
     private init(seconds: Double?, after: Double, tapPrivate: Double?, note: String?,
-                 presses: [(after: Double, hold: Double)], offlinePress: Double?) {
+                 presses: [(after: Double, hold: Double)], offlinePress: Double?,
+                 open: (after: Double, hold: Double)?) {
         self.seconds = seconds
         self.after = after
         self.tapPrivate = tapPrivate
         self.note = note
         self.presses = presses
         self.offlinePress = offlinePress
+        self.open = open
     }
 
     static func fromEnvironment() -> TestTurn? {
@@ -49,9 +57,11 @@ final class TestTurn {
                 return p.count == 2 ? (after: p[0], hold: p[1]) : nil
             }
         let offline = seconds("POPSRADIO_TEST_PRESS_OFFLINE")
-        if turn != nil || tap != nil || note != nil || !presses.isEmpty || offline != nil {
+        let o = (env["POPSRADIO_TEST_OPEN"] ?? "").split(separator: ":").compactMap { Double($0) }
+        let open = o.count == 2 ? (after: o[0], hold: o[1]) : nil
+        if turn != nil || tap != nil || note != nil || !presses.isEmpty || offline != nil || open != nil {
             return TestTurn(seconds: turn, after: seconds("POPSRADIO_TEST_TURN_AFTER") ?? 1, tapPrivate: tap,
-                            note: note, presses: presses, offlinePress: offline)
+                            note: note, presses: presses, offlinePress: offline, open: open)
         }
         #endif
         return nil
@@ -88,6 +98,7 @@ final class TestTurn {
 
     func begin(press: @escaping @MainActor () -> Void, release: @escaping @MainActor () -> Void,
                togglePrivate: @escaping @MainActor () -> Void,
+               setOpen: @escaping @MainActor (Bool) -> Void,
                note write: @escaping @MainActor (String) -> Void) {
         guard !done else { return }
         done = true
@@ -106,6 +117,17 @@ final class TestTurn {
         for p in presses {
             NSLog("PopsRadio: test: a press %.1f s after joining, held %.1f s", p.after, p.hold)
             hold(after: p.after, for: p.hold, press: press, release: release)
+        }
+        if let open {
+            NSLog("PopsRadio: test: the switch to OPEN %.1f s after joining", open.after)
+            DispatchQueue.main.asyncAfter(deadline: .now() + open.after) {
+                MainActor.assumeIsolated { setOpen(true) }
+            }
+            if open.hold > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + open.after + open.hold) {
+                    MainActor.assumeIsolated { setOpen(false) }
+                }
+            }
         }
         if let tapPrivate {
             DispatchQueue.main.asyncAfter(deadline: .now() + tapPrivate) {

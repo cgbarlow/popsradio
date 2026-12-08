@@ -13,12 +13,27 @@ public final class ToneCapture: AudioCapture {
     private var timer: SessionTimer?
     private var startedAt: TimeInterval = 0
     private var delivered = 0
+    /// Silence for `quiet` seconds, then the tone for `on`, over and over; nil for the tone throughout.
+    private let pulse: (quiet: TimeInterval, on: TimeInterval)?
 
     /// `startUp` is how long it waits before its first sample, as a microphone takes to open.
-    public init(clock: SessionClock, now: @escaping () -> TimeInterval, startUp: TimeInterval = 0.1) {
+    /// With `pulse`, it is a person speaking now and then, for open mode's voice detection (#661):
+    /// a steady tone is the noise floor, never speech.
+    public init(clock: SessionClock, now: @escaping () -> TimeInterval, startUp: TimeInterval = 0.1,
+                pulse: (quiet: TimeInterval, on: TimeInterval)? = nil) {
         self.clock = clock
         self.now = now
         self.startUp = startUp
+        self.pulse = pulse
+    }
+
+    /// Sample `n`, counted from the start.
+    private func sample(_ n: Int) -> Int16 {
+        if let pulse {
+            let period = Int((pulse.quiet + pulse.on) * Self.sampleRate)
+            if n % period < Int(pulse.quiet * Self.sampleRate) { return 0 }
+        }
+        return Int16(16_000 * sin(2 * Double.pi * Self.hertz / Self.sampleRate * Double(n)))
     }
 
     public func start(_ samples: @escaping ([Int16]) -> Void) {
@@ -38,8 +53,7 @@ public final class ToneCapture: AudioCapture {
             guard let self else { return }
             let due = Int(((self.now() - self.startedAt) * Self.sampleRate).rounded(.down))
             if due > self.delivered {
-                let step = 2 * Double.pi * Self.hertz / Self.sampleRate
-                deliver((self.delivered..<due).map { Int16(16_000 * sin(step * Double($0))) })
+                deliver((self.delivered..<due).map(self.sample))
                 self.delivered = due
             }
             self.tick(after: 0.02, deliver)

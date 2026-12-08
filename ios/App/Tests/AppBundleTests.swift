@@ -17,7 +17,7 @@ final class AppBundleTests: XCTestCase {
     func testItSaysWhyItWantsTheMicrophone() {
         XCTAssertEqual(
             infoValue("NSMicrophoneUsageDescription"),
-            "Pop's Radio uses the microphone while you hold the talk button, to send your voice to the Channel."
+            "Pop's Radio uses the microphone while you hold the talk button, or while its switch is at OPEN, to send your voice to the Channel."
         )
     }
 }
