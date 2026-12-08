@@ -31,24 +31,24 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio, STATES } from "./talk-radio.js";
-import { createPlayer } from "./talk-player.js";
-import { openMic } from "./talk-mic.js";
-import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js";
-import { mergeLines, timeOf, who } from "./talk-log.js";
-import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js";
-import { safeBase, CODEC_PCM } from "./talk-wire.js";
-import { privateChip } from "./talk-private.js";
-import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js";
-import { opusCodecs } from "./talk-opus.js";
-import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js";
-import { browserModel } from "./talk-model.js";
-import { idbStore } from "./talk-key.js";
-import { qrSvg } from "./talk-qr.js";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark } from "./talk-press.js";
-import { Notifier } from "./talk-notify.js";
-import { named, fill } from "./talk-names.js";
+import { Radio, STATES } from "./talk-radio.js?v=604";
+import { createPlayer } from "./talk-player.js?v=604";
+import { openMic } from "./talk-mic.js?v=604";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=604";
+import { mergeLines, timeOf, who } from "./talk-log.js?v=604";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=604";
+import { safeBase, CODEC_PCM } from "./talk-wire.js?v=604";
+import { privateChip } from "./talk-private.js?v=604";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=604";
+import { opusCodecs } from "./talk-opus.js?v=604";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=604";
+import { browserModel } from "./talk-model.js?v=604";
+import { idbStore } from "./talk-key.js?v=604";
+import { qrSvg } from "./talk-qr.js?v=604";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=604";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark } from "./talk-press.js?v=604";
+import { Notifier } from "./talk-notify.js?v=604";
+import { named, fill } from "./talk-names.js?v=604";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -337,9 +337,9 @@ let pairing = null;
 // The service worker sits at the site's root, beside this page, and its scope "talk" covers
 // talk.html and nothing else on the site. It reads the Radio's key and the notify state from
 // IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
-// Its ?v= is this script's, so the bump in talk.html updates it too.
+// Its ?v= is talk.html's, as every module's is (#625): node talk/module-versions.mjs bumps it.
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const SW_URL = new URL(`../talk-sw.js${new URL(import.meta.url).search}`, import.meta.url);
+const SW_URL = new URL("../talk-sw.js?v=604", import.meta.url);
 const notifier = canNotify
   ? new Notifier({
     service,

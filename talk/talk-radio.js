@@ -49,10 +49,10 @@
 // most once a minute. Joined by reference, it asks for the list instead (onListStale("closed"),
 // or "press"), and joins again when the page calls radio.reopen().
 
-import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js";
-import { Turn } from "./talk-turn.js";
-import { keptList } from "./talk-transcript.js";
-import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js";
+import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=604";
+import { Turn } from "./talk-turn.js?v=604";
+import { keptList } from "./talk-transcript.js?v=604";
+import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=604";
 
 export const STATES = {
   CONNECTING: "CONNECTING",

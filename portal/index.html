@@ -12,7 +12,8 @@
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,800;1,9..144,600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
 <!-- The Portal (#205), behind Cloudflare Access on /portal. It uses the admin API at
      /portal/api/channels, at this origin, behind the same sign-in.
-     ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
+     ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). Every module
+     imports the next with this ?v= (#625): node talk/module-versions.mjs portal/index.html <new>. -->
 <link rel="stylesheet" href="/site.css">
 <link rel="stylesheet" href="/portal/portal.css?v=626-card">
 <script type="module" src="/portal/page.js?v=626-card"></script>
