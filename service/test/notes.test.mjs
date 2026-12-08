@@ -1,7 +1,7 @@
 // Notes (RFC 0011, #602; protocol "Notes"): words a Member types and sends to its Channel
 // as {"t":"note","text":...}. The Channel makes them one line, drops the ones it must, sends
 // each to every Member as `note`, and keeps it beside the Transcripts with `"note":true`,
-// unless the Channel is Private. Pushes and `elsewhere` for a Note are #603's.
+// unless the Channel is Private. Pushes and `elsewhere` for a Note: test/note-pushes.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { channel } from "./fake-channel.mjs";

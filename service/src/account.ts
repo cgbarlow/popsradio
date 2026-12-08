@@ -571,9 +571,10 @@ export class Account extends DurableObject<Env> {
    * Radio `on` the Channel now or to the `talker`'s Radio. Only kinds this deployment can
    * send (`ready`) are chosen, counted against a Radio's 20 a minute, and start its quiet
    * timer; the others are only counted in `unready`, by kind, for the log. Past 20 a minute
-   * to a Radio, its push is dropped.
+   * to a Radio, its push is dropped. `note`: the event is a Note's (RFC 0011), which goes to
+   * `turns` and `words` tokens and never a `wake` one (push-rules.ts wants()).
    */
-  pushTargets(event: PushEvent, channel: string, on: string[], talker: string | null, ready: PushKind[]): { targets: { target: KeptPush; quiet: boolean }[]; unready: Partial<Record<PushKind, number>> } {
+  pushTargets(event: PushEvent, channel: string, on: string[], talker: string | null, ready: PushKind[], note = false): { targets: { target: KeptPush; quiet: boolean }[]; unready: Partial<Record<PushKind, number>> } {
     const targets: { target: KeptPush; quiet: boolean }[] = [];
     const unready: Partial<Record<PushKind, number>> = {};
     if (this.closed()) return { targets, unready }; // no push while the Account is closed (#447)
@@ -583,7 +584,7 @@ export class Account extends DurableObject<Env> {
     if (talker !== null) skip.add(talker);
     const woken = new Set(all.filter((t) => familyOf(t.kind) === "wake" && t.ref === channel).map((t) => t.radio));
     for (const target of all) {
-      if (skip.has(target.radio) || !wants(target, event, channel, woken)) continue;
+      if (skip.has(target.radio) || !wants(target, event, channel, woken, note)) continue;
       if (!ready.includes(target.kind)) {
         unready[target.kind] = (unready[target.kind] ?? 0) + 1;
         continue;
