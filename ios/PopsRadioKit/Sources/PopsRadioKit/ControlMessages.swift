@@ -5,14 +5,37 @@ import Foundation
 // type without the fields it needs is ignored too, and never crashes (as the R1 since
 // #384): decoding always returns a value, and `.ignored` says why for the log.
 
-/// A Member on the Channel: its sender id and name.
+/// A Member on the Channel: its sender id and name, and whether it is open (RFC 0012).
 public struct Member: Hashable, Sendable, Codable {
     public var id: UInt16
     public var name: String
+    /// Open: its microphone takes Turns by voice (docs/protocol.md, "Open Mode"). Only `joined`
+    /// says so; a Member that comes on the Channel is never open yet.
+    public var open: Bool
 
-    public init(id: UInt16, name: String) {
+    public init(id: UInt16, name: String, open: Bool = false) {
         self.id = id
         self.name = name
+        self.open = open
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, open
+    }
+
+    /// Needs `id` and `name`. `open` counts only as `true`: absent, or anything else, is not open.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(UInt16.self, forKey: .id), name: try c.decode(String.self, forKey: .name),
+                  open: (try? c.decode(Bool.self, forKey: .open)) == true)
+    }
+
+    /// `open` is present, and `true`, only for a Member that is open.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        if open { try c.encode(true, forKey: .open) }
     }
 }
 
@@ -160,6 +183,8 @@ public struct Elsewhere: Hashable, Sendable {
 /// still ends the Turn.
 public enum EndReason: Hashable, Sendable {
     case end, silence, limit, left
+    /// An open Turn gave way to a pressed button (docs/protocol.md, "Open Turns"; RFC 0012).
+    case yield
     case other(String)
 
     public init(rawValue: String) {
@@ -168,6 +193,7 @@ public enum EndReason: Hashable, Sendable {
         case "silence": self = .silence
         case "limit": self = .limit
         case "left": self = .left
+        case "yield": self = .yield
         default: self = .other(rawValue)
         }
     }
@@ -178,6 +204,7 @@ public enum EndReason: Hashable, Sendable {
         case .silence: return "silence"
         case .limit: return "limit"
         case .left: return "left"
+        case .yield: return "yield"
         case .other(let r): return r
         }
     }
@@ -224,6 +251,9 @@ public enum ServiceMessage: Hashable, Sendable {
     case replay(Replay)
     /// A Turn on another Channel of the Radio's list, told over this connection (RFC 0009).
     case elsewhere(Elsewhere)
+    /// `who` went open (`on`) or stopped being open (RFC 0012). For this Radio's own sender id,
+    /// it is the receipt for its own `open`.
+    case open(who: UInt16, on: Bool)
     case pong
     /// Not a message this Radio acts on.
     case ignored(Ignored)
@@ -260,6 +290,7 @@ public enum ServiceMessage: Hashable, Sendable {
         case .paused: return "paused"
         case .replay: return "replay"
         case .elsewhere: return "elsewhere"
+        case .open: return "open"
         case .pong: return "pong"
         case .ignored: return nil
         }
@@ -393,6 +424,8 @@ extension ServiceMessage: Codable {
                 at: try? c.decode(Int64.self, forKey: .at),
                 text: try? c.decode(String.self, forKey: .text),
                 quiet: try? c.decode(Bool.self, forKey: .quiet)))
+        case "open":
+            self = .open(who: try who(), on: try c.decode(Bool.self, forKey: .on))
         case "pong":
             self = .pong
         default:
@@ -452,6 +485,9 @@ extension ServiceMessage: Codable {
             try c.encodeIfPresent(e.at, forKey: .at)
             try c.encodeIfPresent(e.text, forKey: .text)
             try c.encodeIfPresent(e.quiet, forKey: .quiet)
+        case .open(let who, let on):
+            try c.encode(who, forKey: .who)
+            try c.encode(on, forKey: .on)
         case .granted, .channels, .pong, .ignored:
             break
         }

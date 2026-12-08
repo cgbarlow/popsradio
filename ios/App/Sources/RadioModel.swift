@@ -24,6 +24,10 @@ final class RadioModel: ObservableObject {
     @Published private(set) var route: Route = .channels
     @Published private(set) var screen: ChannelSession.Screen = .connecting
     @Published private(set) var members: [Member] = []
+    /// READY's line while another Member is open (RFC 0012): "Pop is open", or nil.
+    @Published private(set) var openReadyLine: String?
+    /// "Pop opened the Channel" or "Pop closed the Channel" for 5 s, or nil.
+    @Published private(set) var openLine: String?
     @Published private(set) var settings: RadioSettings
     /// The Floor's screen over READY while talking (#300), or nil for the Channel's own.
     @Published private(set) var talk: TalkScreen?
@@ -379,6 +383,13 @@ final class RadioModel: ObservableObject {
         let accountClosed = route == .channels && channelsController?.state == .closed
         screen = accountClosed ? .closed(.accountClosed) : session?.screen ?? .connecting
         members = session?.members ?? []
+        // Another Member open (docs/client-behaviour.md, "Open mode"); CI follows it in the log.
+        let ready = OpenMembers.readyLine(members, you: session?.you)
+        if ready != openReadyLine { AppLog.line("Open: \(ready ?? "nobody")") }
+        openReadyLine = ready
+        let notice = session?.openLine
+        if notice != openLine, let notice { AppLog.line(notice) }
+        openLine = notice
         talk = talkController?.screen
         listeningTo = screen == .ready ? playback.talker.map(name(of:)) : nil
         let shown = testState ?? RadioState.of(channel: screen, talk: talk, listeningTo: listeningTo)
