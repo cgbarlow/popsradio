@@ -698,6 +698,18 @@ export class Channel extends DurableObject<Env> {
       .filter((r): r is string => r !== undefined);
   }
 
+  /**
+   * The references of the paired Radios open on the Channel now (RFC 0012, #650), for the
+   * Portal's Members: read from each connection's own `open`, so nothing more is kept.
+   */
+  async radiosOpen(): Promise<string[]> {
+    return this.openSockets()
+      .map((ws) => attachmentOf(ws))
+      .filter((a) => a?.open === true)
+      .map((a) => a!.radio)
+      .filter((r): r is string => r !== undefined);
+  }
+
   /** When each paired Radio last took a Turn or sent a Note here (#636), by its reference: for the Portal's Members. */
   async lastUsed(): Promise<LastUsed> {
     return (await this.ctx.storage.get<LastUsed>(LAST_KEY)) ?? {};

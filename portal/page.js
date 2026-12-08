@@ -1,25 +1,25 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=636-last-used";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=636-last-used";
-import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=636-last-used";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=636-last-used";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=636-last-used";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=636-last-used";
-import { membersByLast, lastUsedText } from "./portal.js?v=636-last-used";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=636-last-used";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=636-last-used";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=636-last-used";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=636-last-used";
-import { onNow, radioFacts, moreToggle } from "./portal.js?v=636-last-used";
-import { mayTakeOff, takeOffConfirm, tookOffText } from "./take-off.js?v=636-last-used";
-import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=636-last-used";
-import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=636-last-used";
-import { signedInHeader } from "./portal.js?v=636-last-used";
-import { named, drawn, fill } from "../talk/talk-names.js?v=636-last-used";
-import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=636-last-used";
-import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=636-last-used";
-import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=636-last-used";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=650-open";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=650-open";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=650-open";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=650-open";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=650-open";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=650-open";
+import { membersByLast, lastUsedText, presenceParts } from "./portal.js?v=650-open";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=650-open";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=650-open";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=650-open";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=650-open";
+import { onNow, radioFacts, moreToggle } from "./portal.js?v=650-open";
+import { mayTakeOff, takeOffConfirm, tookOffText } from "./take-off.js?v=650-open";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=650-open";
+import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=650-open";
+import { signedInHeader } from "./portal.js?v=650-open";
+import { named, drawn, fill } from "../talk/talk-names.js?v=650-open";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=650-open";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=650-open";
+import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=650-open";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -194,7 +194,7 @@ function membersBlock(c) {
     const ul = el("ul", { className: "member-list" },
       ...membersByLast(list).map((m) => el("li", {},
         el("bdi", { className: "radio-name", textContent: m.name }),
-        el("span", { className: `presence${m.on ? " on" : ""}`, textContent: m.on ? "on now" : "not on now" }),
+        presence(m),
         // When it last used the Channel (#636), and a linked Radio's Person (#340), whose
         // Channels it has: one line of small words, under the name on a phone.
         el("span", { className: "member-meta" }, lastUsed(m),
@@ -214,6 +214,16 @@ function membersBlock(c) {
     block.append(el("div", { className: "row add-member" }, select, add));
   }
   return block;
+}
+
+/** "on now", and "· OPEN" in red while the Radio is open on the Channel (#650). */
+function presence(m) {
+  const [now, open] = presenceParts(m);
+  // Two pieces that each stay whole, so on a narrow phone "· OPEN" goes under "on now"
+  // rather than squeezing the name.
+  const span = el("span", { className: `presence${m.on ? " on" : ""}` }, el("span", { className: "now", textContent: now }));
+  if (open) span.append(" ", el("span", { className: "open" }, "· ", el("strong", { className: "open-now", textContent: open })));
+  return span;
 }
 
 /** A Member's Remove… (#635), for Owners and Admins: asks once, then takes it off the Channel; a linked Radio is unlinked first. */

@@ -5,9 +5,9 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=636-last-used";
+import { regionText } from "./region.js?v=650-open";
 // Radio and Channel names go in the words as {name}, for the page to draw in a <bdi> (#559).
-import { named, nameList } from "../talk/talk-names.js?v=636-last-used";
+import { named, nameList } from "../talk/talk-names.js?v=650-open";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -739,6 +739,15 @@ export function membersText(members) {
   if (n === 1) return on ? "1 Radio, on it now." : "1 Radio, not on it now.";
   const now = on === 0 ? "none" : on === n ? (n === 2 ? "both" : "all") : String(on);
   return `${n} Radios, ${now} on it now.`;
+}
+
+/**
+ * A Member's presence on its row (#650): "on now", with "OPEN" beside it while the Radio is
+ * open on the Channel (RFC 0012), as the Radios show it. Only shown: the Portal can't open or close one.
+ */
+export function presenceParts(member) {
+  if (!member.on) return ["not on now"];
+  return member.open === true ? ["on now", "OPEN"] : ["on now"];
 }
 
 // Each Member carries `last` (#636): when it last took a Turn or sent a Note on the Channel,

@@ -10,7 +10,7 @@ import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from 
 import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js";
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
 import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
-import { membersByLast, lastUsedText } from "./portal.js";
+import { membersByLast, lastUsedText, presenceParts } from "./portal.js";
 import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
 import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText, onNow, kindText, radioFacts, moreToggle } from "./portal.js";
 import { plain } from "../talk/talk-names.js";
@@ -541,6 +541,14 @@ test("a Channel's Members by when each last used it (#636): newest first, then t
   assert.deepEqual(membersByLast(given).map((r) => r.name), ["R1 A", "chrome", "Puck", "Attic", "browser", "R1 B"]);
   assert.equal(given[0].name, "R1 B", "the list given is left as it was");
   assert.deepEqual(membersByLast([]), []);
+});
+
+test("a Member's presence (#650): OPEN, beside on now, only while it is on and open", () => {
+  assert.deepEqual(presenceParts({ on: false, open: false }), ["not on now"]);
+  assert.deepEqual(presenceParts({ on: true, open: false }), ["on now"]);
+  assert.deepEqual(presenceParts({ on: true, open: true }), ["on now", "OPEN"]);
+  assert.deepEqual(presenceParts({ on: false, open: true }), ["not on now"], "never OPEN when not on");
+  assert.deepEqual(presenceParts({ on: true }), ["on now"], "a service without `open` yet");
 });
 
 test("a Member's last use in words, in the Portal's date style (#636)", () => {
