@@ -287,6 +287,7 @@ export class Radio {
     if (has(A.FLUSH_PREROLL)) {
       const t = this.openTurn;
       if (t) {
+        this.note = ""; // the words said on going open have been read by now
         const out = t.granted();
         this.prerollSent = out.filter((x) => x instanceof Uint8Array).length;
         this.#send(out);
@@ -658,7 +659,10 @@ export class Radio {
       case "talking":
         this.talker = m.who;
         this.framesHeard = 0;
-        if (m.who !== this.you) this.#openEvent(OPEN_EV.OTHER_TALKING);
+        if (m.who !== this.you) {
+          if (this.openMachine.switchOn) this.note = ""; // LISTENING shows the Talker, not the words said on going open
+          this.#openEvent(OPEN_EV.OTHER_TALKING); // kept at PUSH too, so going open mid-Turn waits for it
+        }
         break;
       case "end":
         if (m.who === this.you) {
