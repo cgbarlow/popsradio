@@ -697,7 +697,10 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         setPadding(0, dp(4), dp(8), 0)
     }
 
-    /** One Transcript as "7:51 **Pop:** Dinner's at six", the time small and faint; the newest larger and brighter. */
+    /**
+     * One Transcript as "7:51 **Pop:** Dinner's at six", or a Note as "7:52 **✎ Bob:** On my way"
+     * (#606), the time small and faint; the newest larger and brighter. The words are plain text.
+     */
     private fun transcriptRow(t: Transcript, newest: Boolean) = TextView(this).apply {
         text = SpannableStringBuilder().apply {
             t.at?.let { at ->
@@ -708,7 +711,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             }
             val from = length
             append(t.line(radio.known))
-            setSpan(StyleSpan(Typeface.BOLD), from, from + t.name(radio.known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(StyleSpan(Typeface.BOLD), from, from + t.byline(radio.known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         textSize = if (newest) 20f else 16f
         setTextColor(if (newest) ink() else ink(0xCC))

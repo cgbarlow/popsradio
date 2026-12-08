@@ -19,6 +19,7 @@ import kotlin.random.Random
  * | First Frame of someone else's Turn   | [kerchunk] (a faint click)  |
  * | `end` of someone else's Turn         | [roger] (beep, squelch tail)|
  * | `private`: the mode changed (#124)   | [chime] (two notes)         |
+ * | Another Member's Note, READY (#606)  | [notice] (two soft notes)   |
  *
  * Not in the protocol's table: [tick], played when the wheel changes Channel (#57),
  * because the R1's wheel turns smoothly with nothing to feel.
@@ -127,6 +128,28 @@ object Sounds {
     private fun chimeNote(hz: Double) = render(DoubleArray(samples(CHIME_NOTE_MS)) { i ->
         CHIME_LEVEL * sin(2 * PI * hz * i / RATE) * exp(-(i.toDouble() / RATE) / 0.08)
     }, fadeMs = 10.0)
+
+    /** The notice tone's notes: the puck's (core/sounds.h) and the R1's `ElsewhereLine.notice`. */
+    const val NOTICE_LOW_HZ = 784.0
+    const val NOTICE_HIGH_HZ = 1_047.0
+    const val NOTICE_NOTE_MS = 90
+    const val NOTICE_GAP_MS = 40
+
+    /**
+     * The notice tone (docs/client-behaviour.md, Notifications and Notes, #606): a short soft
+     * two-note chime, rising a fourth, 90 ms each, 40 ms apart, at the mode chime's quiet level.
+     * Made sample for sample as the R1's `ElsewhereLine.notice`, which #608 can move here.
+     */
+    fun notice(): ShortArray {
+        val note = samples(NOTICE_NOTE_MS)
+        val fade = RATE * 5 / 1000
+        fun tone(hz: Double) = ShortArray(note) { i ->
+            val edge = minOf(i, note - 1 - i)
+            val gain = if (edge >= fade) 1.0 else 0.5 - 0.5 * cos(PI * edge / fade)
+            (CHIME_LEVEL * gain * sin(2 * PI * hz * i / RATE) * PEAK).toInt().toShort()
+        }
+        return join(tone(NOTICE_LOW_HZ), silence(NOTICE_GAP_MS), tone(NOTICE_HIGH_HZ))
+    }
 
     /** Samples as signed 16-bit little-endian bytes, for an AudioTrack or a Frame. */
     fun toBytes(s: ShortArray): ByteArray = PreRollBuffer.toLittleEndian(s, s.size)

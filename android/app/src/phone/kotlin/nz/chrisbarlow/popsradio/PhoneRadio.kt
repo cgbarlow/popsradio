@@ -738,6 +738,16 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         screen?.transcripts(smooth = true)
     }
 
+    // A Note (#606, docs/client-behaviour.md "Notes"): a row among the Transcripts, placed by
+    // its `at`. Another Member's plays the notice tone once, only while READY, so it never goes
+    // out in a Turn being sent or over one being heard; our own plays nothing.
+    override fun onNote(n: Transcript) {
+        Log.i(TAG, "Note from ${n.who}: ${n.line(known)}")
+        transcripts.add(n)
+        screen?.transcripts(smooth = true)
+        if (n.chimes(you, shown)) cues.play(CuePlayer.Cue.NOTICE)
+    }
+
     override fun onTranscripts(list: List<Transcript>) {
         Log.i(TAG, "Transcripts on join: ${list.size}")
         transcripts.replace(list)
