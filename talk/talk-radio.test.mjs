@@ -21,12 +21,13 @@ const reachable = await fetch(BASE).then(() => true, () => false);
 if (reachable) await makeChannel(CH, { base: BASE, token: TOKEN });
 
 const radios = [];
-function make(name) {
+function make(name, more = {}) {
   const heard = [];
   const r = new Radio({
     base: BASE, token: TOKEN, channel: CH, name,
     source: silentSource(),
     sink: { frame: (f) => heard.push(f), end: () => {} },
+    ...more,
   });
   r.heard = heard;
   radios.push(r);
@@ -96,4 +97,26 @@ test("after the connection drops, the Radio reconnects by itself", { skip: !reac
   assert.ok(await until(() => !b.view().members.some((m) => m.name === "Tab A")), "others see it leave");
   assert.ok(await until(() => a.view().state === STATES.READY, 4000), "back to READY after 1 to 2 s");
   assert.ok(await until(() => b.view().members.some((m) => m.name === "Tab A")), "others see it join again");
+});
+
+test("a Note reaches every Member, the sender's as its receipt, and is in the list on joining (#604)", { skip: !reachable }, async () => {
+  const got = { E: [], F: [] };
+  const lists = [];
+  const e = make("Tab E", { onNote: (n) => got.E.push(n) });
+  const f = make("Tab F", { onNote: (n) => got.F.push(n) });
+  assert.ok(await until(() => e.view().state === STATES.READY && f.view().state === STATES.READY && f.view().members.some((m) => m.name === "Tab E")));
+  // Sending is #605: here the Note goes straight onto E's connection.
+  e.ws.send(JSON.stringify({ t: "note", text: "  On   my\nway  " }));
+  assert.ok(await until(() => got.E.length === 1 && got.F.length === 1), "both get the note");
+  assert.equal(got.F[0].name, "Tab E");
+  assert.equal(got.F[0].text, "On my way", "made one line by the service");
+  assert.equal(got.F[0].note, true);
+  assert.equal(got.F[0].tone, true, "another Member's Note, READY: the notice tone");
+  assert.equal(got.E[0].you, true);
+  assert.equal(got.E[0].tone, false, "its own Note plays nothing");
+  assert.equal(got.E[0].at, got.F[0].at);
+  const g = make("Tab G", { onTranscripts: (l) => lists.push(l) });
+  assert.ok(await until(() => lists.length > 0), "G gets the transcripts list");
+  assert.deepEqual(lists[0].find((x) => x.note), { who: e.you, name: "Tab E", text: "On my way", at: got.F[0].at, note: true });
+  g.stop();
 });
