@@ -47,6 +47,13 @@
 // A Channel moved to another region (#415) gets a new object there: the old one hands
 // over what it keeps (keptForMove, then moveOut, which closes its Members so they join
 // again, now at the new one), the new one takes it over, and the old one is erased.
+//
+// It takes Notes (RFC 0011, #602; protocol "Notes"): a Member's `{"t":"note","text":...}`,
+// made one line, needs no Floor and touches none. Each goes to every Member as `note`, and is
+// kept with the Transcripts, under the same keys, as one with `"note":true` and no `spurt`,
+// with an id made as a Turn's is, so the list, /transcripts, the lookup and a move all carry
+// it. On a Private Channel it is sent, and only its id, sender's name and `at` remembered, as
+// a Turn's. The last Notes' times of each connection are kept in its attachment, for the limit.
 
 import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
@@ -98,6 +105,7 @@ interface Attachment extends Member {
   radio?: string;
   seen?: number;
   unsaid?: EndedTurn[];
+  notes?: number[]; // when its Notes in the last minute were sent, oldest first (#602)
 }
 
 interface EndedTurn {
@@ -147,20 +155,38 @@ export interface Transcript {
   at: number; // when the Turn ended, ms since 1970: unique within the Channel
 }
 
-/**
- * A Transcript as storage keeps it: with its Turn's id (#533), when the Channel saw the Turn
- * end, so a lookup finds it for as long as it is kept. Never sent: see wireOf().
- */
-export interface KeptTranscript extends Transcript {
-  turn?: string;
+/** A kept Note (RFC 0011): a `note` message without its `t`, and with `"note":true`. */
+export interface Note {
+  who: number;
+  name: string;
+  text: string;
+  at: number; // when the service got it: unique within the Channel, among Transcripts and Notes
+  note: true;
 }
+
+/** What the Channel lists and keeps under TRANSCRIPT_PREFIX: Transcripts and Notes, in order of `at`. */
+export type Entry = Transcript | Note;
+
+/**
+ * A Transcript or Note as storage keeps it: with its Turn's id (#533), when the Channel saw
+ * the Turn end, or the Note's own, so a lookup finds it for as long as it is kept. Never
+ * sent: see wireOf().
+ */
+export type KeptTranscript = Entry & { turn?: string };
+
+/** The longest Note, in Unicode code points once made one line (RFC 0011). */
+export const NOTE_MOST = 500;
+/** The most Notes one connection may send in a minute; past it they are dropped. */
+export const NOTES_A_MINUTE = 20;
+const NOTE_WINDOW_MS = 60_000;
 
 /** What a lookup of one Turn answers (protocol, "Looking Up a Turn", #533). */
 export interface TurnFound {
   name: string;
   state: "talking" | "ended";
   at?: number; // ended only
-  text?: string; // only with a Transcript
+  text?: string; // only with a Transcript, or a kept Note's words
+  note?: true; // only for a Note (RFC 0011)
 }
 
 /**
@@ -173,6 +199,7 @@ interface RememberedTurn {
   turn: string;
   name: string;
   ended?: number;
+  note?: true; // a Note on a Private Channel (RFC 0011): its `at` is `ended`
 }
 /** How many Turns the Channel remembers. */
 export const TURNS_REMEMBERED = 20;
@@ -206,7 +233,7 @@ const transcriptKey = (at: number) => TRANSCRIPT_PREFIX + String(at).padStart(16
 // Beside each Transcript kept with its Turn's id (#533): that id's key, holding the Transcript's `at`.
 const turnKey = (turn: string) => "turn:" + turn;
 /** A kept Transcript as the wire has it: without its Turn's id. */
-const wireOf = ({ turn: _, ...t }: KeptTranscript): Transcript => t;
+const wireOf = ({ turn: _, ...t }: KeptTranscript): Entry => t;
 
 type EndReason = "end" | "silence" | "limit" | "left";
 
@@ -243,7 +270,7 @@ interface KeptTurn {
 /** What a Channel's object hands over when the Channel moves to another region (#415). */
 export interface KeptForMove {
   private: boolean;
-  transcripts: KeptTranscript[]; // each with its Turn's id, if it has one (#533)
+  transcripts: KeptTranscript[]; // and Notes, each with its Turn's or Note's id, if it has one (#533)
   home: Home | null;
 }
 
@@ -369,6 +396,8 @@ export class Channel extends DurableObject<Env> {
         return;
       case "private":
         return this.onPrivate(me, msg.on);
+      case "note":
+        return this.onNote(ws, me, (msg as { text?: unknown }).text);
       case "ping": // a ping that isn't byte-for-byte {"t":"ping"} reaches here
         send(ws, { t: "pong" });
         return;
@@ -420,7 +449,7 @@ export class Channel extends DurableObject<Env> {
   async turn(id: string): Promise<TurnFound | null> {
     const at = await this.ctx.storage.get<number>(turnKey(id));
     const t = at === undefined ? undefined : await this.ctx.storage.get<KeptTranscript>(transcriptKey(at));
-    if (t?.turn === id) return { name: t.name, state: "ended", at: t.at, text: t.text };
+    if (t?.turn === id) return { name: t.name, state: "ended", at: t.at, text: t.text, ...("note" in t && { note: true as const }) };
     this.forgetOldTurns();
     const r = this.remembered.find((r) => r.turn === id);
     if (this.floor?.turn === id) {
@@ -428,7 +457,7 @@ export class Channel extends DurableObject<Env> {
       const name = r?.name ?? (talker && memberOf(talker)?.name);
       if (name !== undefined) return { name, state: "talking" };
     }
-    return r?.ended !== undefined ? { name: r.name, state: "ended", at: r.ended } : null;
+    return r?.ended !== undefined ? { name: r.name, state: "ended", at: r.ended, ...(r.note && { note: true as const }) } : null;
   }
 
   /** Lets go of the Turns remembered past TURN_REMEMBERED_MS after their `end`. */
@@ -483,8 +512,8 @@ export class Channel extends DurableObject<Env> {
     this.broadcast(pausedMessage(resumes));
   }
 
-  /** Up to 20 kept Transcripts, oldest first: the last ones, or those that ended before `before`. */
-  async transcripts(before?: number): Promise<Transcript[]> {
+  /** Up to 20 kept Transcripts and Notes, oldest first: the last ones, or those before `before`. */
+  async transcripts(before?: number): Promise<Entry[]> {
     const found = await this.ctx.storage.list<KeptTranscript>({
       prefix: TRANSCRIPT_PREFIX,
       end: before === undefined ? undefined : transcriptKey(before),
@@ -536,8 +565,8 @@ export class Channel extends DurableObject<Env> {
     if (kept.home && !(await this.ctx.storage.get(HOME_KEY))) await this.ctx.storage.put(HOME_KEY, kept.home);
     for (const t of kept.transcripts) {
       let at = t.at;
-      let here: Transcript | undefined;
-      while ((here = await this.ctx.storage.get<Transcript>(transcriptKey(at))) !== undefined && !sameWords(here, t)) at++;
+      let here: Entry | undefined;
+      while ((here = await this.ctx.storage.get<Entry>(transcriptKey(at))) !== undefined && !sameWords(here, t)) at++;
       if (here === undefined) await this.keepTranscript({ ...t, at });
     }
   }
@@ -818,6 +847,39 @@ export class Channel extends DurableObject<Env> {
     this.broadcast({ t: "private", on, who: me.id, name: me.name });
   }
 
+  /**
+   * A Member's Note (RFC 0011, protocol "Notes"): made one line, then dropped, telling no one,
+   * if it is not a string, empty, over NOTE_MOST code points, past NOTES_A_MINUTE on this
+   * connection, or the Channel is archived or deleted. Otherwise sent to every Member, the
+   * sender included, and kept with an id unless the Channel is Private, when only its id,
+   * name and `at` are remembered. It never looks at, or waits on, the Floor.
+   */
+  private async onNote(ws: WebSocket, me: Member, raw: unknown): Promise<void> {
+    if (typeof raw !== "string") return;
+    const text = raw.replace(/\s+/g, " ").trim();
+    if (text === "" || [...text].length > NOTE_MOST) return;
+    const now = Date.now();
+    const a = attachmentOf(ws)!;
+    const recent = (a.notes ?? []).filter((t) => now - t < NOTE_WINDOW_MS);
+    if (recent.length >= NOTES_A_MINUTE) return;
+    if (await this.ctx.storage.get(CLOSED_KEY)) return;
+    // Counted before anything else waits, so two Notes at once can't both take the last place.
+    ws.serializeAttachment({ ...attachmentOf(ws)!, notes: [...recent, now] } satisfies Attachment);
+    let at = now;
+    // `at` is the key, so it must be free, among Transcripts and Notes: nothing kept is written over.
+    while ((await this.ctx.storage.get(transcriptKey(at))) !== undefined) at++;
+    const id = newTurnId();
+    const kept: Note = { who: me.id, name: me.name, text, at, note: true };
+    if (await this.isPrivate()) {
+      this.forgetOldTurns();
+      this.remembered = [...this.remembered, { turn: id, name: me.name, ended: at, note: true as const }].slice(-TURNS_REMEMBERED);
+    } else {
+      await this.keepTranscript({ ...kept, turn: id });
+    }
+    const { note: _, ...said } = kept;
+    this.broadcast({ t: "note", ...said });
+  }
+
   private onFrame(ws: WebSocket, me: Member, frame: ArrayBuffer): void {
     const header = readHeader(frame);
     // Dropped silently: short, oversized or wrong-version frames, frames claiming
@@ -974,8 +1036,12 @@ export class Channel extends DurableObject<Env> {
   }
 }
 
-/** Whether two kept Transcripts are the same Turn's words, wherever each is kept. */
-function sameWords(a: Transcript, b: Transcript): boolean {
+/**
+ * Whether two kept Transcripts are the same Turn's words, or two kept Notes the same Note,
+ * wherever each is kept. A Note has no `spurt`, so it is told by its id, when both have one.
+ */
+function sameWords(a: KeptTranscript, b: KeptTranscript): boolean {
+  if ("note" in a || "note" in b) return "note" in a && "note" in b && a.who === b.who && a.name === b.name && a.text === b.text && a.turn === b.turn;
   return a.who === b.who && a.name === b.name && a.spurt === b.spurt && a.text === b.text;
 }
 
