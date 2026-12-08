@@ -160,8 +160,9 @@
 //
 //   PATCH  /radios/<ref>           {"name"} renames it; {"channels": [ref, …]} sets the Channels   Owner, Admin
 //                                  it is on → Radio. 409 if another Radio has the name
-//   GET    /channels/<ref>/members {"list": [{"ref", "name", "model", "on"}, …]}: the paired       Owner, Admin
-//                                  Radios with the Channel, by name; `on` if on it now
+//   GET    /channels/<ref>/members {"list": [{"ref", "name", "model", "on", "last"}, …]}: the       Owner, Admin
+//                                  paired Radios with the Channel, by name; `on` if on it now;
+//                                  `last` when it last took a Turn or sent a Note there, ms or null (#636)
 //   PUT    /channels/<ref>/members/<radio ref>  adds the Radio to the Channel → Radio            Owner, Admin
 //   DELETE /channels/<ref>/members/<radio ref>  takes the Radio off the Channel → Radio          Owner, Admin
 //
@@ -635,12 +636,17 @@ async function setPersonChannels(c: Ctx, [, encoded]: RegExpExecArray): Promise<
   return typeof done === "string" ? refused(done) : json(done);
 }
 
-/** A Channel's Members (#280): the paired Radios with it, and which are on it now. */
+/** A Channel's Members (#280): the paired Radios with it, which are on it now, and when each last used it (#636). */
 async function members(c: Ctx, [, channel]: RegExpExecArray): Promise<Response> {
   const found = await c.reg.members(channel);
   if (found === "unknown") return refused("unknown");
-  const on = new Set(await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(found.object)).radiosOn().catch(() => [] as string[]));
-  return json({ list: found.radios.map((r) => ({ ...r, on: on.has(r.ref) })) });
+  const object = c.env.CHANNEL.get(c.env.CHANNEL.idFromName(found.object));
+  const [radiosOn, last] = await Promise.all([
+    object.radiosOn().catch(() => [] as string[]),
+    object.lastUsed().catch(() => ({}) as Record<string, number>),
+  ]);
+  const on = new Set(radiosOn);
+  return json({ list: found.radios.map((r) => ({ ...r, on: on.has(r.ref), last: last[r.ref] ?? null })) });
 }
 
 /** Adds a paired Radio to a Channel, or takes it off (#280). */

@@ -6,7 +6,7 @@
 // the service refuses it (409). Its Remove… asks to unlink it first: unlinked, it keeps the
 // Channels it has as its own, and then comes off this one. A Person with no role can be
 // taken off the Channel instead, on the People tab; an Owner or Admin has every Channel.
-import { named } from "../talk/talk-names.js?v=635-take-off";
+import { named } from "../talk/talk-names.js?v=636-last-used";
 
 /** Whether the signed-in Person's role may take a Radio off a Channel: Owners and Admins. */
 export function mayTakeOff(role) {

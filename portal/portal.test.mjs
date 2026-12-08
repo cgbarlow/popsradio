@@ -10,6 +10,7 @@ import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from 
 import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js";
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
 import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
+import { membersByLast, lastUsedText } from "./portal.js";
 import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
 import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText, onNow, kindText, radioFacts, moreToggle } from "./portal.js";
 import { plain } from "../talk/talk-names.js";
@@ -532,6 +533,24 @@ test("a Channel's Members in words: how many Radios, and how many are on it now"
   assert.equal(membersText([{ on: true }, { on: true }]), "2 Radios, both on it now.");
   assert.equal(membersText([{ on: true }, { on: true }, { on: true }]), "3 Radios, all on it now.");
   assert.equal(membersText([{ on: false }, { on: false }]), "2 Radios, none on it now.");
+});
+
+test("a Channel's Members by when each last used it (#636): newest first, then the never-used by name", () => {
+  const m = (name, last) => ({ ref: name, name, last });
+  const given = [m("R1 B", null), m("Puck", 1_000), m("R1 A", 3_000), m("browser", null), m("chrome", 2_000), m("Attic", undefined)];
+  assert.deepEqual(membersByLast(given).map((r) => r.name), ["R1 A", "chrome", "Puck", "Attic", "browser", "R1 B"]);
+  assert.equal(given[0].name, "R1 B", "the list given is left as it was");
+  assert.deepEqual(membersByLast([]), []);
+});
+
+test("a Member's last use in words, in the Portal's date style (#636)", () => {
+  process.env.TZ = "Pacific/Auckland";
+  const now = new Date("2026-12-05T03:00:00Z"); // Sat 5 Dec, 4 pm in Auckland
+  assert.equal(lastUsedText({ last: Date.parse("2026-12-05T02:33:00Z") }, now), "last used Today, 3:33 pm");
+  assert.equal(lastUsedText({ last: Date.parse("2026-12-04T10:00:00Z") }, now), "last used Yesterday, 11:00 pm");
+  assert.equal(lastUsedText({ last: Date.parse("2026-12-02T23:05:00Z") }, now), "last used Thu 3 Dec, 12:05 pm");
+  assert.equal(lastUsedText({ last: null }, now), "never used");
+  assert.equal(lastUsedText({}, now), "never used", "a service without `last` yet");
 });
 
 test("the Channels editor warns when no Channel is ticked", () => {

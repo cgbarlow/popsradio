@@ -1,24 +1,25 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=635-take-off";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=635-take-off";
-import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=635-take-off";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=635-take-off";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=635-take-off";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=635-take-off";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=635-take-off";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=635-take-off";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=635-take-off";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=635-take-off";
-import { onNow, radioFacts, moreToggle } from "./portal.js?v=635-take-off";
-import { mayTakeOff, takeOffConfirm, tookOffText } from "./take-off.js?v=635-take-off";
-import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=635-take-off";
-import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=635-take-off";
-import { signedInHeader } from "./portal.js?v=635-take-off";
-import { named, drawn, fill } from "../talk/talk-names.js?v=635-take-off";
-import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=635-take-off";
-import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=635-take-off";
-import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=635-take-off";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=636-last-used";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=636-last-used";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=636-last-used";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=636-last-used";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=636-last-used";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=636-last-used";
+import { membersByLast, lastUsedText } from "./portal.js?v=636-last-used";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=636-last-used";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=636-last-used";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=636-last-used";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=636-last-used";
+import { onNow, radioFacts, moreToggle } from "./portal.js?v=636-last-used";
+import { mayTakeOff, takeOffConfirm, tookOffText } from "./take-off.js?v=636-last-used";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=636-last-used";
+import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=636-last-used";
+import { signedInHeader } from "./portal.js?v=636-last-used";
+import { named, drawn, fill } from "../talk/talk-names.js?v=636-last-used";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=636-last-used";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=636-last-used";
+import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=636-last-used";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -28,7 +29,7 @@ let channels = [];
 let radios = []; // the paired Radios (#206)
 let radiosLoaded = false;
 let pairing = null; // the code being added, once looked up
-let members = new Map(); // each live Channel's ref -> its Members, each {ref, name, model, person, on} (#280, #340)
+let members = new Map(); // each live Channel's ref -> its Members, each {ref, name, model, person, on, last} (#280, #340, #636)
 let editing = null; // the Radio whose Channels are being changed: {ref, ticked: Set of refs} (#280)
 const opened = new Set(); // the Radios whose "More about" is open (#595), kept open across a redraw
 let linking = null; // a link waiting for the Admin to confirm the Channels it gives: {ref, who, extra} (#340)
@@ -191,11 +192,13 @@ function membersBlock(c) {
   const block = el("div", { className: "members" }, el("p", { className: "small muted", textContent: membersText(list) }));
   if (list.length) {
     const ul = el("ul", { className: "member-list" },
-      ...list.map((m) => el("li", {},
+      ...membersByLast(list).map((m) => el("li", {},
         el("bdi", { className: "radio-name", textContent: m.name }),
         el("span", { className: `presence${m.on ? " on" : ""}`, textContent: m.on ? "on now" : "not on now" }),
-        // A linked Radio (#340) has its Person's Channels: changed on the People tab, not here.
-        ...(m.person ? [el("span", { className: "small muted", textContent: `Follows ${m.person}'s Channels` })] : []),
+        // When it last used the Channel (#636), and a linked Radio's Person (#340), whose
+        // Channels it has: one line of small words, under the name on a phone.
+        el("span", { className: "member-meta" }, lastUsed(m),
+          ...(m.person ? [" · ", el("span", { textContent: `Follows ${m.person}'s Channels` })] : [])),
         ...takeOffButton(c, m))));
     ul.setAttribute("aria-label", `Radios with ${c.name}`);
     block.append(ul);
@@ -222,6 +225,13 @@ function takeOffButton(c, m) {
     if (ask.unlink) await api.unlinkRadio(m.ref);
     return api.takeOff(c.ref, m.ref);
   }, tookOffText(m, c.name))), "btn small", `Remove ${m.name} from ${c.name}`)];
+}
+
+/** When a Member last took a Turn or sent a Note on the Channel (#636), as a <time> if it has. */
+function lastUsed(m) {
+  if (typeof m.last !== "number") return el("span", { className: "last-used", textContent: lastUsedText(m) });
+  const at = new Date(m.last);
+  return el("time", { className: "last-used", dateTime: at.toISOString(), title: at.toLocaleString(), textContent: lastUsedText(m) });
 }
 
 function archivedItem(c) {

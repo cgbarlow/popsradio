@@ -5,9 +5,9 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=635-take-off";
+import { regionText } from "./region.js?v=636-last-used";
 // Radio and Channel names go in the words as {name}, for the page to draw in a <bdi> (#559).
-import { named, nameList } from "../talk/talk-names.js?v=635-take-off";
+import { named, nameList } from "../talk/talk-names.js?v=636-last-used";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -739,6 +739,25 @@ export function membersText(members) {
   if (n === 1) return on ? "1 Radio, on it now." : "1 Radio, not on it now.";
   const now = on === 0 ? "none" : on === n ? (n === 2 ? "both" : "all") : String(on);
   return `${n} Radios, ${now} on it now.`;
+}
+
+// Each Member carries `last` (#636): when it last took a Turn or sent a Note on the Channel,
+// in ms, or null if it never has.
+
+/** A Channel's Members by when each last used it, newest first; the never-used after, by name. */
+export function membersByLast(members) {
+  const used = (m) => (typeof m.last === "number" ? m.last : null);
+  return [...members].sort((a, b) => {
+    const [x, y] = [used(a), used(b)];
+    if (x !== null && y !== null) return y - x;
+    if (x !== null || y !== null) return x === null ? 1 : -1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/** A Member's last use in words: "last used Today, 3:33 pm", or "never used". */
+export function lastUsedText(member, now = new Date()) {
+  return typeof member.last === "number" ? `last used ${whenText(member.last, now)}` : "never used";
 }
 
 /** What the Channels editor says, given the Channels ticked: none takes the Radio to its pairing screen. */

@@ -180,11 +180,25 @@ dialog .row { justify-content: flex-end; }
 .members { border-top: 1.5px solid var(--line); padding-top: 8px; display: grid; gap: 6px; }
 .members p { margin: 0; }
 .member-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
-.channels .member-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: none; border: 0; border-radius: 0; padding: 0; }
-.member-list .radio-name { flex: 1; min-width: 0; }
+/* Each Member in two lines at any width (#636): its name and on now, with Remove… beside both;
+   under them, when it was last used and whose Channels it follows. */
+.channels .member-list li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 10px; align-items: center;
+  background: none; border: 0; border-radius: 0; padding: 0;
+}
+.member-list .radio-name { grid-column: 1; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
+.member-list .presence { grid-column: 2; grid-row: 1; }
+.member-list .member-meta { grid-column: 1 / 3; grid-row: 2; }
+.member-list li > button { grid-column: 3; grid-row: 1 / 3; }
+@media (max-width: 560px) {
+  .member-list .member-meta { grid-column: 1 / -1; line-height: 1.35; }
+  .member-list li > button { grid-row: 1; }
+}
 .presence { font-size: 0.85rem; color: var(--muted); }
 .presence.on { color: var(--good); font-weight: 700; }
 .presence.on::before { content: "● "; }
+.member-meta { font-size: 0.85rem; color: var(--muted); }
+.last-used { white-space: nowrap; }
 .add-member select, .link-person select {
   font: 700 0.95rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
   border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 40px; flex: 1 1 10rem; min-width: 0; max-width: 100%;
