@@ -20,6 +20,7 @@ import kotlin.random.Random
  * | `end` of someone else's Turn         | [roger] (beep, squelch tail)|
  * | `private`: the mode changed (#124)   | [chime] (two notes)         |
  * | Another Member's Note, READY (#606)  | [notice] (two soft notes)   |
+ * | Joining the Line (#694)              | [inLine] (one soft tick)    |
  *
  * Not in the protocol's table: [tick], played when the wheel changes Channel (#57),
  * because the R1's wheel turns smoothly with nothing to feel.
@@ -114,6 +115,15 @@ object Sounds {
             (rnd.nextDouble() * 2 - 1) * exp(-t / 0.0008)
         }, fadeMs = 0.25)
     }
+
+    /** The in-line tone's peak, as a share of [tick]'s: soft. */
+    const val IN_LINE_LEVEL = 0.35
+
+    /**
+     * The in-line tone (#694, RFC 0013, docs/client-behaviour.md "Taking turns"): one soft tick as
+     * a press joins the Line, in place of the busy tone. [tick], quieter.
+     */
+    fun inLine(): ShortArray = tick().let { t -> ShortArray(t.size) { (t[it] * IN_LINE_LEVEL).toInt().toShort() } }
 
     /**
      * The mode chime (#124, docs/protocol.md "Private"): two short notes when someone flips

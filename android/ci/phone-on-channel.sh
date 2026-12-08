@@ -24,6 +24,9 @@
 #    shows "Pop · OPEN" and "Pop is open". Screenshot: open-member.
 #    The app's PUSH / OPEN switch tapped to OPEN (#656): `open` goes, Nana sees it, the receipt
 #    comes, and the red OPEN band shows. Screenshot: open. Back to PUSH: `open` off.
+#    The first Channel set to Line up through the admin API (#694): the talk button held during
+#    a scripted Member's Turn waits in the Line, "You're next. Keep holding", IN LINE, and is
+#    granted when the Turn ends. Screenshots: line-up, in-line.
 # 4. With the screen off (#430): the app stays on the Channel through its foreground service,
 #    whose notification names the Channel. A scripted Member's Turn is played: the app's log
 #    counts its Frames, and the player's says it played them. A headset button press talks and
@@ -101,7 +104,7 @@ adb shell pm clear nz.chrisbarlow.popsradio > /dev/null # a new Radio key, never
 adb shell pm grant nz.chrisbarlow.popsradio android.permission.RECORD_AUDIO
 adb shell pm grant nz.chrisbarlow.popsradio android.permission.POST_NOTIFICATIONS
 adb logcat -c
-adb logcat -v tag -s PopsRadio:I PopsChannel:I PopsService:I PopsPlayback:I > "$log" 2>&1 &
+adb logcat -v tag -s PopsRadio:I PopsChannel:I PopsService:I PopsPlayback:I PopsSounds:I > "$log" 2>&1 &
 logcat=$!
 adb shell am start -W -n nz.chrisbarlow.popsradio/.MainActivity --es service "$EMU_BASE" --es mic tone
 seen 30 "Pairing code [2-9A-HJKMNP-TV-Z]{6}$" || fail "no Pairing code"
@@ -221,6 +224,43 @@ seen 5 "→ open false$" || fail "it didn't send open off"
 sleep 1
 adb shell uiautomator dump /sdcard/ui.xml > /dev/null
 adb shell cat /sdcard/ui.xml | grep -qF 'text="HOLD TO TALK"' || fail "the talk button isn't HOLD TO TALK again"
+
+# 3d. Waiting in the Line (#694, RFC 0013): #$CH1 set to Line up through the admin API, as an Owner
+# or Admin would in the Portal; the app shows "Taking turns is now Line up". A scripted Member's
+# Turn plays, and the talk button is held: no busy tone but the in-line tick, LISTENING with
+# "You're next. Keep holding", and the button reading IN LINE. Screenshot: in-line. Still held
+# when the Turn ends: granted from the Line, TALKING, and Nana hears the app's Turn. Then let go,
+# and #$CH1 back to Break in.
+mark
+status=$(admin PATCH "/channels/$ref1" '{"turns":"line-up"}')
+[ "$status" = 200 ] || { cat "$OUT/admin.json"; fail "couldn't set #$CH1 to Line up: HTTP $status"; }
+seen 10 "Taking turns is now Line up$" || fail "the app didn't see #$CH1 become Line up"
+sleep 1
+shot line-up
+tone 6 > "$OUT/tone-talker-line.log" 2>&1 &
+talker=$!
+seen 10 "Screen: LISTENING$" || fail "no LISTENING before the Line"
+mark
+nana_mark
+adb shell input motionevent DOWN "$x" "$y"
+seen 5 "Line: You're next\. Keep holding$" || { adb shell input motionevent UP "$x" "$y"; fail "not waiting in the Line"; }
+sleep 1
+shot in-line
+adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+adb shell cat /sdcard/ui.xml > "$OUT/in-line-ui.xml"
+grep -qF 'text="IN LINE"' "$OUT/in-line-ui.xml" || { adb shell input motionevent UP "$x" "$y"; fail "the talk button doesn't read IN LINE"; }
+seen 15 "Screen: TALKING$" || { adb shell input motionevent UP "$x" "$y"; fail "not granted from the Line"; }
+sleep 2
+adb shell input motionevent UP "$x" "$y"
+wait $talker || true
+tail -n +"$from" "$log" | grep -E "Cue: (IN_LINE|CHIRP)$" || true
+tail -n +"$from" "$log" | grep -q "Cue: IN_LINE$" || fail "no in-line tone"
+tail -n +"$from" "$log" | grep -q "Cue: BUSY$" && fail "the busy tone played in the Line"
+line=$(nana_heard_app) || fail "Nana didn't hear the app's Turn from the Line"
+echo "$line"
+status=$(admin PATCH "/channels/$ref1" '{"turns":"break-in"}')
+[ "$status" = 200 ] || { cat "$OUT/admin.json"; fail "couldn't set #$CH1 back to Break in: HTTP $status"; }
+seen 10 "Taking turns is now Break in$" || fail "the app didn't see #$CH1 become Break in"
 
 # 4. The screen off, and the app in the background with it (#430).
 grep -E "Radio service: on" "$log" || fail "no foreground service on the Channel"

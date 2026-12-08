@@ -15,7 +15,7 @@ import android.util.Log
  * so [PlaybackSink] plays those, in line with the speech.
  */
 class CuePlayer {
-    enum class Cue { CHIRP, BUZZ, BUSY, TICK, PRIVATE, TRANSCRIBE, NOTICE }
+    enum class Cue { CHIRP, BUZZ, BUSY, TICK, PRIVATE, TRANSCRIBE, NOTICE, IN_LINE }
 
     private val tracks: Map<Cue, AudioTrack> = mapOf(
         Cue.CHIRP to track(Sounds.chirp()),
@@ -25,6 +25,7 @@ class CuePlayer {
         Cue.PRIVATE to track(Sounds.chime(private = true)),
         Cue.TRANSCRIBE to track(Sounds.chime(private = false)),
         Cue.NOTICE to track(Sounds.notice()), // a Note (#606)
+        Cue.IN_LINE to track(Sounds.inLine()), // waiting in the Line (#694)
     )
 
     fun play(cue: Cue) {

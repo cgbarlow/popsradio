@@ -23,9 +23,9 @@ class OwnTurnCollector(private val out: TurnSender.Out, private val onTurn: (Tur
     private var spurt = -1
     private val pcm = java.io.ByteArrayOutputStream()
 
-    override fun floor() {
+    override fun floor(line: Boolean) {
         forget()
-        out.floor()
+        out.floor(line)
     }
 
     override fun frame(bytes: ByteArray, pcm: ByteArray) {

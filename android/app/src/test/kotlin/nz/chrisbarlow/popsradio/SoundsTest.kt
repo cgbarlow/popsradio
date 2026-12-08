@@ -14,7 +14,7 @@ class SoundsTest {
         "chirp" to Sounds.chirp(), "buzz" to Sounds.buzz(), "busy" to Sounds.busy(),
         "kerchunk" to Sounds.kerchunk(), "roger" to Sounds.roger(), "tick" to Sounds.tick(),
         "chime private" to Sounds.chime(private = true), "chime transcribe" to Sounds.chime(private = false),
-        "notice" to Sounds.notice(),
+        "notice" to Sounds.notice(), "in line" to Sounds.inLine(),
     )
 
     private fun ms(s: ShortArray) = s.size * 1000 / Sounds.RATE
@@ -39,8 +39,8 @@ class SoundsTest {
 
     @Test fun everySoundIsShortAndNeverClips() = all.forEach { (name, s) ->
         assertTrue("$name is ${ms(s)} ms", ms(s) in 40..700)
-        // Loud enough to hear, except the kerchunk, which is meant to be faint (#92).
-        val floor = if (name == "kerchunk") 1500 else 3000
+        // Loud enough to hear, except the kerchunk and the in-line tick, which are meant to be faint (#92, #694).
+        val floor = if (name == "kerchunk" || name == "in line") 1500 else 3000
         assertTrue("$name peaks at ${peak(s)}", peak(s) in floor..Sounds.PEAK)
     }
 
@@ -104,6 +104,14 @@ class SoundsTest {
         // A beep puts its power in one pitch; a click spreads it across many.
         for (f in listOf(500.0, 1_000.0, 2_000.0, 2_500.0, 3_000.0, 4_000.0))
             assertTrue("no pitch at $f Hz", share(s, f, 0, 8) < 0.3)
+    }
+
+    /** The in-line tone (#694): one soft tick, never the busy tone. */
+    @Test fun theInLineToneIsASoftTick() {
+        val s = Sounds.inLine()
+        assertTrue("short: ${ms(s)} ms", ms(s) <= 50)
+        assertTrue("all over in a few ms", rms(s, 8, ms(s)) < rms(s, 0, 4) / 20)
+        assertTrue("softer than the tick", peak(s) < peak(Sounds.tick()) / 2)
     }
 
     /**

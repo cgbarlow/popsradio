@@ -50,6 +50,9 @@ class WhosOn(private val openMs: Long = 5_000, private val noticeMs: Long = NOTI
 
     fun isOpenMember(id: Int) = id in openIds
 
+    /** A Member's name, or null if it isn't on: for the Line's "Next: Bob, Cat" (#694). */
+    fun name(id: Int): String? = members[id]
+
     /**
      * The service's `open`: [who] is open now, or not. Says whether [openNotice] has a new line:
      * only for another Member whose state changed, never this Radio's own.

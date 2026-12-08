@@ -56,6 +56,8 @@ import java.time.LocalDate
  *   Channel name shows the whole list to pick from, and Leave.
  * - **Talking:** a big HOLD TO TALK button, with every state's word and colour ([RadioState]),
  *   the Members' names and the Radio sounds. The microphone is asked for at the first press.
+ *   On a Line up Channel, a press while someone talks waits in the Line: IN LINE, with its
+ *   place, "You're next. Keep holding" (#694).
  * - **Transcripts:** newest first, the paused line where the newest sits, and the Private chip.
  * - **A closed Account:** CLOSED, with its line where the newest Transcript sits (#465).
  *
@@ -77,6 +79,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     private lateinit var modeLine: TextView // "Bob turned Private on", for 5 s
     private lateinit var word: TextView
     private lateinit var talkerLine: TextView // the Talker's name, in LISTENING and WAIT
+    private lateinit var lineText: TextView // the Line (#694): "You're next. Keep holding", "Next: Bob, Cat", "Bob is waiting"
     private lateinit var note: TextView
     private lateinit var transcriptScroll: ScrollView
     private lateinit var transcriptRows: LinearLayout
@@ -193,6 +196,14 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     }
 
     private val endOpenNotice = Runnable { showMode() }
+
+    override fun turnsNoticed() {
+        showMode()
+        ticker.removeCallbacks(endTurnsNotice)
+        ticker.postDelayed(endTurnsNotice, TakingTurns.NOTICE_MS)
+    }
+
+    private val endTurnsNotice = Runnable { showMode() }
 
     override fun left() = finish()
 
@@ -331,6 +342,13 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
+        lineText = TextView(this).apply {
+            textSize = 20f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
         note = TextView(this).apply {
             textSize = 15f
             maxLines = 2
@@ -381,6 +399,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         root.addView(modeLine, LinearLayout.LayoutParams(full, wrap))
         root.addView(word, LinearLayout.LayoutParams(full, sp(84)).apply { topMargin = dp(8) })
         root.addView(talkerLine, LinearLayout.LayoutParams(full, wrap))
+        root.addView(lineText, LinearLayout.LayoutParams(full, wrap))
         root.addView(note, LinearLayout.LayoutParams(full, wrap))
         // The Transcripts take whatever height is left; the box holds that space when they're hidden,
         // so the talk button stays at the bottom, under the thumb.
@@ -532,10 +551,13 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             setStroke(dp(2), RadioState.WHITE) // shows on TALKING's red too
         }
         val words = o.button
-        talk.text = words ?: "HOLD TO TALK"
-        talk.contentDescription = when (words) {
-            null -> "Hold to talk"
-            OpenSwitch.PAUSE -> "Pause: stop listening"
+        // Waiting in the Line (#694): the button reads IN LINE while it's held.
+        val inLine = words == null && radio.inLine
+        talk.text = words ?: if (inLine) IN_LINE else "HOLD TO TALK"
+        talk.contentDescription = when {
+            inLine -> "In line: keep holding"
+            words == null -> "Hold to talk"
+            words == OpenSwitch.PAUSE -> "Pause: stop listening"
             else -> "Carry on listening"
         }
     }
@@ -691,13 +713,19 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val signedIn = radio.signedIn
         AlertDialog.Builder(this)
             .apply {
-                if (signedIn == null) setTitle("Channels")
-                else setCustomTitle(TextView(context).apply {
-                    // While signed in, the Radio's settings say who and where (#435).
-                    text = SpannableStringBuilder("Channels\n").apply {
+                setCustomTitle(TextView(context).apply {
+                    text = SpannableStringBuilder("Channels").apply {
                         setSpan(RelativeSizeSpan(1.3f), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        append(SignIn.signedInLine(signedIn))
+                        // While signed in, the Radio's settings say who and where (#435).
+                        if (signedIn != null) append("\n").append(SignIn.signedInLine(signedIn))
+                        // The Channel's Taking turns, read only (#694, docs/client-behaviour.md "Settings").
+                        radio.client?.turns?.let { t ->
+                            append("\n").append(t.settingsLine)
+                            val from = length
+                            append("\n").append(TakingTurns.SETTINGS_NOTE)
+                            setSpan(RelativeSizeSpan(0.85f), from, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
                     }
                     textSize = 15f
                     setPadding(dp(24), dp(20), dp(24), dp(8))
@@ -785,6 +813,10 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val who = if (state.namesTalker) radio.talkerLine else if (state == RadioState.READY) radio.whosOn.openLine() else null
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
+        // The Line (#694): this Radio's place, "Next: Bob, Cat", or the Talker's "Bob is waiting".
+        val line = radio.lineLine
+        lineText.text = line ?: ""
+        lineText.visibility = if (line != null) View.VISIBLE else View.GONE
         val channel = radio.channel
         channelName.text = if (channel.isEmpty()) "" else "#$channel ▾"
         channelName.contentDescription = if (channel.isEmpty()) null else "Channel $channel. Tap for your Channels"
@@ -818,6 +850,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     private fun inkText() {
         word.setTextColor(ink())
         talkerLine.setTextColor(ink())
+        lineText.setTextColor(ink())
         modeLine.setTextColor(ink())
         channelName.setTextColor(ink())
         whoIsOn.setTextColor(ink(0xDD))
@@ -832,8 +865,8 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         modeChip.alpha = if (c?.connected == true) 1f else 0.5f
         if (chipShows != private) drawChip(private)
         val now = SystemClock.elapsedRealtime()
-        // Private's banner, else "Pop opened the Channel" for 5 s (#654).
-        val banner = c?.mode?.banner(now) ?: radio.whosOn.openNotice(now)
+        // Private's banner, else "Taking turns is now Line up" (#694), else "Pop opened the Channel", each for 5 s (#654).
+        val banner = c?.mode?.banner(now) ?: c?.turns?.notice(now) ?: radio.whosOn.openNotice(now)
         modeLine.text = banner ?: ""
         modeLine.visibility = if (banner != null) View.VISIBLE else View.GONE
     }
@@ -943,6 +976,8 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val OPEN_RED = 0xFFD50000.toInt()
         /** The band while paused: the light out. */
         val PAUSED_GREY = 0xFF616161.toInt()
+        /** The talk button while it's held, waiting in the Line (#694). */
+        const val IN_LINE = "IN LINE"
         /** The Custom Tabs protocol's session extra: present, even null, opens the page as a Custom Tab. */
         const val CUSTOM_TAB_SESSION = "android.support.customtabs.extra.SESSION"
         const val TAG = PhoneRadio.TAG

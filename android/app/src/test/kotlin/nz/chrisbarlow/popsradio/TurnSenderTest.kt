@@ -25,7 +25,7 @@ class TurnSenderTest {
     @Before fun setUp() {
         source = FakeSource()
         turn = TurnSender(source, object : TurnSender.Out {
-            override fun floor() { wire += "floor" }
+            override fun floor(line: Boolean) { wire += if (line) "floor line" else "floor" }
             override fun end() { wire += "end" }
             override fun frame(bytes: ByteArray, pcm: ByteArray) {
                 val h = FrameHeader.read(bytes)!!
@@ -197,5 +197,121 @@ class TurnSenderTest {
         turn.granted()
         turn.abandon()
         assertEquals(TurnSender.State.SENDING, turn.state)
+    }
+
+    // Waiting in the Line (#694, RFC 0013): core/ptt.c's IN_LINE, the same table.
+
+    @Test fun joiningTheLineSendsFloorWithLineAndCapturesNothing() {
+        turn.waitInLine()
+        assertEquals(listOf("floor line"), wire)
+        assertEquals(emptyList<String>(), source.calls) // no capture while it waits
+        assertEquals(TurnSender.State.IN_LINE, turn.state)
+        assertEquals(TurnSender.Lined.JOINED, turn.line(2)) // its own id in `line`: the tone, once
+        assertFalse(turn.next)
+        assertEquals(null, turn.line(1)) // moving up: no second tone
+        assertTrue(turn.next)
+        assertEquals(listOf("floor line"), wire)
+    }
+
+    @Test fun aLineWithoutItBeforeItsOwnIdCameMeansNothing() {
+        turn.waitInLine()
+        assertEquals(null, turn.line(0)) // sent before its `floor` arrived
+        assertEquals(TurnSender.State.IN_LINE, turn.state)
+        turn.line(1)
+        assertEquals(TurnSender.Lined.LEFT, turn.line(0)) // once in, out with no answer: WAIT
+        assertEquals(TurnSender.State.IDLE, turn.state)
+        assertFalse(turn.next)
+        turn.up()
+        assertEquals(listOf("floor line"), wire) // nothing to leave
+    }
+
+    @Test fun lettingGoLeavesTheLineQuietly() {
+        turn.waitInLine()
+        turn.line(1)
+        turn.up()
+        assertEquals(listOf("floor line", "end"), wire)
+        assertEquals(TurnSender.State.IDLE, turn.state)
+        assertFalse(turn.next)
+        assertEquals(emptyList<String>(), source.calls)
+    }
+
+    @Test fun grantedFromTheLineStartsThePreRollAfresh() {
+        turn.waitInLine()
+        turn.line(1)
+        assertTrue(turn.next)
+        assertTrue(turn.granted())
+        assertEquals(listOf("start"), source.calls) // capture starts at `granted`, from nothing
+        assertFalse(turn.next)
+        audio(7)
+        turn.tick()
+        turn.up()
+        assertEquals(listOf("floor line", "frame s4 t0 q0 a7", "end"), wire)
+    }
+
+    @Test fun deniedInTheLine() {
+        turn.waitInLine()
+        turn.line(1)
+        turn.denied() // the Line was full, or the Channel became Break in
+        assertEquals(TurnSender.State.IDLE, turn.state)
+        assertFalse(turn.next)
+        assertEquals(emptyList<String>(), source.calls)
+        turn.up()
+        assertEquals(listOf("floor line"), wire)
+    }
+
+    @Test fun aPlainAskPutInTheLineStopsCapturing() {
+        turn.down(line = true) // the Floor looked free: captured, as any press
+        assertEquals(listOf("floor line"), wire)
+        audio(1, 2)
+        assertEquals(TurnSender.Lined.JOINED, turn.line(1)) // someone else got there first
+        assertEquals(TurnSender.State.IN_LINE, turn.state)
+        assertEquals(listOf("start", "stop", "discard"), source.calls)
+        turn.granted()
+        audio(3)
+        turn.tick()
+        assertEquals(listOf("floor line", "frame s4 t0 q0 a3"), wire) // the old Pre-roll is gone
+    }
+
+    @Test fun aPlainAskLetGoThenPutInTheLineLeavesIt() {
+        turn.down(line = true)
+        audio(1)
+        turn.up()
+        assertEquals(null, turn.line(1))
+        assertEquals(listOf("floor line", "end"), wire)
+        assertEquals(TurnSender.State.IDLE, turn.state)
+    }
+
+    @Test fun theLineMeansNothingOutsideAPress() {
+        assertEquals(null, turn.line(1))
+        turn.down()
+        turn.granted()
+        assertEquals(null, turn.line(1))
+        assertEquals(TurnSender.State.SENDING, turn.state)
+    }
+
+    @Test fun eachWaitIsANewSpurt() {
+        turn.waitInLine()
+        turn.up()
+        turn.waitInLine()
+        turn.granted()
+        audio(1)
+        turn.tick()
+        assertEquals(listOf("floor line", "end", "floor line", "frame s4 t1 q0 a1"), wire)
+    }
+
+    @Test fun aDropForgetsTheLine() {
+        turn.waitInLine()
+        turn.line(1)
+        turn.reset()
+        assertEquals(TurnSender.State.IDLE, turn.state)
+        assertFalse(turn.next)
+        assertEquals(emptyList<String>(), source.calls)
+    }
+
+    @Test fun aBreakInPressIsUnchanged() {
+        turn.down()
+        assertEquals(listOf("floor"), wire) // no `line`
+        turn.denied()
+        assertEquals(listOf("start", "stop", "discard"), source.calls)
     }
 }
