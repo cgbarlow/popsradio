@@ -16,7 +16,7 @@ export const REGIONS = [
   { value: "sam", text: "South America" },
 ];
 
-import { named } from "../talk/talk-names.js?v=650-open";
+import { named } from "../talk/talk-names.js?v=689-turns";
 
 export const isRegion = (r) => REGIONS.some((x) => x.value === r);
 

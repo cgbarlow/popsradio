@@ -1,25 +1,26 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=650-open";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=650-open";
-import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=650-open";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=650-open";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=650-open";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=650-open";
-import { membersByLast, lastUsedText, presenceParts } from "./portal.js?v=650-open";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=650-open";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=650-open";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=650-open";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=650-open";
-import { onNow, radioFacts, moreToggle } from "./portal.js?v=650-open";
-import { mayTakeOff, takeOffConfirm, tookOffText } from "./take-off.js?v=650-open";
-import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=650-open";
-import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=650-open";
-import { signedInHeader } from "./portal.js?v=650-open";
-import { named, drawn, fill } from "../talk/talk-names.js?v=650-open";
-import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=650-open";
-import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=650-open";
-import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=650-open";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=689-turns";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=689-turns";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=689-turns";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=689-turns";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=689-turns";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=689-turns";
+import { membersByLast, lastUsedText, presenceParts } from "./portal.js?v=689-turns";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=689-turns";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=689-turns";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=689-turns";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=689-turns";
+import { onNow, radioFacts, moreToggle } from "./portal.js?v=689-turns";
+import { mayTakeOff, takeOffConfirm, tookOffText } from "./take-off.js?v=689-turns";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=689-turns";
+import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=689-turns";
+import { signedInHeader } from "./portal.js?v=689-turns";
+import { turnsChoices, turnsLine, turnsSetText } from "./portal.js?v=689-turns";
+import { named, drawn, fill } from "../talk/talk-names.js?v=689-turns";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=689-turns";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=689-turns";
+import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=689-turns";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -157,6 +158,7 @@ function liveItem(c, i, count) {
     head,
     ...(where ? [el("p", { className: "small muted channel-region", textContent: where })] : []),
     el("a", { className: "link", href: link, textContent: link }),
+    turnsBlock(c),
     el("div", { className: "actions" },
       Object.assign(button("↑", () => act(() => api.reorder(moved(channels, c.ref, -1)), named`Moved ${c.name} up.`), "btn small icon-only", `Move ${c.name} up`), { disabled: busy || i === 0 }),
       Object.assign(button("↓", () => act(() => api.reorder(moved(channels, c.ref, +1)), named`Moved ${c.name} down.`), "btn small icon-only", `Move ${c.name} down`), { disabled: busy || i === count - 1 }),
@@ -165,6 +167,22 @@ function liveItem(c, i, count) {
       button("Archive", () => act(() => api.archive(c.ref, true), named`Archived ${c.name}. It's off every Radio and keeps its Transcripts.`))),
     membersBlock(c));
   return li;
+}
+
+/**
+ * A Channel's Taking turns (#689): Break in or Line up, each with its line. An Owner or Admin
+ * picks one and it saves at once; anyone else sees it read only.
+ */
+function turnsBlock(c) {
+  if (!canManage(myRole())) return el("p", { className: "small muted turns-line", textContent: turnsLine(c.turns) });
+  return el("fieldset", { className: "turns", disabled: busy },
+    el("legend", { textContent: "Taking turns" }),
+    el("div", { className: "choices" }, ...turnsChoices(c.turns).map((t) => {
+      const input = el("input", { type: "radio", name: `turns-${c.ref}`, value: t.value, checked: t.checked });
+      input.onchange = () => act(() => api.setTurns(c.ref, t.value), turnsSetText(c.name, t.value));
+      return el("label", { className: "choice" }, input,
+        el("span", { className: "turns-text" }, el("strong", { textContent: t.text }), el("span", { className: "small muted", textContent: t.note })));
+    })));
 }
 
 /** Moving a Channel to another region (#415): pick the region, then confirm, since it goes off the air for a moment. */
@@ -873,7 +891,9 @@ function drawMine() {
   const chans = mine?.channels ?? [];
   $("my-channels").replaceChildren(...chans.map((c) => {
     const link = talkLink(c.name);
-    return el("li", {}, el("div", { className: "head" }, el("bdi", { className: "name", textContent: c.name })), el("a", { className: "link", href: link, textContent: link }));
+    return el("li", {}, el("div", { className: "head" }, el("bdi", { className: "name", textContent: c.name })), el("a", { className: "link", href: link, textContent: link }),
+      // Its Taking turns (#689), read only, when the service gives it.
+      ...(c.turns ? [el("p", { className: "small muted turns-line", textContent: turnsLine(c.turns) })] : []));
   }));
   setNote("my-channels-note", mine ? myChannelsNote(chans) : "");
   const rads = mine?.radios ?? [];
