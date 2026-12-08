@@ -1,6 +1,6 @@
 # RFC 0011: Notes, typed words on a Channel
 
-Status: draft
+Status: accepted
 Issue: #598
 Authors: Chris Barlow (drafted by Chris's agent, for #596)
 
@@ -226,4 +226,17 @@ Each with a recommendation. Chris and Richard settle them in the PR.
 
 ## Decision
 
-Empty while in draft.
+Accepted on 8 December 2026 by Chris Barlow and Richard Fortune. PR #599 brought it in as a draft.
+
+The open questions, each settled as recommended:
+
+1. The word is **Note**.
+2. On a Private Channel a Note is sent live and nothing is kept.
+3. At most 500 characters, on one line.
+4. At most 20 Notes a minute per connection; more are dropped.
+5. Notes push to `turns` tokens as well as `words`.
+6. The R1 and the puck show Notes only, for now. Quick replies on the R1 are a later change, with no wire change.
+7. Replying from a notification (`POST /note`) is left for a later RFC.
+8. Reading Notes aloud is left for later, as a setting on each Radio using its own speech, with no wire change.
+9. A Note can't be edited or deleted; that comes with clearing Transcripts.
+10. A Note plays the notice tone once, when READY, as `elsewhere` does.
