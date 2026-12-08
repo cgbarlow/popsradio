@@ -24,6 +24,16 @@ final class OpenModeTests: XCTestCase {
         return o
     }
 
+    /// The talk button held 3 s: nothing as it goes down or fills, the pause or carrying on at
+    /// 3 s by the clock, and nothing as it comes up.
+    private func hold(_ o: inout O, line: UInt = #line) -> O.Actions {
+        XCTAssertEqual(ev(&o, .buttonDown), [], line: line)
+        XCTAssertEqual(tick(&o, O.holdMs - 1), [], line: line)
+        let acts = tick(&o, 1)
+        XCTAssertEqual(ev(&o, .buttonUp), [], line: line)
+        return acts
+    }
+
     /// Listening, then speech and the grant: talking.
     private func talking(line: UInt = #line) -> O {
         var o = listening(line: line)
@@ -38,7 +48,7 @@ final class OpenModeTests: XCTestCase {
         XCTAssert(o.state == .closed && !o.hearing && !o.showing)
         // Nothing received, and no time passing, sends `open` on while the switch is at PUSH.
         let all: [O.Event] = [.linkUp, .receipt, .speechStarted, .granted, .denied, .otherTalking, .otherEnd,
-                              .endMine, .played, .button, .speechEnded, .linkDown, .linkUp, .switchOff]
+                              .endMine, .played, .buttonDown, .buttonUp, .speechEnded, .linkDown, .linkUp, .switchOff]
         for e in all { XCTAssertEqual(ev(&o, e), [], "\(e)") }
         XCTAssertEqual(tick(&o, O.quietMs), [])
         XCTAssertEqual(o.state, .closed)
@@ -84,7 +94,7 @@ final class OpenModeTests: XCTestCase {
         XCTAssertEqual(ev(&o, .receipt), [])
         XCTAssertEqual(o.state, .closed)
         // The person can try again with the button, the switch still at OPEN.
-        XCTAssertEqual(ev(&o, .button), [.showOpen, .sendOpenOn])
+        XCTAssertEqual(hold(&o), [.showOpen, .sendOpenOn])
         XCTAssertEqual(o.state, .waiting)
     }
 
@@ -203,27 +213,27 @@ final class OpenModeTests: XCTestCase {
         XCTAssertEqual(o.state, .listening)
     }
 
-    func testTheButtonPausesAndResumes() {
+    func testA3sHoldPausesAndResumes() {
         var o = listening()
-        XCTAssertEqual(ev(&o, .button), [.sendOpenOff, .showPaused])
+        XCTAssertEqual(hold(&o), [.sendOpenOff, .showPaused])
         XCTAssert(o.state == .paused && !o.showing && !o.hearing)
         XCTAssertEqual(ev(&o, .speechStarted), [])
         XCTAssertEqual(tick(&o, O.quietMs * 2), [])
         // Resuming goes open again: the receipt and the announcement before it listens.
-        XCTAssertEqual(ev(&o, .button), [.showOpen, .sendOpenOn])
+        XCTAssertEqual(hold(&o), [.showOpen, .sendOpenOn])
         XCTAssertEqual(o.state, .waiting)
         XCTAssertEqual(ev(&o, .receipt), .chimeOpen)
 
         // While talking: `end`, then `open` off.
         o = talking()
-        XCTAssertEqual(ev(&o, .button), [.stopCapture, .sendEnd, .sendOpenOff, .showPaused])
+        XCTAssertEqual(hold(&o), [.stopCapture, .sendEnd, .sendOpenOff, .showPaused])
         XCTAssertEqual(ev(&o, .endMine), [])
         XCTAssertEqual(o.state, .paused)
 
         // While asking: the service ends a grant that crosses `open` off; this Radio ignores it.
         o = listening()
         _ = ev(&o, .speechStarted)
-        XCTAssertEqual(ev(&o, .button), [.stopCapture, .discardPreRoll, .sendOpenOff, .showPaused])
+        XCTAssertEqual(hold(&o), [.stopCapture, .discardPreRoll, .sendOpenOff, .showPaused])
         XCTAssertEqual(ev(&o, .granted), [])
         XCTAssertEqual(ev(&o, .endMine), [])
         XCTAssertEqual(o.state, .paused)
@@ -232,15 +242,15 @@ final class OpenModeTests: XCTestCase {
         o = O()
         _ = ev(&o, .linkUp)
         _ = ev(&o, .switchOn)
-        XCTAssertEqual(ev(&o, .button), [.sendOpenOff, .showPaused])
+        XCTAssertEqual(hold(&o), [.sendOpenOff, .showPaused])
         XCTAssertEqual(ev(&o, .receipt), [])
         XCTAssertEqual(o.state, .paused)
         XCTAssertEqual(tick(&o, O.receiptMs), [])
         o = listening()
         _ = ev(&o, .otherTalking)
-        XCTAssertEqual(ev(&o, .button), [.sendOpenOff, .showPaused])
+        XCTAssertEqual(hold(&o), [.sendOpenOff, .showPaused])
         // Resumed while another's Turn plays: muted once the receipt comes.
-        _ = ev(&o, .button)
+        _ = hold(&o)
         _ = ev(&o, .receipt)
         _ = ev(&o, .played) // the playout's gap, not the end
         XCTAssertEqual(tick(&o, O.playedMaxMs * 2), [])
@@ -281,7 +291,7 @@ final class OpenModeTests: XCTestCase {
         var o = talking()
         XCTAssertEqual(ev(&o, .linkDown), [.stopCapture, .showClosed])
         XCTAssert(o.state == .closed && !o.showing)
-        XCTAssertEqual(ev(&o, .button), .noLink)
+        XCTAssertEqual(ev(&o, .buttonDown), .noLink)
         XCTAssertEqual(tick(&o, O.quietMs), [])
         // Rejoined with the switch at OPEN: open again, through the receipt.
         XCTAssertEqual(ev(&o, .linkUp), [.showOpen, .sendOpenOn])
@@ -306,12 +316,12 @@ final class OpenModeTests: XCTestCase {
 
         // Paused: it stays paused through the drop and the rejoin.
         o = listening()
-        _ = ev(&o, .button)
+        _ = hold(&o)
         XCTAssertEqual(ev(&o, .linkDown), [])
         XCTAssertEqual(ev(&o, .linkUp), [])
         XCTAssertEqual(o.state, .paused)
         _ = ev(&o, .linkDown)
-        XCTAssertEqual(ev(&o, .button), .noLink)
+        XCTAssertEqual(ev(&o, .buttonDown), .noLink)
         XCTAssertEqual(o.state, .paused)
 
         // Switched to PUSH while off the Channel: the rejoin doesn't open it.
@@ -328,7 +338,8 @@ final class OpenModeTests: XCTestCase {
         XCTAssertEqual(ev(&o, .switchOff), closed)
         XCTAssert(o.state == .closed && !o.showing)
         XCTAssertEqual(ev(&o, .switchOff), [])
-        XCTAssertEqual(ev(&o, .button), []) // the button is the Floor's again
+        XCTAssertEqual(ev(&o, .buttonDown), []) // the button is the Floor's again
+        XCTAssertEqual(ev(&o, .buttonUp), [])
 
         o = talking()
         XCTAssertEqual(ev(&o, .switchOff), closed.union([.stopCapture, .sendEnd]))
@@ -346,7 +357,7 @@ final class OpenModeTests: XCTestCase {
         XCTAssertEqual(ev(&o, .switchOff), [.sendOpenOff, .showClosed])
         // Paused: `open` off has gone already.
         o = listening()
-        _ = ev(&o, .button)
+        _ = hold(&o)
         XCTAssertEqual(ev(&o, .switchOff), .showClosed)
         XCTAssertEqual(o.state, .closed)
         // And switched back to OPEN after a pause: open, not paused.
@@ -363,5 +374,72 @@ final class OpenModeTests: XCTestCase {
         o = listening()
         XCTAssertEqual(tick(&o, O.quietMs - O.afterPlayMs - 1), [])
         XCTAssertEqual(tick(&o, 1), [.sendOpenOff, .showPaused])
+    }
+
+    func testTheHoldFillsAndLettingGoSoonerIsATap() {
+        var o = listening()
+        XCTAssertNil(o.holdFill(at: now))
+        XCTAssertEqual(ev(&o, .buttonDown), [], "no sound as it starts")
+        XCTAssertEqual(o.holdFill(at: now), 0)
+        XCTAssertEqual(tick(&o, 1500), [])
+        XCTAssertEqual(o.holdFill(at: now), 0.5)
+        XCTAssertEqual(tick(&o, 1400), [])
+        // Let go at 2.9 s: no pause, only the hint.
+        XCTAssertEqual(ev(&o, .buttonUp), .hintOpen)
+        XCTAssertNil(o.holdFill(at: now))
+        XCTAssertEqual(o.state, .listening)
+        XCTAssertEqual(tick(&o, O.holdMs), [], "the clock reaching 3 s later does nothing")
+        // A tap while asking or talking ends no Turn.
+        o = talking()
+        _ = ev(&o, .buttonDown)
+        XCTAssertEqual(ev(&o, .buttonUp), .hintOpen)
+        XCTAssertEqual(o.state, .talking)
+        // A tap while paused: the paused hint, and no Turn.
+        o = listening()
+        _ = hold(&o)
+        _ = ev(&o, .buttonDown)
+        _ = tick(&o, O.holdMs - 100)
+        XCTAssertEqual(ev(&o, .buttonUp), .hintPaused)
+        XCTAssertEqual(o.state, .paused)
+        XCTAssertEqual(tick(&o, O.quietMs), [])
+    }
+
+    func testAHoldPastTheClockCountsAsItComesUp() {
+        var o = listening()
+        _ = ev(&o, .buttonDown)
+        now &+= O.holdMs // no tick came
+        XCTAssertEqual(ev(&o, .buttonUp), [.sendOpenOff, .showPaused])
+        XCTAssertEqual(o.state, .paused)
+    }
+
+    func testSwitchingOrDroppingCancelsAHold() {
+        var o = listening()
+        _ = ev(&o, .buttonDown)
+        _ = ev(&o, .switchOff)
+        XCTAssertNil(o.holdingSince)
+        XCTAssertEqual(tick(&o, O.holdMs), [])
+        XCTAssertEqual(ev(&o, .buttonUp), [])
+        o = listening()
+        _ = ev(&o, .buttonDown)
+        _ = ev(&o, .linkDown)
+        XCTAssertEqual(tick(&o, O.holdMs), [])
+        XCTAssertEqual(ev(&o, .buttonUp), [])
+        XCTAssertEqual(o.state, .closed)
+    }
+
+    func testTheQuietPauseDuringAHoldDoesNotCarryOnAtOnce() {
+        var o = listening()
+        _ = tick(&o, O.quietMs - O.afterPlayMs - 1000)
+        _ = ev(&o, .buttonDown)
+        XCTAssertEqual(tick(&o, 1000), [.sendOpenOff, .showPaused])
+        XCTAssertEqual(tick(&o, O.holdMs), [])
+        XCTAssertEqual(ev(&o, .buttonUp), [])
+        XCTAssertEqual(o.state, .paused)
+    }
+
+    func testTheHoldAcrossTheClockWrap() {
+        now = UInt32.max - 1000
+        var o = listening()
+        XCTAssertEqual(hold(&o), [.sendOpenOff, .showPaused])
     }
 }

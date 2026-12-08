@@ -528,6 +528,36 @@ jobs:
           [ "$bstatus" = 0 ] || { echo "Bob didn't see Pop close as the app left the screen"; exit 1; }
           grep -q "^PopsRadio: Open: the app left the screen$" build/app-open-leave.log || { echo "The app didn't close on leaving the screen"; exit 1; }
 
+      # Hold 3 s to pause OPEN (#730, RFC 0014). The app goes open 2 s after joining; at 7 s the
+      # talk button is held 4 s: it fills with no sound (screenshot half way), and pauses at 3 s.
+      # A tap at 14 s shows how to carry on; a 4 s hold at 18 s carries on; a tap at 28 s, open,
+      # shows "Just talk. Hold for 3 seconds to pause". The taps send nothing.
+      - name: Hold 3 s to pause and carry on; a tap shows how
+        shell: bash
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_TEST_OPEN=2:0 \
+          SIMCTL_CHILD_POPSRADIO_TEST_PRESSES=7:4,14:0.5,18:4,28:0.5 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-hold.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          for i in $(seq 1 80); do grep -q "^PopsRadio: Open: holding to pause$" build/app-hold.log && break; sleep 0.25; done
+          sleep 1.5
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-hold.png
+          for i in $(seq 1 120); do grep -q "^PopsRadio: Shown: Just talk. Hold for 3 seconds to pause$" build/app-hold.log && break; sleep 0.25; done
+          echo "--- the app"; grep -E "PopsRadio: (Open|Said|Shown|Sound|test)" build/app-hold.log || true
+          grep -q "^PopsRadio: Open: holding to pause$" build/app-hold.log || { echo "The button didn't fill"; exit 1; }
+          grep -q "^PopsRadio: Said: Paused. Hold for 3 seconds to carry on$" build/app-hold.log || { echo "The hold didn't pause"; exit 1; }
+          grep -q "^PopsRadio: Shown: Paused. Hold for 3 seconds to carry on$" build/app-hold.log || { echo "No hint for a tap while paused"; exit 1; }
+          grep -q "^PopsRadio: Open: holding to carry on$" build/app-hold.log || { echo "The button didn't fill to carry on"; exit 1; }
+          grep -q "^PopsRadio: Shown: Just talk. Hold for 3 seconds to pause$" build/app-hold.log || { echo "No hint for a tap while open"; exit 1; }
+          # Open, paused, carried on: the taps sent nothing.
+          [ "$(grep -cE "^PopsRadio: Open mode: sent open (on|off)$" build/app-hold.log)" = 3 ] || { echo "Not on, off, on"; exit 1; }
+          if grep -qE "^PopsRadio: Sound: (chirp|busy)$" build/app-hold.log; then echo "A hold or tap made a sound"; exit 1; fi
+          [ -s build/pops-radio-hold.png ] || { echo "No screenshot of the hold"; exit 1; }
+
       # Every screen state (#302), each with RadioState's colour and word: the debug build's
       # POPSRADIO_TEST_STATE shows one in place of the real one, on the Channel with Nana on.
       # Then LISTENING again at the largest text size: the names follow Dynamic Type, and the
@@ -797,6 +827,8 @@ jobs:
             ios/build/pops-radio-open-self.png
             ios/build/app-open-self.log
             ios/build/app-open-leave.log
+            ios/build/pops-radio-hold.png
+            ios/build/app-hold.log
             ios/build/watch-open.log
             ios/build/watch-open-leave.log
             ios/build/recorder-open.log

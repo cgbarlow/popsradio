@@ -32,9 +32,11 @@ final class RadioModel: ObservableObject {
     @Published private(set) var openSwitch = false
     /// The red OPEN band with the Channel's name: open, and not paused.
     @Published private(set) var openBand = false
-    /// Open but paused by the talk button or 10 quiet minutes: PAUSED, and the button reads Carry on.
+    /// Open but paused by a 3 s hold of the talk button or 10 quiet minutes: PAUSED.
     @Published private(set) var openPaused = false
-    /// What open mode last said aloud, shown with it for 5 s.
+    /// When a 3 s hold of the talk button to pause or carry on began, while it fills (#730), or nil.
+    @Published private(set) var openHoldStart: Date?
+    /// What open mode last said aloud, shown with it for 5 s, or a tap's hint, shown for 3 s.
     @Published private(set) var openSaid: String?
     @Published private(set) var settings: RadioSettings
     /// The Floor's screen over READY while talking (#300), or nil for the Channel's own.
@@ -86,6 +88,8 @@ final class RadioModel: ObservableObject {
     private var talkController: TalkController?
     private var inForeground = false
     private let speech = OpenSpeech()
+    /// Counts what `openSaid` has shown, so only the latest is taken away.
+    private var openSaidCount = 0
     /// Open mode's clock, every 100 ms while the switch is at OPEN.
     private var openTicker: Timer?
     private lazy var playback: Playback = makePlayback()
@@ -192,7 +196,10 @@ final class RadioModel: ObservableObject {
         switch action {
         case .chimeOpen: say("Channel open to \(channel). Everyone on this channel can hear you")
         case .chimeClosed: say("Channel closed")
-        case .showPaused: say("Paused. Press to carry on")
+        case .showPaused: say("Paused. Hold for 3 seconds to carry on")
+        // A tap's hints are shown, not said, so the button never seems broken (RFC 0014).
+        case .hintOpen: hint("Just talk. Hold for 3 seconds to pause")
+        case .hintPaused: hint("Paused. Hold for 3 seconds to carry on")
         case .noReceipt: say("The Channel didn't answer, so it stays closed. Back to push to talk")
         case .noLink: playback.play(.noLink)
         default: break
@@ -201,12 +208,25 @@ final class RadioModel: ObservableObject {
 
     private func say(_ text: String) {
         AppLog.line("Said: \(text)")
-        openSaid = text
         // Open mode hears again once the words are out, and 300 ms more.
         speech.say(text) { [weak self] in MainActor.assumeIsolated { self?.talkController?.played() } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+        show(text, for: 5)
+    }
+
+    /// A tap's hint: on the screen for 3 s, with no sound.
+    private func hint(_ text: String) {
+        AppLog.line("Shown: \(text)")
+        show(text, for: 3)
+    }
+
+    /// Words on the screen for a while.
+    private func show(_ text: String, for seconds: Double) {
+        openSaid = text
+        openSaidCount += 1
+        let mine = openSaidCount // the same words again keep their own time
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             MainActor.assumeIsolated {
-                if self?.openSaid == text { self?.openSaid = nil }
+                if self?.openSaidCount == mine { self?.openSaid = nil }
             }
         }
     }
@@ -480,6 +500,15 @@ final class RadioModel: ObservableObject {
         if band != openBand { AppLog.line(band ? "Open: band OPEN #\(channel)" : "Open: band gone") }
         openBand = band
         openPaused = open?.state == .paused
+        // The hold filling (#730): from when it began, so the button can fill smoothly by itself.
+        if let fill = talkController?.holdFill {
+            if openHoldStart == nil {
+                AppLog.line("Open: holding to \(openPaused || !openBand ? "carry on" : "pause")")
+                openHoldStart = Date().addingTimeInterval(-fill * Double(OpenMode.holdMs) / 1000)
+            }
+        } else if openHoldStart != nil {
+            openHoldStart = nil
+        }
         keepOpenTicking(openSwitch || open.map { $0.state != .closed } ?? false)
         listeningTo = screen == .ready ? playback.talker.map(name(of:)) : nil
         let shown = testState ?? RadioState.of(channel: screen, talk: talk, listeningTo: listeningTo)

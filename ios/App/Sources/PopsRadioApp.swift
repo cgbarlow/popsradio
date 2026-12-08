@@ -99,7 +99,8 @@ struct RadioView: View {
                 if canTalk {
                     NoteField(radio: radio)
                     OpenSwitch(open: radio.openSwitch) { radio.setOpen($0) }
-                    TalkButton(title: talkTitle, height: radio.openSwitch ? 90 : 180, press: { radio.press() }, release: { radio.release() })
+                    TalkButton(title: talkTitle, height: radio.openSwitch ? 90 : 180, holdStart: radio.openHoldStart,
+                               press: { radio.press() }, release: { radio.release() })
                 }
             }
             .foregroundStyle(textColour)
@@ -187,10 +188,11 @@ struct RadioView: View {
         radio.channel.isEmpty ? Radio.name : "#\(radio.channel)"
     }
 
-    /// HOLD TO TALK at PUSH; at OPEN, PAUSE while open and CARRY ON while not.
+    /// HOLD TO TALK at PUSH; at OPEN, how to pause while open, or to carry on while not.
     private var talkTitle: String {
         guard radio.openSwitch else { return "HOLD TO TALK" }
-        return radio.openBand ? "PAUSE" : "CARRY ON"
+        // At OPEN a tap only shows a hint: the button says how long to hold (RFC 0014, #730).
+        return radio.openBand ? "HOLD 3 S TO PAUSE" : "HOLD 3 S TO CARRY ON"
     }
 
     private var canTalk: Bool {

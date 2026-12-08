@@ -4,7 +4,8 @@
 /// every event carries the time in milliseconds from any start, and the sums wrap safely.
 ///
 /// While the switch is at OPEN the talk button comes here, not to `Floor`; the caller still
-/// feeds `Floor` the Floor events, for its screen. The caller hears its microphone with
+/// feeds `Floor` the Floor events, for its screen. Held 3 s, the button pauses, or carries on when
+/// paused; a tap only shows a hint (RFC 0014, #730). core/open.c gains the same in #724. The caller hears its microphone with
 /// `VoiceActivity` only while `hearing` is true, and tells this machine what it heard.
 public struct OpenMode: Equatable, Sendable {
     /// No receipt in this long: stay closed and say so.
@@ -19,6 +20,8 @@ public struct OpenMode: Equatable, Sendable {
     public static let playedMaxMs: UInt32 = 8000
     /// 10 minutes with no Turn, anyone's: pause.
     public static let quietMs: UInt32 = 600_000
+    /// Hold the talk button this long to pause, or to carry on.
+    public static let holdMs: UInt32 = 3000
 
     public enum State: Equatable, Sendable {
         /// Not open: the switch is at PUSH, the link is down, or no receipt came.
@@ -33,7 +36,7 @@ public struct OpenMode: Equatable, Sendable {
         case talking
         /// Open but hearing nothing: playing, 300 ms after, or 2 s after its own Turn.
         case muted
-        /// The talk button or 10 quiet minutes paused it: `open` off, shows PAUSED.
+        /// A 3 s hold of the talk button or 10 quiet minutes paused it: `open` off, shows PAUSED.
         case paused
     }
 
@@ -57,8 +60,9 @@ public struct OpenMode: Equatable, Sendable {
         case endMine
         /// The speaker went quiet: playout drained, roger tail and chimes done.
         case played
-        /// The talk button pressed (down), while the switch is at OPEN.
-        case button
+        /// The talk button went down, or came up, while the switch is at OPEN: held for `holdMs` it
+        /// pauses or carries on, at `holdMs`; let go sooner, it is a tap.
+        case buttonDown, buttonUp
         /// The clock: send it at least every 100 ms.
         case tick
     }
@@ -67,8 +71,8 @@ public struct OpenMode: Equatable, Sendable {
     /// is right (show OPEN before `open` on, stop capturing before `end`, `end` before `open` off).
     /// There is no squelch chirp and no busy tone: nobody pressed anything for an open Turn.
     public struct Actions: OptionSet, Hashable, Sendable {
-        public let rawValue: UInt16
-        public init(rawValue: UInt16) { self.rawValue = rawValue }
+        public let rawValue: UInt32
+        public init(rawValue: UInt32) { self.rawValue = rawValue }
 
         /// The red OPEN band.
         public static let showOpen = Actions(rawValue: 1 << 0)
@@ -85,7 +89,7 @@ public struct OpenMode: Equatable, Sendable {
         public static let sendEnd = Actions(rawValue: 1 << 7)
         /// `{"t":"open","on":false}`
         public static let sendOpenOff = Actions(rawValue: 1 << 8)
-        /// The band gone, PAUSED, "Paused. Press to carry on".
+        /// The band gone, PAUSED, "Paused. Hold for 3 seconds to carry on".
         public static let showPaused = Actions(rawValue: 1 << 9)
         /// The band gone.
         public static let showClosed = Actions(rawValue: 1 << 10)
@@ -99,10 +103,14 @@ public struct OpenMode: Equatable, Sendable {
         public static let resetVoiceActivity = Actions(rawValue: 1 << 14)
         /// The button went nowhere: the no-connection buzz.
         public static let noLink = Actions(rawValue: 1 << 15)
+        /// A tap while open: "Just talk. Hold for 3 seconds to pause" for 3 s, with no sound.
+        public static let hintOpen = Actions(rawValue: 1 << 16)
+        /// A tap while paused: "Paused. Hold for 3 seconds to carry on", and no Turn.
+        public static let hintPaused = Actions(rawValue: 1 << 17)
 
         /// Each action on its own, lowest bit first.
         public var inOrder: [Actions] {
-            (0..<16).map { Actions(rawValue: 1 << $0) }.filter { contains($0) }
+            (0..<18).map { Actions(rawValue: 1 << $0) }.filter { contains($0) }
         }
     }
 
@@ -120,6 +128,9 @@ public struct OpenMode: Equatable, Sendable {
     private var deafUntil: UInt32 = 0  // hearing nothing before this
     private var endBy: UInt32 = 0
     private var lastTurn: UInt32 = 0   // the last Turn, anyone's, or going open: for the quiet pause
+    /// When the talk button went down, while it is held towards a pause or carrying on; nil once
+    /// that happens, or the hold is cancelled, so letting go then does nothing.
+    public private(set) var holdingSince: UInt32?
 
     public init() {}
 
@@ -128,6 +139,12 @@ public struct OpenMode: Equatable, Sendable {
 
     /// True while the Radio shows that it is open: waiting to talking, never paused.
     public var showing: Bool { state != .closed && state != .paused }
+
+    /// How far the hold has filled at `nowMs`, 0 to 1, or nil with no hold under way.
+    public func holdFill(at nowMs: UInt32) -> Double? {
+        guard let since = holdingSince else { return nil }
+        return min(1, Double(nowMs &- since) / Double(Self.holdMs))
+    }
 
     /// One event at `nowMs`: the actions to carry out.
     public mutating func handle(_ event: Event, at nowMs: UInt32) -> Actions {
@@ -140,6 +157,7 @@ public struct OpenMode: Equatable, Sendable {
 
     /// Shows OPEN, then sends `open` on, and waits for the receipt.
     private mutating func goOpen(_ now: UInt32) -> Actions {
+        holdingSince = nil
         state = .waiting
         receiptBy = now &+ Self.receiptMs
         return [.showOpen, .sendOpenOn]
@@ -176,13 +194,23 @@ public struct OpenMode: Equatable, Sendable {
     }
 
     private mutating func pause() -> Actions {
+        holdingSince = nil // the quiet pause cancels a hold, so it can't carry on at once
         let acts = stopTurn(send: true).union([.sendOpenOff, .showPaused])
         state = .paused
         return acts
     }
 
-    /// The clock, after every event: the receipt, the 30 s, the end of muting, the quiet pause.
+    /// A hold of `holdMs`: paused or closed, it goes open; otherwise it pauses.
+    private mutating func held(_ now: UInt32) -> Actions {
+        guard let since = holdingSince, Self.reached(now, since &+ Self.holdMs) else { return [] }
+        holdingSince = nil
+        return state == .closed || state == .paused ? goOpen(now) : pause()
+    }
+
+    /// The clock, after every event: the hold, the receipt, the 30 s, the end of muting, the quiet pause.
     private mutating func settle(_ now: UInt32) -> Actions {
+        let hold = held(now)
+        if !hold.isEmpty { return hold }
         switch state {
         case .waiting:
             guard Self.reached(now, receiptBy) else { return [] }
@@ -219,6 +247,7 @@ public struct OpenMode: Equatable, Sendable {
         case .switchOff:
             if !switchOn { return [] }
             switchOn = false
+            holdingSince = nil
             let acts = stopTurn(send: true)
             state = .closed
             switch s {
@@ -246,6 +275,7 @@ public struct OpenMode: Equatable, Sendable {
             if !link { return [] }
             link = false
             otherTalking = false
+            holdingSince = nil
             if s == .closed || s == .paused { return [] }
             let acts = stopTurn(send: false)
             state = .closed
@@ -306,11 +336,22 @@ public struct OpenMode: Equatable, Sendable {
             if awaitingPlayed && !otherTalking { played(now) }
             return []
 
-        case .button:
+        case .buttonDown:
             guard switchOn else { return [] }
             guard link else { return [.noLink] }
-            if s == .closed || s == .paused { return goOpen(now) }
-            return pause()
+            holdingSince = now // nothing yet: the screen shows it filling, with no sound
+            return []
+
+        case .buttonUp:
+            guard holdingSince != nil else { return [] }
+            let hold = held(now) // a hold the clock hadn't reached yet
+            if !hold.isEmpty { return hold }
+            holdingSince = nil
+            switch s {
+            case .paused: return [.hintPaused]
+            case .closed: return []
+            default: return [.hintOpen]
+            }
 
         case .tick:
             return []

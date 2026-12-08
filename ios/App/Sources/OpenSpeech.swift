@@ -2,7 +2,7 @@ import AVFoundation
 
 /// Open mode's words, said aloud with the system's speech (docs/client-behaviour.md, "Open
 /// mode"; #661): "Channel open to family. Everyone on this channel can hear you", "Channel
-/// closed", "Paused. Press to carry on". `then` runs once the words have been said, or cut off
+/// closed", "Paused. Hold for 3 seconds to carry on". `then` runs once the words have been said, or cut off
 /// by the next, so open mode hears nothing of its own announcement.
 final class OpenSpeech: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
