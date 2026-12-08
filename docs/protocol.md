@@ -72,6 +72,10 @@ informative:
     title: "Overline RFC 0010: Limits on Frames, text messages, seq and the Floor re-take"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0010-frame-and-floor-limits.md
     date: 2026-12-08
+  OVERLINE-RFC0011:
+    title: "Overline RFC 0011: Notes, typed words on a Channel"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0011-typed-messages.md
+    date: 2026-12-08
   FCM-HTTP-V1:
     title: "Send a message using the HTTP v1 API"
     target: https://firebase.google.com/docs/cloud-messaging/send/v1-api
@@ -137,7 +141,8 @@ specifies the connection, the JSON control messages, the binary audio Frame, the
 turn-taking rules, the Transcript and Private features, and how a Radio signs its
 requests with its own key, is paired or signed in, learns its Channels, is
 woken to hear a Turn from its start, is told about Turns on the Channels it is
-not on, and is told when its Account is closed.
+not on, and is told when its Account is closed. It also specifies Notes: words
+a Member types and sends to its Channel.
 
 --- middle
 
@@ -256,6 +261,12 @@ Pre-roll:
 Transcript:
 : The words of one Turn, made once from the Talker's recording and sent to every
   Member of the Channel.
+
+Note:
+: Words a Member types and sends to its Channel, instead of holding the talk
+  button ({{notes}}). A Note is not a Turn: it needs no Floor, and has no audio,
+  no `spurt` and no Transcript. Radios show it with the Transcripts, in time
+  order.
 
 Push token:
 : A token a platform's push service gives a Radio, which the service uses to
@@ -1166,6 +1177,14 @@ and whose `notify` is `words`, once per Turn, at the first of:
   send it, or transcription failed ({{sending-a-turn-for-transcription}}). A
   Transcript that arrives later sends nothing more.
 
+**A Note** ({{notes}}) sends a `transcript` push at once, carrying the Note's id
+as `turn` and `"note":true`, to every notify token whose `refs` hold the Channel
+and whose `notify` is `turns` or `words`. It never goes to a `wake` token: there
+is nothing to hear. There is no `turn` push for a Note. Every other rule
+applies: never to the sender's Radio, nor a Radio on the Channel now, at most 20
+a minute to one Radio, never while the Account is closed, and quiet within 60
+seconds of the last alerting push or `elsewhere` for the same Radio and Channel.
+
 "On the Channel now" is judged when the push goes: a Radio that was on the
 Channel for the Turn but has since left is pushed to.
 
@@ -1199,12 +1218,15 @@ The payload is the same for every kind:
 |---|---|---|
 | `ref` | string | The Channel a Turn has started on, or whose Turn's words are ready |
 | `event` | string | `turn`: a Turn has started. `transcript`: the Turn's words are ready, or there will be none |
-| `turn` | string | The Turn's id: 16 lowercase hex characters the service makes at random at `granted`. It means nothing outside this Channel and is never reused |
+| `turn` | string | The Turn's id: 16 lowercase hex characters the service makes at random at `granted`, or a Note's id ({{notes}}). It means nothing outside this Channel and is never reused |
 | `quiet` | boolean | Present, and `true`, only on a quiet update |
+| `note` | boolean | Present, and `true`, only when `turn` is a Note's id ({{notes}}) |
 {: title="Push payload"}
 
 That is all it carries: no Talker's name, no sender id, no `spurt`, no Channel
-name, no words, and never audio. A Radio MUST ignore payload fields it does not
+name, no words, and never audio. `note` tells a Radio whose lookup fails to say
+that someone wrote rather than spoke; it is the one thing a push service learns
+of a Note. A Radio MUST ignore payload fields it does not
 know, so that later RFCs can add to them. A `wake` push carries `event` `turn`
 and the `turn` id too; a Radio that predates them ignores them.
 
@@ -1576,7 +1598,7 @@ words of `who`'s Turn `spurt`. See {{transcripts}}.
 ### transcripts (list)
 
 Sent to the new Radio straight after `joined`: the Channel's last 20
-Transcripts, oldest first. See {{transcripts}}.
+Transcripts and Notes, oldest first. See {{transcripts}} and {{notes}}.
 
 ~~~ json
 {"t":"transcripts","list":[
@@ -1586,8 +1608,29 @@ Transcripts, oldest first. See {{transcripts}}.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `list` | array | Up to 20 Transcripts, oldest first, each shaped like a `transcript` message without its `t`. An empty array if there are none |
+| `list` | array | Up to 20 Transcripts and Notes, oldest first, each a Transcript, shaped like a `transcript` message without its `t`, or a Note ({{notes}}). An empty array if there are none |
 {: title="transcripts"}
+
+### note
+
+Sent to everyone on the Channel, the sender included, as soon as the service
+has a Member's Note. See {{notes}}.
+
+~~~ json
+{"t":"note","who":3,"name":"Bob","text":"On my way",
+ "at":1764792060000}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `who` | integer | The sender's sender id |
+| `name` | string | The sender's name at the time |
+| `text` | string | The words, as the service keeps them |
+| `at` | integer | When the service got it, in milliseconds since 1970-01-01T00:00:00Z. Unique within a Channel, among Transcripts and Notes together |
+{: title="note"}
+
+It has the fields of `transcript` but `spurt`, so a Radio can show it with the
+same code.
 
 ### private (from the service)
 
@@ -1694,6 +1737,7 @@ it.
 | `at` | integer | `transcript` only: when the Turn ended, or the Transcript's own `at` when it has one |
 | `text` | string | `transcript` only, and only when the Turn has a Transcript: its words. Never on a Private Channel |
 | `quiet` | boolean | Present, and `true`, only on a quiet update |
+| `note` | boolean | Present, and `true`, only for a Note ({{notes}}). Then `turn` is the Note's id, `name` its sender's and `at` its own |
 {: title="elsewhere"}
 
 **Which Radios.** The service sends `elsewhere` on each connection a Radio has
@@ -1715,7 +1759,10 @@ for it:
 - `transcript` at the first of the three moments a `transcript` push goes: the
   Transcript is sent; `end`, when the Channel is Private or the Account's
   Transcripts are paused; or 30 seconds after `end`
-  ({{when-the-service-pushes}}).
+  ({{when-the-service-pushes}});
+- `transcript`, with `note`, at once for a Note ({{notes}}), to every Radio it
+  would go to for a Turn on that Channel. `text` is left out on a Private
+  Channel, as for a Turn.
 
 **Quiet** is the notifier's one rule, so `elsewhere` and the pushes share it: an
 `elsewhere` within 60 seconds of the last alerting `elsewhere`, or alerting
@@ -1745,6 +1792,7 @@ Sent to the Radio that pinged, in reply to `ping`.
 | `{"t":"end"}` | The talk button came up, after the last audio Frame has been sent |
 | `{"t":"private","on":true}` | The Member flipped the Channel's Private control. `on` is a boolean: `true` for Private, `false` for Transcribe |
 | `{"t":"ping"}` | Every 30 seconds ({{keeping-the-connection-alive}}) |
+| `{"t":"note","text":"On my way"}` | The Member sent a Note ({{notes}}) |
 {: title="Messages from a Radio"}
 
 # Audio Frames
@@ -1993,8 +2041,9 @@ and the Account's quota whether they are transcribed today
 ## Coming on the Channel
 
 A Radio coming on the Channel gets a `transcripts` message
-({{transcripts-list}}) straight after `joined`: the last 20, oldest first. It
-replaces whatever Transcripts the Radio was showing. A Radio that does not know
+({{transcripts-list}}) straight after `joined`: the last 20 Transcripts and Notes
+({{notes}}), oldest first. It replaces whatever Transcripts and Notes the Radio
+was showing. A Radio that does not know
 the message ignores it ({{control-messages}}). While the Account's Transcripts
 are paused, a `paused` message follows straight after `transcripts`
 ({{transcripts-paused}}). A Radio that joined with `replay=1` then gets `replay`
@@ -2014,9 +2063,9 @@ The request target is one line; it is folded above to fit the page. As for
 `/transcribe`, a paired Radio MUST send `ref` and sign the request, and a Radio
 that is not paired sends `channel=<channel>` in place of `ref` and does not sign.
 
-The service answers `{"list":[...]}`: up to 20 Transcripts that ended before
-`before`, oldest first, each shaped as in the `transcripts` message. An empty list
-means there are no more.
+The service answers `{"list":[...]}`: up to 20 Transcripts and Notes whose `at`
+is before `before`, oldest first, each shaped as in the `transcripts` message,
+Notes among them ({{notes}}). An empty list means there are no more.
 
 | Status | Meaning |
 |---|---|
@@ -2033,7 +2082,8 @@ means there are no more.
 
 A Radio that has been pushed a `turn` or a `transcript` ({{when-the-service-pushes}})
 finds out who spoke, and what they said, with its signed `/transcripts` request
-and the query parameter `turn`:
+and the query parameter `turn`. The same request finds a Note by its id
+({{notes}}):
 
 ~~~
 GET https://<service host>/transcripts?token=<token>&ref=<ref>
@@ -2055,6 +2105,11 @@ Transcripts, and the 200 body is:
 ~~~
 
 ~~~ json
+{"turn":{"name":"Bob","state":"ended","at":1764792060000,
+         "text":"On my way","note":true}}
+~~~
+
+~~~ json
 {"turn":null}
 ~~~
 
@@ -2064,7 +2119,8 @@ Transcripts, and the 200 body is:
 | `name` | string | The Talker's name at the time, as in `transcript` |
 | `state` | string | `talking` while the Turn goes on, `ended` after |
 | `at` | integer | `ended` only: when it ended, as in `transcript`. The Transcript's own `at` when it has one |
-| `text` | string | Only when the Turn has a Transcript: its words. Never for a Private Turn, or one with no Transcript yet |
+| `text` | string | Only when the Turn has a Transcript: its words. Never for a Private Turn, or one with no Transcript yet. For a kept Note, its words |
+| `note` | boolean | Present, and `true`, only for a Note. Its `state` is always `ended`, and `name` and `at` are the Note's |
 {: title="/transcripts?turn answer"}
 
 A Radio that sent `turn` and got no `turn` member treats it as a failed lookup;
@@ -2078,6 +2134,12 @@ for 10 minutes after each one's `end`. That is what answers for a Turn in
 progress, a Private Turn, or one whose Transcript is not ready. It applies on a
 Private Channel too: a name and a time, never words. A service restart loses it,
 and the answer is then `null`.
+
+A Note is found the same way: a kept Note for as long as it is kept, by the id
+kept with it. A Note on a Private Channel joins that memory, with its sender's
+name and `at` and no words, so the memory is of the last 20 Turns and Notes.
+The query parameter keeps its name, `turn`: it finds the thing a push or
+`elsewhere` named, whichever it is.
 
 ## Keeping Transcripts
 
@@ -2161,6 +2223,84 @@ not paused.
 - A Radio MUST NOT stop, delay or refuse a Turn because Transcripts are paused.
 
 How a Radio shows that Transcripts are paused is in {{CLIENT-BEHAVIOUR}}.
+
+# Notes
+
+A Member sends a **Note** by sending `{"t":"note","text":...}` on its connection
+to the Channel. A Note does not need the Floor and does not touch it: the
+service handles it at once, whether or not someone holds the Floor, and it MUST
+NOT delay `granted`, `talking`, a Frame or `end`. A Talker may send one too. The
+reasons for the choices below are in {{OVERLINE-RFC0011}}.
+
+**What the service does with it.** The service first makes `text` one line: it
+replaces each run of white space, line breaks included, with one space, and
+trims both ends. It then drops the Note, without telling anyone, if:
+
+- `text` is not a string, or is empty once trimmed;
+- `text` is over **500 characters**, counted as Unicode code points, once
+  trimmed;
+- the sender has sent **20** Notes in the last minute on this connection;
+  anything past that is dropped, not queued;
+- the Channel is archived or deleted.
+
+Otherwise it sets `at` to the time it got the Note, moved on by a millisecond
+while a Transcript or Note of this Channel already has that `at`, gives the Note
+an id made as a Turn's is (16 lowercase hex characters at random, never
+reused), and sends a `note` message ({{note}}) to every Member on the Channel,
+the sender included. A Radio MUST NOT send a `text` over 500 characters; the
+4,096-byte limit on a Radio's text messages ({{control-messages}}) applies as to
+any message.
+
+**The sender's own `note` is its receipt.** A Radio knows its Note was sent when
+a `note` comes back with its own sender id and its `text` made one line as the
+service makes it. A Radio that sees none within 5 seconds treats the Note as not
+sent. A service that predates Notes ignores `note`, so a Radio sees no receipt
+and says so.
+
+**Keeping Notes.** Unless the Channel is Private, the service keeps each Note
+with the Channel's Transcripts, words only, for as long as it keeps them
+({{keeping-transcripts}}). A Note is in the Channel's `transcripts` list on
+joining ({{transcripts-list}}) and in `/transcripts` answers
+({{older-transcripts}}), among the Transcripts in order of `at`, shaped like a
+`note` message without its `t` and with `"note":true`:
+
+~~~ json
+{"t":"transcripts","list":[
+ {"who":1,"name":"Alice","spurt":12,
+  "text":"Lunch is at noon","at":1764792000000},
+ {"who":3,"name":"Bob","text":"On my way",
+  "at":1764792060000,"note":true}]}
+~~~
+
+The last 20 counts Notes and Transcripts together. A Note is about 0.5 to 2 KB
+kept. A kept Note is found by its id ({{looking-up-a-turn}}).
+
+**Pushes and `elsewhere`.** A Note sends a `transcript` push at once, with
+`"note":true`, to `turns` and `words` tokens, and never a `turn` push or a
+`wake` ({{when-the-service-pushes}}). It sends one `elsewhere`, with `event`
+`transcript`, at once, to every Radio it would go to for a Turn ({{elsewhere}}):
+
+~~~ json
+{"t":"elsewhere","ref":"a01b6c2d8e9f40718293a4b5c6d7e8f9",
+ "event":"transcript","turn":"5c0d9e8f7a6b4c3d","name":"Bob",
+ "at":1764792060000,"text":"On my way","note":true}
+~~~
+
+**On a Private Channel** ({{private}}) a Note is still sent to every Member on
+the Channel, as a Turn is still heard, but the service keeps nothing of it
+beyond what it keeps of a Private Turn ({{looking-up-a-turn}}): no words. Its
+push and `elsewhere` carry no words.
+
+**Transcripts paused** ({{transcripts-paused}}) does not touch Notes: they use
+no transcription, and count nothing against the quota.
+
+**Order.** A Transcript's `at` is when its Turn ended; a Note's is when the
+service got it. So a Note sent while a Turn's Transcript is still being made
+arrives first but sorts after it. A Radio SHOULD place each Transcript and Note
+it gets by `at`, so the list it shows live is the list it gets on joining again.
+
+Every Radio MUST show a Note's `text` as plain text, never as markup. How a
+Radio shows Notes is in {{CLIENT-BEHAVIOUR}}.
 
 # Private
 
@@ -2277,8 +2417,10 @@ Any change to the wire format MUST bump the version: the subprotocol, the
 - **A new control message or close reason.** Radios ignore messages they do not
   know, and treat a close with a reason they do not know as a drop
   ({{reconnecting}}), so adding either does not bump the version (`transcript`,
-  `transcripts`, `private`, `channels`, `paused`, `replay` and `elsewhere` were
-  added this way, and the close reasons `removed`, `closed` and `too big`).
+  `transcripts`, `private`, `channels`, `paused`, `replay`, `elsewhere` and
+  `note` were added this way, and the close reasons `removed`, `closed` and
+  `too big`). A Note in the `transcripts` list, with no `spurt`, came with
+  `note`: a Radio that predates it shows the entry as a Transcript or skips it.
 - **A new codec value.** A codec value added by an RFC does not bump the version,
   provided every conforming Radio is required to decode it (codec 1 was added
   this way).
@@ -2294,8 +2436,8 @@ Any change to the wire format MUST bump the version: the subprotocol, the
   `replay=1` does, provided no other Radio's connection changes. Signed
   requests, pairing, the Channel list, joining by reference, signing in and
   out, the quota's 429 on `/transcribe`, `/radio/push` with its new kinds and
-  its signed `GET`, `turn` on `/transcripts`, `replay=1` and 423
-  `Account closed` were added this way.
+  its signed `GET`, `turn` on `/transcripts`, `replay=1`, 423
+  `Account closed`, and a Note's id answered by `turn` were added this way.
 
 The service MUST accept every version that has shipped, so a Radio that missed an
 update keeps talking. How Radios of different versions share one Channel is for
@@ -2309,7 +2451,7 @@ Wire changes go through a numbered RFC in `docs/rfcs/` of the repository, accept
 by both authors (issue #146). Wording fixes, and the client behaviour in
 {{CLIENT-BEHAVIOUR}}, may be changed by either author.
 
-This version folds in ten accepted RFCs: RFC 0001 from issue #149, the
+This version folds in eleven accepted RFCs: RFC 0001 from issue #149, the
 `overline.v1` subprotocol; RFC 0002 from issue #54, Opus as codec 1; RFC 0003
 from issue #201, Radio keys and pairing {{OVERLINE-RFC0003}}; RFC 0004 from
 issue #202, the Channel list and joining by reference {{OVERLINE-RFC0004}};
@@ -2318,9 +2460,10 @@ RFC 0006 from issue #317, a signed-in Person's Radio {{OVERLINE-RFC0006}};
 RFC 0007 from issue #341, telling a Radio its Account's Transcripts are paused
 {{OVERLINE-RFC0007}}; RFC 0008 from issue #390, telling a Radio its Account
 is closed {{OVERLINE-RFC0008}}; RFC 0009 from issue #474, notifications
-through the push path {{OVERLINE-RFC0009}}; and RFC 0010 from issue #580,
+through the push path {{OVERLINE-RFC0009}}; RFC 0010 from issue #580,
 limits on Frames, text messages, `seq` and the Floor re-take
-{{OVERLINE-RFC0010}}.
+{{OVERLINE-RFC0010}}; and RFC 0011 from issue #598, Notes, typed words on a
+Channel {{OVERLINE-RFC0011}}.
 
 # Security Considerations
 
@@ -2386,8 +2529,9 @@ Points already decided:
   checks `ref`, and every entry of `refs`, against the Radio's Channel list when
   it registers a push token, and forgets the token, or the Channel from `refs`,
   when the Channel leaves it ({{registering-a-push-token}}).
-- **Pushes cannot be used to pester.** They come only from Turns, which only a
-  Member on the Channel can start; one push per Turn for each token; at most 20
+- **Pushes cannot be used to pester.** They come only from Turns and Notes,
+  which only a Member on the Channel can start or send; one push per Turn or
+  Note for each token; at most 20
   a minute to one Radio; and only one alert a minute for each Radio and Channel
   ({{when-the-service-pushes}}).
 - **What the Radio fetches, it already could.** The lookup is signed and needs
@@ -2429,6 +2573,13 @@ Points already decided:
   name has no key, and the hold-off follows only its connection
   ({{turn-taking}}). The service keeps in memory a count of the Turn's Frames
   until it ends, and whose Turn it was for 500 ms after; nothing new is logged.
+- **Notes are bounded, and never markup.** A Note is at most 500 characters,
+  and a Member may send at most 20 a minute; with the 20 pushes a minute to one
+  Radio, that bounds what one Member can do to the others ({{notes}}). A Member
+  is already a Radio of the same Account, so this is a nuisance within a
+  family. The service never renders a Note as HTML, and every Radio shows
+  `text` as plain text. A Note is said by the connection it comes on, so it adds
+  no new identity.
 
 # Privacy Considerations
 
@@ -2484,6 +2635,11 @@ Points already decided:
   reference, with its own key, can ask, and every Member sees it arrive with
   `member`. It cannot ask for an older Turn than the last, or one more than 10
   seconds over ({{hearing-a-turn-from-its-start}}).
+- **A Note is seen by exactly who sees a Transcript:** the Members on the
+  Channel, and later Members through the list; nobody else, and never a
+  Steward. It is kept as long as Transcripts, words only, and a Private Channel
+  keeps no words of it. A push service learns only that a push is a Note, from
+  `note` in the payload, never its words or its sender's name ({{notes}}).
 - **`paused`** ({{paused}}) goes only to the Account's own Channels and carries
   no counts. Every Account resumes at the same 00:00 UTC, so `resumes` says
   nothing about the Account.
@@ -2612,6 +2768,12 @@ RFC ({{changing-this-specification}}).
     Frames forwarded rather than the last `seq`, making a re-taker wait rather
     than denying it or keeping a queue, 500 ms for any end reason, and staying
     `overline.v1`: the reasons and the alternatives are in {{OVERLINE-RFC0010}}.
+17. **Notes.** A new `note` message rather than a `transcript` with no `spurt`,
+    one list with the Transcripts in order of `at` rather than a store of their
+    own, sending on the open connection rather than an HTTP endpoint, no Floor
+    and no text to speech, 500 characters on one line, 20 a minute, nothing kept
+    on a Private Channel, pushes to `turns` and `words` tokens, and staying
+    `overline.v1`: the reasons and the alternatives are in {{OVERLINE-RFC0011}}.
 
 # Implementation Notes
 {: removeInRFC="true"}

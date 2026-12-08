@@ -26,6 +26,13 @@ const rows = section
 const NAME = "Pat";
 const TEXT = "Dinner's ready";
 
+/**
+ * A Note's rows (RFC 0011, folded by #601): talk.html doesn't read `note` on a push yet, so
+ * these two are left out of the word-for-word checks until it does. Drop this then.
+ */
+const NOTE_ROWS = ["`ended`, no `text`, with `note`", "`null`, or the lookup failed, on a `transcript` push with `note`"];
+const turnRows = rows.filter(({ gives }) => !NOTE_ROWS.includes(gives));
+
 /** What our code answers for one row's "the lookup gives". */
 function ours(gives, name = NAME, text = TEXT) {
   if (gives === "`talking`") return bodyFor("turn", { name, state: "talking" });
@@ -37,16 +44,17 @@ function ours(gives, name = NAME, text = TEXT) {
   return bodyFor(event, null);
 }
 
-test("the doc's Notifications table has its five rows", () => {
-  assert.equal(rows.length, 5);
+test("the doc's Notifications table has its seven rows, two of them a Note's", () => {
+  assert.equal(rows.length, 7);
+  assert.deepEqual(rows.slice(5).map((r) => r.gives), NOTE_ROWS);
 });
 
 test("each body is the doc's, word for word", () => {
-  for (const { gives, body } of rows) assert.equal(ours(gives), body, gives);
+  for (const { gives, body } of turnRows) assert.equal(ours(gives), body, gives);
 });
 
 test("the body takes the Talker's name and words from the lookup", () => {
-  for (const { gives, body } of rows) {
+  for (const { gives, body } of turnRows) {
     assert.equal(ours(gives, "Nana", "Tea's on"), body.replace(NAME, "Nana").replace(TEXT, "Tea's on"), gives);
   }
 });
