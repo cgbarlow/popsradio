@@ -1,6 +1,6 @@
 # RFC 0014: Tap to line up, your turn in 5 seconds, and hold 3 seconds to pause
 
-Status: draft
+Status: accepted
 Issue: #718
 Authors: Chris Barlow (drafted by Chris's agent, for #681)
 
@@ -216,4 +216,12 @@ Each with a recommendation. Chris and Richard settle them in the PR.
 
 ## Decision
 
-<!-- Filled in when both people accept or reject it. -->
+Accepted on 9 December 2026 by Chris Barlow and Richard Fortune. PR #719 brought it in as a draft.
+
+The open questions, each settled as recommended:
+
+1. A tap on an open Radio that doesn't line up only shows "Just talk. Hold for 3 seconds to pause" for 3 s, with no sound.
+2. A tap on a paused Radio only shows "Paused. Hold for 3 seconds to carry on"; it doesn't start a Turn.
+3. The your-turn window is 5 s, on the wire as `within`; the pause hold is 3 s, in `docs/client-behaviour.md`. Both are tuned after the week with Pop.
+4. Your turn is the squelch chirp twice, 120 ms apart; "You're next" / "You're 2nd in line" with IN LINE · Tap to leave; "Your turn: hold to talk" (PUSH) and "Your turn: go ahead" (open), with the seconds left; "Missed your turn" for 5 s, silent; a filling ring or bar during the 3 s hold.
+5. On the R1 the 3 s hold works on the side button only.
