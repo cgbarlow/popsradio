@@ -163,7 +163,7 @@ No version bump: this stays `overline.v1`.
 - **The `turn` push for a Turn from the Line** goes a little later, at its first Frame. Push payloads are unchanged.
 - **A Radio built to this on a service built only to RFC 0013** would tap and let go, stay in the Line (that service only takes it out on `end` or a close), and be granted without `within`, then lose the Turn after 1.5 s. The rollout below prevents it; as a fallback, a Radio granted from the Line with no `within` while its button is up sends `end` at once, so the next is granted, and shows "Missed your turn". An open Radio's tap on that service is `denied`, which shows WAIT as `denied` always does.
 
-**Rollout order.** The service ships first (`within`, the 5 s wait, open Members in the Line, a waiter's `open` change, the push timing). Then `core/` and each Radio change hold to tap, and tap to pause to a 3 s hold, together, in one ticket per Radio, so no Radio is left half changed.
+**Rollout order.** The service ships first (`within`, the 5 s wait, open Members in the Line, a waiter's `open` change, the push timing). Then, on each Radio, first a PUSH Radio taps to line up and gets its your-turn window; then, in one change, an open Radio pauses by the 3 s hold and taps to line up, so that no open Radio's tap ever both pauses and lines up. Until its second change, an open Radio pauses by a tap and stays out of the Line, as RFC 0013 has it.
 
 ## Tests
 
