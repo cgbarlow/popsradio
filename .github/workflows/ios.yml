@@ -433,6 +433,35 @@ jobs:
           grep -q "^PopsRadio: Note sent: Back in five$" build/app-note.log || { echo "The app didn't take its Note back as the receipt"; exit 1; }
           if grep -q "^PopsRadio: Note not sent" build/app-note.log; then echo "A Note read Not sent"; exit 1; fi
 
+      # Another Member open (#659, RFC 0012): the app joins again, then a scripted Member, Bob,
+      # goes open for 8 s. The app shows "Bob opened the Channel", READY's "Bob is open" and
+      # "Bob · OPEN" in who's on; then "Bob closed the Channel" when Bob stops.
+      - name: Another Member goes open, then closes
+        shell: bash
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-open.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          for i in $(seq 1 30); do grep -q "^PopsRadio: Private: off on joining$" build/app-open.log && break; sleep 0.5; done
+          grep -q "^PopsRadio: Private: off on joining$" build/app-open.log || { echo "The app didn't join"; cat build/app-open.log; exit 1; }
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN node ci/go-open.mjs "$POPSRADIO_LIVE_CHANNEL" Bob 8 \
+            > build/go-open.log 2>&1 &
+          bob=$!
+          for i in $(seq 1 40); do grep -q "^PopsRadio: Bob opened the Channel$" build/app-open.log && break; sleep 0.25; done
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-open.png
+          wait "$bob" || { echo "Bob didn't go open and close"; cat build/go-open.log; exit 1; }
+          for i in $(seq 1 20); do grep -q "^PopsRadio: Bob closed the Channel$" build/app-open.log && break; sleep 0.25; done
+          echo "--- Bob"; cat build/go-open.log
+          echo "--- the app"; grep -E "^PopsRadio: (Open|Bob|Screen)" build/app-open.log || true
+          grep -q "^PopsRadio: Bob opened the Channel$" build/app-open.log || { echo "The app didn't show Bob open"; exit 1; }
+          grep -q "^PopsRadio: Open: Bob is open$" build/app-open.log || { echo "READY didn't say Bob is open"; exit 1; }
+          grep -q "^PopsRadio: Bob closed the Channel$" build/app-open.log || { echo "The app didn't show Bob close"; exit 1; }
+          grep -q "^PopsRadio: Open: nobody$" build/app-open.log || { echo "READY still said someone was open"; exit 1; }
+
       # Every screen state (#302), each with RadioState's colour and word: the debug build's
       # POPSRADIO_TEST_STATE shows one in place of the real one, on the Channel with Nana on.
       # Then LISTENING again at the largest text size: the names follow Dynamic Type, and the
@@ -688,6 +717,9 @@ jobs:
             ios/build/app-private.log
             ios/build/flip-private.log
             ios/build/pops-radio-note.png
+            ios/build/pops-radio-open.png
+            ios/build/app-open.log
+            ios/build/go-open.log
             ios/build/app-note.log
             ios/build/send-note.log
             ios/build/recorder.log

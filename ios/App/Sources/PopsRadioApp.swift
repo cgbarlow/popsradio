@@ -71,6 +71,12 @@ struct RadioView: View {
                         .multilineTextAlignment(.center)
                         .accessibilityIdentifier("private-line")
                 }
+                if let line = radio.openLine {
+                    Text(line)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("open-line")
+                }
                 if paired && radio.channels.count > 1 {
                     ChannelDots(channels: radio.channels, current: radio.current)
                 }
@@ -120,6 +126,11 @@ struct RadioView: View {
             if let talker = radio.state.talkerLine {
                 Text(talker).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
             }
+            // READY's line while another Member is open (RFC 0012).
+            if radio.state == .ready, let open = radio.openReadyLine {
+                Text(open).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("open-ready-line")
+            }
             if let detail {
                 Text(detail).font(.body).multilineTextAlignment(.center)
             }
@@ -127,7 +138,7 @@ struct RadioView: View {
                 VStack(spacing: 8) {
                     Text("\(radio.members.count) on").font(.headline)
                     ForEach(radio.members, id: \.id) { member in
-                        Text(member.name).font(.title3)
+                        Text(OpenMembers.listed(member)).font(.title3)
                     }
                 }
             }

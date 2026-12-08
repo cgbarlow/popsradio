@@ -41,9 +41,8 @@ final class ControlMessageTests: XCTestCase {
         return RepoSources.matches(#"^\| `(\{"t":[^`]*\})` \|"#, in: radio).map { $0[0] }
     }
 
-    /// RFC 0012's open mode, folded into the spec by #644: the Swift reads `open` in #659 and
-    /// sends it in #661. Until then these are left out of the round trips. Drop them then.
-    static let notYetRead: Set<String> = ["open"]
+    /// RFC 0012's open mode, folded into the spec by #644: the Swift reads `open` (#659), and
+    /// sends it in #661. Until then it is left out of the Radio's round trips. Drop it then.
     static let notYetSent: Set<String> = [#"{"t":"open","on":true}"#]
 
     // MARK: - From the service, round trips through the spec's own examples
@@ -56,7 +55,7 @@ final class ControlMessageTests: XCTestCase {
     }
 
     func testEveryServiceExampleDecodesAndEncodesBackTheSame() throws {
-        for e in try serviceExamples() where !Self.notYetRead.contains(e.heading) {
+        for e in try serviceExamples() {
             let message = ServiceMessage.decode(e.json)
             if case .ignored(let why) = message {
                 XCTFail("\(e.heading): ignored (\(why)): \(e.json)")
@@ -71,8 +70,7 @@ final class ControlMessageTests: XCTestCase {
     }
 
     func testTheSpecsExamplesReadAsTheirFields() throws {
-        let decoded = Dictionary(try serviceExamples().filter { !Self.notYetRead.contains($0.heading) }
-                                     .map { ($0.json, ServiceMessage.decode($0.json)) },
+        let decoded = Dictionary(try serviceExamples().map { ($0.json, ServiceMessage.decode($0.json)) },
                                  uniquingKeysWith: { a, _ in a })
         let want: Set<ServiceMessage> = [
             .joined(Joined(v: 1, you: 3, members: [Member(id: 1, name: "Alice"), Member(id: 3, name: "Bob")],
@@ -97,6 +95,7 @@ final class ControlMessageTests: XCTestCase {
             .elsewhere(Elsewhere(ref: "a01b6c2d8e9f40718293a4b5c6d7e8f9", event: "transcript",
                                  turn: "9b2e4c1d7a3f5e60", name: "Pat", at: 1764792000000,
                                  text: "Dinner's ready", quiet: true)),
+            .open(who: 3, on: true),
             .pong,
         ]
         XCTAssertEqual(Set(decoded.values), want)
@@ -299,10 +298,51 @@ final class ControlMessageTests: XCTestCase {
         XCTAssertEqual(ServiceMessage.decode(#"{"t":"end","who":1,"reason":"preempted"}"#),
                        .end(who: 1, reason: .other("preempted")))
         XCTAssertEqual(ServiceMessage.decode(#"{"t":"end","who":1}"#), .end(who: 1, reason: .other("")))
-        for r in ["end", "silence", "limit", "left"] {
+        for r in ["end", "silence", "limit", "left", "yield"] {
             XCTAssertEqual(EndReason(rawValue: r).rawValue, r)
         }
         XCTAssertEqual(EndReason(rawValue: "silence"), .silence)
+    }
+
+    func testYieldIsAnOpenTurnGivingWayToAPressedButton() {
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"end","who":3,"reason":"yield"}"#), .end(who: 3, reason: .yield))
+        XCTAssertEqual(EndReason(rawValue: "yield"), .yield)
+    }
+
+    // MARK: - Open mode (RFC 0012)
+
+    func testOpenSaysWhoAndWhetherTheyAreOpenNow() {
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"open","who":3,"on":true}"#), .open(who: 3, on: true))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"open","who":3,"on":false}"#), .open(who: 3, on: false))
+        XCTAssertEqual(ServiceMessage.open(who: 3, on: true).type, "open")
+    }
+
+    func testAnOpenWithoutWhoOrABooleanOnIsIgnored() {
+        for json in [#"{"t":"open","on":true}"#, #"{"t":"open","who":3}"#, #"{"t":"open","who":3,"on":"true"}"#,
+                     #"{"t":"open","who":-1,"on":true}"#, #"{"t":"open","who":"3","on":true}"#] {
+            XCTAssertEqual(ServiceMessage.decode(json), .ignored(.malformed("open")), json)
+        }
+    }
+
+    func testJoinedMarksTheMembersThatAreOpen() {
+        let json = #"{"t":"joined","v":1,"you":3,"members":[{"id":1,"name":"Pop","open":true},"#
+            + #"{"id":2,"name":"Nana","open":false},{"id":3,"name":"Bob"},{"id":4,"name":"Jo","open":"yes"}],"#
+            + #""talking":null,"private":false}"#
+        guard case .joined(let j) = ServiceMessage.decode(json) else { return XCTFail() }
+        // `open` counts only as `true`: absent, or anything else, is not open.
+        XCTAssertEqual(j.members, [Member(id: 1, name: "Pop", open: true), Member(id: 2, name: "Nana"),
+                                   Member(id: 3, name: "Bob"), Member(id: 4, name: "Jo")])
+    }
+
+    func testAMemberThatIsNotOpenIsSentWithNoOpenField() throws {
+        let j = ServiceMessage.joined(Joined(v: 1, you: 3, members: [Member(id: 1, name: "Pop", open: true),
+                                                                     Member(id: 3, name: "Bob")],
+                                             talking: nil, isPrivate: false))
+        let back = try JSONSerialization.jsonObject(with: try j.encoded()) as? [String: Any]
+        let members = try XCTUnwrap(back?["members"] as? [[String: Any]])
+        XCTAssertEqual(members[0]["open"] as? Bool, true)
+        XCTAssertNil(members[1]["open"])
+        XCTAssertEqual(ServiceMessage.decode(try j.encoded()), j)
     }
 
     func testResumedEarlyIgnoresAnyResumes() {
