@@ -206,7 +206,7 @@ test("no push goes out while the Account is closed", async () => {
   c.w.register(FIRST).setSuspended(true, STEWARD);
   await c.objects.kitchen.ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
   await c.objects.kitchen.settle();
-  assert.deepEqual(pop.sent.at(-1), { t: "granted" });
+  assert.deepEqual(pop.sent.at(-1), { t: "granted", limit: 60000 });
   assert.deepEqual(apns.sent, []);
   // Open again, the next Turn pushes.
   c.w.register(FIRST).setSuspended(false, STEWARD);

@@ -51,7 +51,7 @@ test("a Note goes to every Member, the sender included, with who, name, text and
 test("a Note while another Member holds the Floor neither ends nor delays that Turn", async () => {
   const { ch, pop, sam } = await pair();
   await ch.webSocketMessage(pop, '{"t":"floor"}');
-  assert.deepEqual(pop.sent.at(-1), { t: "granted" });
+  assert.deepEqual(pop.sent.at(-1), { t: "granted", limit: 60000 });
   await ch.webSocketMessage(pop, frame(1, 7, 0));
   await ch.webSocketMessage(sam, note("Can't talk, in a meeting"));
   await ch.webSocketMessage(pop, frame(1, 7, 1));

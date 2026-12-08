@@ -73,7 +73,7 @@ test("a Radio on the Channel is closed so it joins again at once, then rejoins a
   const c = await live();
   assert.equal(c.sockets.length, 2, "both joined the new object");
   await c.ch.webSocketMessage(pop2, JSON.stringify({ t: "floor" }));
-  assert.deepEqual(pop2.sent.at(-1), { t: "granted" });
+  assert.deepEqual(pop2.sent.at(-1), { t: "granted", limit: 60000 });
   const frame = new Uint8Array(8 + 640);
   frame.set(writeHeader({ codec: 0, sender: pop2.attachment.id, spurt: 1, seq: 0 }));
   await c.ch.webSocketMessage(pop2, frame.buffer);

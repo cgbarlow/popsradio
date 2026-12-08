@@ -220,8 +220,8 @@ test("a re-take with no one else asking waits, and is granted at 500 ms", async 
   await tick(RETAKE_HOLD_MS - 120 - 1);
   assert.deepEqual(said(pop), [], "still waiting at 499 ms");
   await tick(1);
-  assert.deepEqual(said(pop), [{ t: "granted" }]);
-  assert.deepEqual(said(sam), [{ t: "talking", who: 1 }]);
+  assert.deepEqual(said(pop), [{ t: "granted", limit: 60000 }]);
+  assert.deepEqual(said(sam), [{ t: "talking", who: 1, limit: 60000 }]);
   await ch.webSocketMessage(pop, f(1, 4, 0));
   assert.deepEqual(framesOf(sam), [0], "the Turn is Pop's");
 });
@@ -234,8 +234,8 @@ test("another Member's floor inside the 500 ms is granted, and the re-taker deni
   await ch.webSocketMessage(pat, '{"t":"floor"}');
   await tick(280);
   await ch.webSocketMessage(sam, '{"t":"floor"}');
-  assert.deepEqual(said(sam), [{ t: "granted" }]);
-  assert.deepEqual(said(pat), [{ t: "talking", who: 2 }, { t: "denied", who: 2 }], "talking, then denied");
+  assert.deepEqual(said(sam), [{ t: "granted", limit: 60000 }]);
+  assert.deepEqual(said(pat), [{ t: "talking", who: 2, limit: 60000 }, { t: "denied", who: 2 }], "talking, then denied");
   await tick(RETAKE_HOLD_MS);
   assert.equal(said(pat).length, 2, "no granted at 500 ms");
   await ch.webSocketMessage(sam, f(2, 1, 0));
@@ -248,7 +248,7 @@ test("a re-take after 500 ms is granted at once", async () => {
   await tick(RETAKE_HOLD_MS);
   pop.sent.length = 0;
   await ch.webSocketMessage(pop, '{"t":"floor"}');
-  assert.deepEqual(said(pop), [{ t: "granted" }]);
+  assert.deepEqual(said(pop), [{ t: "granted", limit: 60000 }]);
 });
 
 test("another Member asking in the hold-off, with no one waiting, is granted at once", async () => {
@@ -257,7 +257,7 @@ test("another Member asking in the hold-off, with no one waiting, is granted at 
   sam.sent.length = 0;
   await tick(10);
   await ch.webSocketMessage(sam, '{"t":"floor"}');
-  assert.deepEqual(said(sam), [{ t: "granted" }]);
+  assert.deepEqual(said(sam), [{ t: "granted", limit: 60000 }]);
 });
 
 test("the hold-off follows any end reason: silence, limit and left as well as end", async () => {
@@ -268,7 +268,7 @@ test("the hold-off follows any end reason: silence, limit and left as well as en
   await ch.webSocketMessage(pop, '{"t":"floor"}');
   assert.deepEqual(said(pop), [], "it waits after silence too");
   await tick(RETAKE_HOLD_MS);
-  assert.deepEqual(said(pop), [{ t: "granted" }]);
+  assert.deepEqual(said(pop), [{ t: "granted", limit: 60000 }]);
 });
 
 test("a second connection of the same Radio key waits too (a join by reference)", async () => {
@@ -283,7 +283,7 @@ test("a second connection of the same Radio key waits too (a join by reference)"
   await c.ch.webSocketMessage(again, '{"t":"floor"}');
   assert.ok(!said(again).some((m) => m.t === "granted"), "it waits");
   await tick(RETAKE_HOLD_MS);
-  assert.deepEqual(said(again).at(-1), { t: "granted" });
+  assert.deepEqual(said(again).at(-1), { t: "granted", limit: 60000 });
 });
 
 test("a join by name has no key: a new connection that gets the last Talker's id does not wait", async () => {
@@ -295,7 +295,7 @@ test("a join by name has no key: a new connection that gets the last Talker's id
   const other = await c.join("Someone"); // takes id 1, the lowest free
   assert.equal(other.attachment.id, 1);
   await c.ch.webSocketMessage(other, '{"t":"floor"}');
-  assert.deepEqual(said(other).at(-1), { t: "granted" });
+  assert.deepEqual(said(other).at(-1), { t: "granted", limit: 60000 });
 });
 
 test("a re-taker that leaves while it waits is let go: nobody is granted at 500 ms", async () => {
@@ -307,7 +307,7 @@ test("a re-taker that leaves while it waits is let go: nobody is granted at 500 
   await tick(RETAKE_HOLD_MS);
   assert.ok(!said(sam).some((m) => m.t === "talking"));
   await ch.webSocketMessage(sam, '{"t":"floor"}');
-  assert.deepEqual(said(sam).at(-1), { t: "granted" });
+  assert.deepEqual(said(sam).at(-1), { t: "granted", limit: 60000 });
 });
 
 test("a re-taker that asks again while it waits is answered once", async () => {
@@ -317,5 +317,5 @@ test("a re-taker that asks again while it waits is answered once", async () => {
   await ch.webSocketMessage(pop, '{"t":"floor"}');
   await ch.webSocketMessage(pop, '{"t":"floor"}');
   await tick(RETAKE_HOLD_MS);
-  assert.deepEqual(said(pop), [{ t: "granted" }]);
+  assert.deepEqual(said(pop), [{ t: "granted", limit: 60000 }]);
 });
