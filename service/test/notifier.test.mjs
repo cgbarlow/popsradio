@@ -288,7 +288,7 @@ test("a turn push goes to every wake token for the Channel and every turns notif
   await ok(radios.Hall, alert([hall.ref]));
   const pop = await joinByName(w);
   await turn(w, pop, "kitchen", { end: false });
-  assert.deepEqual(pop.ws.sent.at(-1), { t: "granted" });
+  assert.deepEqual(pop.ws.sent.at(-1), { t: "granted", limit: 60000 });
   const byRadio = Object.fromEntries(Object.entries(radios).map(([n, r]) => [r.ref, n]));
   assert.deepEqual(push.sent.map((p) => [byRadio[p.radio], p.kind, p.payload.event]).sort(), [
     ["Alert", "apns-alert", "turn"],
@@ -709,7 +709,7 @@ test("a notify kind with no adapter yet is kept, never sent to, and logged witho
   try {
     const pop = await joinByName(w);
     await turn(w, pop);
-    assert.deepEqual(pop.ws.sent.find((m) => m.t === "granted"), { t: "granted" });
+    assert.deepEqual(pop.ws.sent.find((m) => m.t === "granted"), { t: "granted", limit: 60000 });
   } finally {
     [console.log, console.error] = [log, error];
   }

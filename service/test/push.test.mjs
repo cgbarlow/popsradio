@@ -155,7 +155,7 @@ test("a Turn's start pushes once to each registered Radio off the Channel, and t
   assert.equal((await hallway.call(`/ref/${k.ref}/ws`, { headers: WS })).status, 101);
 
   const pop = await turn(w);
-  assert.deepEqual(pop.sent.at(-1), { t: "granted" });
+  assert.deepEqual(pop.sent.at(-1), { t: "granted", limit: 60000 });
   // RFC 0009 adds the event and the Turn's id to the wake push's payload; never `quiet`.
   const id = apns.sent[0]?.payload.turn;
   assert.match(id ?? "", /^[0-9a-f]{16}$/, "the Turn's id: 16 lowercase hex");
@@ -203,7 +203,7 @@ test("granted is never held up by the push", async () => {
   const ch = w.object("kitchen");
   const pop = ch.sockets.at(-1);
   await ch.ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
-  assert.deepEqual(pop.sent.at(-1), { t: "granted" }, "granted is out while APNs hasn't answered");
+  assert.deepEqual(pop.sent.at(-1), { t: "granted", limit: 60000 }, "granted is out while APNs hasn't answered");
 });
 
 test("a removed Radio's token is gone", async () => {
@@ -303,7 +303,7 @@ test("with no APNs key set, pushes are skipped with one log line, and the Turn g
   console.log = console.error = (...a) => logged.push(a.join(" "));
   try {
     const pop = await turn(w);
-    assert.deepEqual(pop.sent.at(-1), { t: "granted" });
+    assert.deepEqual(pop.sent.at(-1), { t: "granted", limit: 60000 });
   } finally {
     [console.log, console.error] = [log, error];
   }

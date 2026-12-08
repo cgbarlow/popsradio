@@ -56,9 +56,9 @@ test("a floor from a Member not open, during an open Turn: end yield to everyone
   clear();
   await ch.webSocketMessage(sam, FLOOR);
   const yielded = { t: "end", who: 1, reason: "yield" };
-  assert.deepEqual(said(sam), [yielded, { t: "granted" }]);
-  assert.deepEqual(said(pop), [yielded, { t: "talking", who: 2 }]);
-  assert.deepEqual(said(kit), [yielded, { t: "talking", who: 2 }]);
+  assert.deepEqual(said(sam), [yielded, { t: "granted", limit: 60000 }]);
+  assert.deepEqual(said(pop), [yielded, { t: "talking", who: 2, limit: 60000 }]);
+  assert.deepEqual(said(kit), [yielded, { t: "talking", who: 2, limit: 60000 }]);
 });
 
 test("the yielded Turn's late Frames are dropped; the pressed Turn's are forwarded", async () => {
@@ -91,8 +91,8 @@ test("the yielded Member's floor is denied during the pressed Turn, and waits 2 
   await tick(OPEN_RETAKE_HOLD_MS - 100 - 1);
   assert.deepEqual(said(pop), [], "still waiting at 1,999 ms after the pressed Turn's end");
   await tick(1);
-  assert.deepEqual(said(pop), [{ t: "granted" }]);
-  assert.deepEqual(said(kit), [{ t: "talking", who: 1 }]);
+  assert.deepEqual(said(pop), [{ t: "granted", limit: 30000 }]);
+  assert.deepEqual(said(kit), [{ t: "talking", who: 1, limit: 30000 }]);
 });
 
 test("after the pressed Turn, the presser waits its own 500 ms and beats the yielded Member", async () => {
@@ -107,8 +107,8 @@ test("after the pressed Turn, the presser waits its own 500 ms and beats the yie
   await ch.webSocketMessage(sam, FLOOR);
   assert.deepEqual(said(sam), [], "the presser waits too");
   await tick(RETAKE_HOLD_MS - 200);
-  assert.deepEqual(said(sam), [{ t: "granted" }]);
-  assert.deepEqual(said(pop), [{ t: "talking", who: 2 }, { t: "denied", who: 2 }]);
+  assert.deepEqual(said(sam), [{ t: "granted", limit: 60000 }]);
+  assert.deepEqual(said(pop), [{ t: "talking", who: 2, limit: 60000 }, { t: "denied", who: 2 }]);
   await tick(OPEN_RETAKE_HOLD_MS);
   assert.ok(!said(pop).some((m) => m.t === "granted"), "no granted at 2 s");
 });
@@ -122,8 +122,8 @@ test("a third Member's floor while the yielded Member waits is granted, and the 
   await ch.webSocketMessage(pop, FLOOR);
   await tick(1000);
   await ch.webSocketMessage(kit, FLOOR);
-  assert.deepEqual(said(kit), [{ t: "granted" }]);
-  assert.deepEqual(said(pop), [{ t: "talking", who: 3 }, { t: "denied", who: 3 }]);
+  assert.deepEqual(said(kit), [{ t: "granted", limit: 60000 }]);
+  assert.deepEqual(said(pop), [{ t: "talking", who: 3, limit: 60000 }, { t: "denied", who: 3 }]);
 });
 
 test("a floor from an open Member is denied during an open Turn and during a pressed Turn", async () => {
@@ -159,7 +159,7 @@ test("the open Turn's Talker asking again is granted again, not yielded", async 
   await ch.webSocketMessage(pop, FLOOR);
   clear();
   await ch.webSocketMessage(pop, FLOOR);
-  assert.deepEqual(said(pop), [{ t: "granted" }]);
+  assert.deepEqual(said(pop), [{ t: "granted", limit: 30000 }]);
   assert.deepEqual(said(sam), []);
 });
 
@@ -185,7 +185,7 @@ test("an open Turn stays open across hibernation", async () => {
   const sam = sockets[1];
   sam.sent.length = 0;
   await woken.ch.webSocketMessage(sam, FLOOR);
-  assert.deepEqual(said(sam), [{ t: "end", who: 1, reason: "yield" }, { t: "granted" }]);
+  assert.deepEqual(said(sam), [{ t: "end", who: 1, reason: "yield" }, { t: "granted", limit: 60000 }]);
 });
 
 // The 30-second limit.
@@ -237,8 +237,8 @@ test("after its own open Turn, an open Member's floor waits 2 s, then is granted
   await tick(OPEN_RETAKE_HOLD_MS - 100 - RETAKE_HOLD_MS - 1);
   assert.deepEqual(said(pop), [], "still waiting at 1,999 ms");
   await tick(1);
-  assert.deepEqual(said(pop), [{ t: "granted" }]);
-  assert.deepEqual(said(sam), [{ t: "talking", who: 1 }]);
+  assert.deepEqual(said(pop), [{ t: "granted", limit: 30000 }]);
+  assert.deepEqual(said(sam), [{ t: "talking", who: 1, limit: 30000 }]);
 });
 
 test("another Member's floor in the 2 s is granted, and the waiting open Member denied", async () => {
@@ -249,8 +249,8 @@ test("another Member's floor in the 2 s is granted, and the waiting open Member 
   await ch.webSocketMessage(pop, FLOOR);
   await tick(1500);
   await ch.webSocketMessage(sam, FLOOR);
-  assert.deepEqual(said(sam), [{ t: "granted" }]);
-  assert.deepEqual(said(pop), [{ t: "talking", who: 2 }, { t: "denied", who: 2 }]);
+  assert.deepEqual(said(sam), [{ t: "granted", limit: 60000 }]);
+  assert.deepEqual(said(pop), [{ t: "talking", who: 2, limit: 60000 }, { t: "denied", who: 2 }]);
 });
 
 test("the 2 s follows any end reason: silence and limit as well as end", async () => {
@@ -263,7 +263,7 @@ test("the 2 s follows any end reason: silence and limit as well as end", async (
   await tick(RETAKE_HOLD_MS);
   assert.deepEqual(said(pop), [], "still waiting past 500 ms");
   await tick(OPEN_RETAKE_HOLD_MS - RETAKE_HOLD_MS);
-  assert.deepEqual(said(pop), [{ t: "granted" }]);
+  assert.deepEqual(said(pop), [{ t: "granted", limit: 30000 }]);
 });
 
 test("an open Member's floor 2 s after its own open Turn is granted at once", async () => {
@@ -273,7 +273,7 @@ test("an open Member's floor 2 s after its own open Turn is granted at once", as
   await tick(OPEN_RETAKE_HOLD_MS);
   clear();
   await ch.webSocketMessage(pop, FLOOR);
-  assert.deepEqual(said(pop), [{ t: "granted" }]);
+  assert.deepEqual(said(pop), [{ t: "granted", limit: 30000 }]);
 });
 
 test("a Member not open, after its own pressed Turn, still waits only 500 ms", async () => {
@@ -283,7 +283,7 @@ test("a Member not open, after its own pressed Turn, still waits only 500 ms", a
   clear();
   await ch.webSocketMessage(sam, FLOOR);
   await tick(RETAKE_HOLD_MS);
-  assert.deepEqual(said(sam), [{ t: "granted" }]);
+  assert.deepEqual(said(sam), [{ t: "granted", limit: 60000 }]);
 });
 
 // open on:false.

@@ -310,6 +310,8 @@ interface Waiting {
 
 /** A Turn's limit: 30 s for an open Turn, 60 s for any other. */
 const limitOf = (floor: Floor) => (floor.open ? OPEN_LIMIT_MS : LIMIT_MS);
+/** RFC 0013's countdown: milliseconds from now until `floor`'s Turn ends with `limit`, by the alarm's deadline. */
+const leftOf = (floor: Floor) => Math.max(0, floor.grantedAt + limitOf(floor) - Date.now());
 
 /**
  * The Turn kept for a Radio that asks to hear it from its start: from `granted`, a copy
@@ -410,6 +412,7 @@ export class Channel extends DurableObject<Env> {
       you: id,
       members: [...members, me], // a joiner is never open yet
       talking: this.floor?.who ?? null,
+      ...(this.floor && { limit: leftOf(this.floor) }),
       private: isPrivate,
       turns,
     });
@@ -826,7 +829,7 @@ export class Channel extends DurableObject<Env> {
       await this.grant(ws, me);
       for (const w of held) if (w.ws !== ws) send(w.ws, { t: "denied", who: me.id });
     } else if (this.floor.who === me.id) {
-      send(ws, { t: "granted" });
+      send(ws, { t: "granted", limit: leftOf(this.floor) });
     } else if (this.floor.open && !attachmentOf(ws)?.open) {
       // A pressed button beats an open microphone (RFC 0012): the open Turn ends `yield`, and
       // this `floor` is granted as if the Floor were free. The yielded Member waits until the
@@ -907,8 +910,9 @@ export class Channel extends DurableObject<Env> {
     this.kept = { who: me.id, name: me.name, frames: [] }; // the last Turn's are dropped at once
     this.forgetOldTurns();
     this.remembered = [...this.remembered, { turn: this.floor.turn!, name: me.name }].slice(-TURNS_REMEMBERED);
-    send(ws, { t: "granted" });
-    this.broadcast({ t: "talking", who: me.id }, ws);
+    const limit = limitOf(this.floor);
+    send(ws, { t: "granted", limit });
+    this.broadcast({ t: "talking", who: me.id, limit }, ws);
     // Only now the pushes (#312, #479): they never hold up granted or talking.
     this.ctx.waitUntil(this.push("turn", this.floor.turn!, radio ?? null, { name: me.name }));
     this.armSilence(); // silence is counted from the grant
