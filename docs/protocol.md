@@ -80,6 +80,10 @@ informative:
     title: "Overline RFC 0012: Open mode, hands-free Turns"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0012-open-mode.md
     date: 2026-12-08
+  OVERLINE-RFC0013:
+    title: "Overline RFC 0013: Taking turns, Break in or Line up, and the Turn's countdown"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0013-taking-turns.md
+    date: 2026-12-08
   FCM-HTTP-V1:
     title: "Send a message using the HTTP v1 API"
     target: https://firebase.google.com/docs/cloud-messaging/send/v1-api
@@ -148,7 +152,9 @@ woken to hear a Turn from its start, is told about Turns on the Channels it is
 not on, and is told when its Account is closed. It also specifies Notes: words
 a Member types and sends to its Channel, and open mode, in which a Radio that
 the person with it has switched to OPEN takes Turns by voice, with every Member
-shown that it is open.
+shown that it is open. Each Channel's Taking turns setting says whether a
+pressed button breaks into an open Turn or waits in a Line, and every Radio is
+told how long the current Turn has left.
 
 --- middle
 
@@ -174,8 +180,12 @@ In outline:
   in on it. The Radio then fetches its Channel list and joins each Channel by
   the Channel's reference.
 - **Open mode** lets a Radio take Turns by voice, hands-free, when the person
-  with it switches it on at the Radio. Every Member sees that it is open, and a
-  pressed button still beats it ({{open-mode}}).
+  with it switches it on at the Radio. Every Member sees that it is open, and on a
+  Break in Channel a pressed button still beats it ({{open-mode}}).
+- **Taking turns** is a Channel's setting, chosen by an Owner or Admin: Break
+  in, where a pressed button ends an open Turn, or Line up, where a press while
+  someone talks waits in the Line for the Floor ({{taking-turns}}). Every Radio
+  is told how long a Turn has left, for a countdown.
 
 This version carries some shortcuts taken for early testing: TLS only with no
 end-to-end sealing, a shared test token alongside the Radio's own key, joining
@@ -252,7 +262,8 @@ Talker:
 
 Turn:
 : One hold of the talk button by the Talker, or one open Turn, from `granted` to
-  `end`. Numbered on the wire by the `spurt` field.
+  `end`. Numbered on the wire by the `spurt` field. A Turn ends at its limit: 60
+  seconds, or 30 for an open Turn ({{turn-taking}}).
 
 Frame:
 : 20 ms of audio in one binary WebSocket message, with its 8-byte header.
@@ -282,6 +293,16 @@ Open:
 Open Turn:
 : A Turn taken by an open Member, started when its Radio heard speech rather
   than by the talk button ({{open-turns}}).
+
+Taking turns:
+: A Channel's setting for how its Floor is shared when two want it: **Break in**
+  (the default) or **Line up** ({{taking-turns}}). An Owner or Admin sets it;
+  every Member is told.
+
+Line:
+: On a Line up Channel, the Members waiting for the Floor, in the order they
+  pressed. The first in the Line is granted the Floor as soon as the Turn ends
+  ({{the-line}}).
 
 Push token:
 : A token a platform's push service gives a Radio, which the service uses to
@@ -1516,7 +1537,17 @@ Sent to the new Radio straight after it connects.
 ~~~ json
 {"t":"joined","v":1,"you":3,
  "members":[{"id":1,"name":"Alice"},{"id":3,"name":"Bob"}],
- "talking":null,"private":false}
+ "talking":null,"private":false,"turns":"break-in"}
+~~~
+
+On a Line up Channel, during Alice's Turn, with Cat waiting in the Line:
+
+~~~ json
+{"t":"joined","v":1,"you":3,
+ "members":[{"id":1,"name":"Alice"},{"id":3,"name":"Bob"},
+  {"id":5,"name":"Cat"}],
+ "talking":1,"limit":21400,"private":false,
+ "turns":"line-up","line":[5]}
 ~~~
 
 | Field | Type | Meaning |
@@ -1525,7 +1556,10 @@ Sent to the new Radio straight after it connects.
 | `you` | integer | This Radio's sender id |
 | `members` | array of `{"id":integer,"name":string,"open":boolean}` | The Members on the Channel now, this Radio included. `open` is present, and `true`, only for a Member that is open ({{open-mode}}) |
 | `talking` | integer or `null` | The sender id of whoever holds the Floor, or `null` |
+| `limit` | integer | Present only when `talking` is not `null`: milliseconds from now until that Turn ends at its limit ({{the-countdown}}) |
 | `private` | boolean | The Channel's mode: `true` for Private, `false` for Transcribe ({{private}}) |
+| `turns` | string | The Channel's Taking turns: `"break-in"` or `"line-up"` ({{taking-turns}}). A Radio treats any other value as `"break-in"` |
+| `line` | array of integer | Present only on a Line up Channel: the sender ids in the Line, first first. Empty when no one waits ({{the-line}}) |
 {: title="joined"}
 
 ### member
@@ -1551,12 +1585,18 @@ stops being open ({{open-mode}}).
 Sent to the requester: the Floor is now theirs.
 
 ~~~ json
-{"t":"granted"}
+{"t":"granted","limit":60000}
 ~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `limit` | integer | Milliseconds from now until this Turn ends at its limit (reason `limit`): 60000, or 30000 for an open Turn ({{the-countdown}}) |
+{: title="granted"}
 
 ### denied
 
-Sent to the requester: someone else holds the Floor.
+Sent to the requester: someone else holds the Floor, and the requester is not
+put in the Line ({{the-line}}).
 
 ~~~ json
 {"t":"denied","who":1}
@@ -1572,12 +1612,13 @@ Sent to the requester: someone else holds the Floor.
 Sent to everyone except the Talker: a Turn has started.
 
 ~~~ json
-{"t":"talking","who":1}
+{"t":"talking","who":1,"limit":30000}
 ~~~
 
 | Field | Type | Meaning |
 |---|---|---|
 | `who` | integer | The Talker's sender id |
+| `limit` | integer | Milliseconds from now until this Turn ends at its limit (reason `limit`): 60000, or 30000 for an open Turn ({{the-countdown}}) |
 {: title="talking"}
 
 ### end (from the service)
@@ -1680,6 +1721,34 @@ or stops being open. See {{open-mode}}.
 | `who` | integer | The Member's sender id |
 | `on` | boolean | `true` when it is open now, `false` when it is not |
 {: title="open"}
+
+### turns
+
+Sent to everyone on the Channel when an Owner or Admin changes the Channel's
+Taking turns. See {{taking-turns}}.
+
+~~~ json
+{"t":"turns","mode":"line-up"}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `mode` | string | `"break-in"` or `"line-up"`. A Radio treats any other value as `"break-in"` |
+{: title="turns"}
+
+### line
+
+Sent to everyone on the Channel whenever the Line changes: a Member joins it,
+leaves it, or is granted the Floor from it. See {{the-line}}.
+
+~~~ json
+{"t":"line","order":[5,2]}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `order` | array of integer | The sender ids in the Line now, first first. Empty when it has emptied |
+{: title="line"}
 
 ### channels
 
@@ -1822,6 +1891,7 @@ Sent to the Radio that pinged, in reply to `ping`.
 | Message | When |
 |---|---|
 | `{"t":"floor"}` | The talk button went down, or an open Radio heard speech ({{open-mode}}) |
+| `{"t":"floor","line":true}` | As `floor`, from a Radio that can wait in the Line: it shows its place, keeps the button held, and drops its Pre-roll while it waits ({{the-line}}). A Radio that does not send `line:true` is never put in the Line |
 | `{"t":"end"}` | The talk button came up, or an open Radio stopped hearing speech, after the last audio Frame has been sent |
 | `{"t":"private","on":true}` | The Member flipped the Channel's Private control. `on` is a boolean: `true` for Private, `false` for Transcribe |
 | `{"t":"ping"}` | Every 30 seconds ({{keeping-the-connection-alive}}) |
@@ -1950,8 +2020,9 @@ concealment.
 
 - **One Talker per Channel.** When the Floor is free, `floor` MUST be answered
   with `granted`. When someone else holds it, `floor` MUST be answered with
-  `denied` carrying their sender id. When the requester already holds it, `floor`
-  MUST be answered with `granted` again.
+  `denied` carrying their sender id, except where Open Turns ({{open-turns}})
+  and the Line ({{the-line}}) say otherwise. When the requester already holds
+  it, `floor` MUST be answered with `granted` again.
 - **A Turn ends** when the Talker sends `end` (reason `end`), when **1.5 seconds**
   pass with no audio from the Talker, counted from the grant or the last Frame
   (reason `silence`), after **60 seconds** in total from the grant (reason
@@ -1963,9 +2034,10 @@ concealment.
   Radio key (a join by reference, {{connecting}}). If another Member sends
   `floor` while it waits, that Member is granted the Floor and the waiting one
   is answered `denied`. If no one else does, the waiting one is answered
-  `granted` when the 500 ms are up. There is no queue and no priority
-  otherwise. The only pre-emption is a pressed button's over an open Turn
-  ({{open-turns}}).
+  `granted` when the 500 ms are up. There is no other queue or priority: a
+  Line up Channel's Line ({{the-line}}) is the only queue, and a pressed
+  button's over an open Turn on a Break in Channel ({{open-turns}}) the only
+  pre-emption.
 - **Order is guaranteed.** The service MUST send `granted` before it accepts any
   of that Turn's Frames, MUST forward Frames in order, and MUST send `end` after
   the last Frame it forwarded for the Turn. Frames arriving after the end MUST be
@@ -1976,6 +2048,14 @@ A Radio that lets go and presses again at once waits up to 500 ms longer for
 later Pat's `floor` arrives and waits; at 400 ms Sam's `floor` arrives. Sam gets
 `granted` and the Channel gets `talking`, then Pat gets `denied` with Sam's
 sender id. Had Sam not pressed, Pat would have got `granted` at 500 ms.
+
+## The Countdown
+
+`limit` in `granted`, `talking` and `joined` says how long the Turn has left
+before it ends with `limit`, counted when the service sent it. A Radio may
+count it down by its own clock; it is a guide, off by the message's time in
+flight, and the service's own deadline is what ends the Turn. What a Radio
+shows for it is in {{CLIENT-BEHAVIOUR}}.
 
 ## Pre-roll
 
@@ -1991,8 +2071,9 @@ it still sends what it captured, then `end`.
 A Turn is an **open Turn** when the Member that sent its `floor` was open
 ({{open-mode}}) when the service got it. For an open Turn:
 
-- **A pressed button beats an open microphone.** While an open Turn holds the
-  Floor, a `floor` from a Member that is not open MUST end the open Turn, with
+- **A pressed button beats an open microphone, on a Break in Channel only**
+  ({{taking-turns}}). While an open Turn holds the Floor on a Break in Channel,
+  a `floor` from a Member that is not open MUST end the open Turn, with
   `end` reason `yield` to everyone, and then be answered `granted`, with
   `talking` to the others, as if the Floor had been free. The open Turn's Frames
   still in flight after its `end` are dropped. The Member whose open Turn
@@ -2000,7 +2081,8 @@ A Turn is an **open Turn** when the Member that sent its `floor` was open
   its retake hold (below) has passed. This is the only pre-emption in this
   version: a `floor` from an open Member, during any Turn, is answered `denied`
   as today, and so is a `floor` from a Member that is not open during a Turn
-  that is not open.
+  that is not open. On a Line up Channel nobody's Turn is ended by another's
+  `floor` ({{the-line}}).
 - **An open Turn lasts at most 30 seconds** from the grant (reason `limit`), in
   place of 60.
 - **After its own open Turn ends, for any reason, an open Member's `floor` waits
@@ -2011,6 +2093,42 @@ A Turn is an **open Turn** when the Member that sent its `floor` was open
 A Turn's openness is fixed at its `floor`. A Member that goes open or stops
 being open during its own Turn does not change that Turn, except as
 {{open-mode}} says for `open` with `on:false`.
+
+## The Line
+
+On a **Line up** Channel ({{taking-turns}}):
+
+- **Joining.** A `floor` with `line:true` from a Member that is not open, while
+  another Member holds the Floor, MUST put it at the back of the Line, and the
+  service sends `line` to everyone. The sender gets no `denied`: its own id in
+  `line` is its answer. A `floor` from a Member already in the Line changes
+  nothing and is not answered.
+- **Not joining.** A `floor` without `line:true`, a `floor` from an open Member,
+  and a `floor` when the Line already holds **5** Members are answered `denied`,
+  as on a Break in Channel. No `floor` ends another's Turn: there is no `yield`
+  on a Line up Channel.
+- **Leaving.** A Member in the Line leaves it when it sends `end` (its person
+  let go) or its connection closes; the service sends `line` to everyone.
+- **Passing the Floor.** When a Turn ends, for any reason, and the Line is not
+  empty, the service sends `end` as usual, then grants the first in the Line at
+  once, as if the Floor had been free (`granted` to it, `talking` to the
+  others), then sends `line` with the rest. The retake hold does not hold back
+  the Line: it applies only to `floor`s that are not in it. The ended Talker
+  that presses again while others hold the Floor joins the back of the Line.
+- **A Turn from the Line** is a Turn like any other, with the same limit and
+  silence rule. A Radio that was granted but sends no Frame for 1.5 seconds
+  loses it (`silence`), and the next in the Line is granted.
+- **Changing the setting.** When the Channel becomes Break in, each Member in
+  the Line is answered `denied` with the Talker's id, the service sends `line`
+  with an empty `order`, then `turns`. When it becomes Line up, the service
+  sends `turns`; the Line starts empty.
+
+A Radio that sends `line:true` shows its place in the Line, keeps the talk
+button held, does not capture while it waits, and starts its Pre-roll afresh
+on `granted` ({{CLIENT-BEHAVIOUR}}).
+
+On a **Break in** Channel, `line:true` is ignored: the `floor` is answered as
+if it had no `line`.
 
 ## The Silence Rule Counts Frames
 
@@ -2429,6 +2547,23 @@ open sends that Turn as an open Turn, since the Member is open.
 ({{hearing-a-turn-from-its-start}}) and transcribed unless the Channel is
 Private or Transcripts are paused, exactly as any other Turn.
 
+# Taking Turns
+
+Each Channel has one Taking turns setting, kept by the service: **Break in**,
+the default, or **Line up**. It stays until changed, through archiving and
+moving the Channel to another region. On a Break in Channel a pressed button
+ends an open Turn ({{open-turns}}); on a Line up Channel a press while someone
+else holds the Floor waits in the Line ({{the-line}}). The reasons for the
+choices below are in {{OVERLINE-RFC0013}}.
+
+- **Only an Owner or Admin changes it,** in the Portal, through the Account's
+  admin API, which is the service's own and not this protocol's. No message
+  from a Radio changes it.
+- **The service tells every Member on the Channel** with `turns`
+  ({{turns}}), and gives it in `joined`'s `turns`.
+
+How a Radio shows the setting and the Line is in {{CLIENT-BEHAVIOUR}}.
+
 # Private
 
 Each Channel has one mode, kept by the service: **Transcribe** (the default) or
@@ -2468,6 +2603,22 @@ the button for one second.
 {: title="Example Turn"}
 
 If Bob presses while Alice is talking, he gets `{"t":"denied","who":1}`.
+
+On a Line up Channel, Alice (sender id 1) holds the Floor, and Bob (2) and Cat
+(3) press while she talks. Their Radios can wait in the Line.
+
+| # | Direction | Message |
+|---|---|---|
+| 1 | Bob → service | `{"t":"floor","line":true}` |
+| 2 | service → all | `{"t":"line","order":[2]}` |
+| 3 | Cat → service | `{"t":"floor","line":true}` |
+| 4 | service → all | `{"t":"line","order":[2,3]}` |
+| 5 | Alice → service | `{"t":"end"}` |
+| 6 | service → all | `{"t":"end","who":1,"reason":"end"}` |
+| 7 | service → Bob | `{"t":"granted","limit":60000}` |
+| 8 | service → Alice, Cat | `{"t":"talking","who":2,"limit":60000}` |
+| 9 | service → all | `{"t":"line","order":[3]}` |
+{: title="Example Turn from the Line"}
 
 # Test Vectors
 
@@ -2545,13 +2696,19 @@ Any change to the wire format MUST bump the version: the subprotocol, the
   know, and treat a close with a reason they do not know as a drop
   ({{reconnecting}}), so adding either does not bump the version (`transcript`,
   `transcripts`, `private`, `channels`, `paused`, `replay`, `elsewhere`,
-  `note` and `open` were added this way, and the close reasons `removed`,
-  `closed` and `too big`). A Note in the `transcripts` list, with no `spurt`,
+  `note`, `open`, `turns` and `line` were added this way, and the close reasons
+  `removed`, `closed` and `too big`). A Note in the `transcripts` list, with no `spurt`,
   came with `note`: a Radio that predates it shows the entry as a Transcript or
   skips it. `open` in `joined`'s `members`, and the `end` reason `yield`, came
   with `open`: a Radio that predates them ignores the field, and ends the Turn
   on any `end`, whatever its reason. A service that predates `open` ignores it,
-  so the Radio gets no receipt and stays closed ({{open-mode}}).
+  so the Radio gets no receipt and stays closed ({{open-mode}}). `limit` in
+  `granted`, `talking` and `joined`, `turns` and `line` in `joined`, and
+  `line` in `floor` came with `line`: a Radio that predates them ignores the
+  fields and shows no countdown. A service that predates them ignores `line`
+  in `floor` and answers `denied` as before, and never sends `turns`, so the
+  Radio treats the Channel as Break in. A Radio that does not send `line:true`
+  is never put in the Line ({{the-line}}).
 - **A new codec value.** A codec value added by an RFC does not bump the version,
   provided every conforming Radio is required to decode it (codec 1 was added
   this way).
@@ -2582,7 +2739,7 @@ Wire changes go through a numbered RFC in `docs/rfcs/` of the repository, accept
 by both authors (issue #146). Wording fixes, and the client behaviour in
 {{CLIENT-BEHAVIOUR}}, may be changed by either author.
 
-This version folds in twelve accepted RFCs: RFC 0001 from issue #149, the
+This version folds in thirteen accepted RFCs: RFC 0001 from issue #149, the
 `overline.v1` subprotocol; RFC 0002 from issue #54, Opus as codec 1; RFC 0003
 from issue #201, Radio keys and pairing {{OVERLINE-RFC0003}}; RFC 0004 from
 issue #202, the Channel list and joining by reference {{OVERLINE-RFC0004}};
@@ -2594,8 +2751,9 @@ is closed {{OVERLINE-RFC0008}}; RFC 0009 from issue #474, notifications
 through the push path {{OVERLINE-RFC0009}}; RFC 0010 from issue #580,
 limits on Frames, text messages, `seq` and the Floor re-take
 {{OVERLINE-RFC0010}}; RFC 0011 from issue #598, Notes, typed words on a
-Channel {{OVERLINE-RFC0011}}; and RFC 0012 from issue #641, open mode,
-hands-free Turns {{OVERLINE-RFC0012}}.
+Channel {{OVERLINE-RFC0011}}; RFC 0012 from issue #641, open mode,
+hands-free Turns {{OVERLINE-RFC0012}}; and RFC 0013 from issue #682, Taking
+turns, Break in or Line up, and the Turn's countdown {{OVERLINE-RFC0013}}.
 
 # Security Considerations
 
@@ -2723,10 +2881,25 @@ Points already decided:
 - **The other end always knows.** A Radio does not go open without its receipt,
   so it is open only where every Member that knows `open` sees it
   ({{open-mode}}).
-- **A stuck or noisy open Radio cannot hold a Channel.** A pressed button ends
-  its Turn at once, it cannot hold the Floor past 30 seconds, and it waits 2
-  seconds between its Turns ({{open-turns}}). An `open` is dropped past 10 a
-  minute on one connection.
+- **A stuck or noisy open Radio cannot hold a Channel.** On a Break in
+  Channel a pressed button ends its Turn at once; it cannot hold the Floor past
+  30 seconds, and it waits 2 seconds between its Turns ({{open-turns}}). An
+  `open` is dropped past 10 a minute on one connection.
+- **Only an Owner or Admin changes Taking turns,** in the Portal, behind its
+  sign-in and the admin API's role check. No Radio message changes it, so a
+  Member can't turn the Line on to stop others breaking into an open Turn, nor
+  off to cut someone off. The wire carries no role ({{taking-turns}}).
+- **The Line never holds a microphone open.** Nothing in Taking turns opens a
+  Radio or changes what an open Radio sends. An open Member never waits in the
+  Line: its `floor` is answered `denied`, and it drops its Pre-roll and listens
+  again ({{the-line}}).
+- **A stuck Line can't hold a Channel.** At most 5 wait. A waiter leaves when
+  its person lets go or its connection closes; once granted, the silence rule
+  and the limit end its Turn as any other ({{the-line}}).
+- **On a Line up Channel a pressed button no longer ends an open Turn at
+  once,** but the open Turn still ends at 30 seconds, the first in the Line is
+  granted before the open Radio's 2-second hold ends, and the open Radio can be
+  paused. A Channel with a noisy room keeps Break in.
 
 # Privacy Considerations
 
@@ -2810,6 +2983,10 @@ Points already decided:
   and when that changed. To the service, the same. The service holds it in
   memory for the connection only and never logs or keeps it. Push services
   learn nothing new ({{open-mode}}).
+- **What the Line exposes:** to the Members of the Channel, who is waiting to
+  talk, for as long as they hold the button. The service holds it in memory
+  for the connection only and never logs or keeps it. Push services learn
+  nothing new ({{the-line}}).
 
 # IANA Considerations
 
@@ -2942,6 +3119,14 @@ RFC ({{changing-this-specification}}).
     seconds for open Turns; a receipt before going open; no message that can
     open a Radio, now or later; and staying `overline.v1`: the reasons and the
     alternatives are in {{OVERLINE-RFC0012}}.
+19. **Taking turns.** One setting for each Channel rather than the Line only
+    during open Turns; set by an Owner or Admin in the Portal rather than by a
+    Member over the wire; holding the button to stay in the Line rather than a
+    tap and a prompt; `line:true` on `floor` rather than queueing every
+    `floor`, so an older Radio is never left waiting; open Members never in the
+    Line; at most 5; `limit` as milliseconds left rather than an end time or
+    Radios counting by themselves; and staying `overline.v1`: the reasons and
+    the alternatives are in {{OVERLINE-RFC0013}}.
 
 # Implementation Notes
 {: removeInRFC="true"}

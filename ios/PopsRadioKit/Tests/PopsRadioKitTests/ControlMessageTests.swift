@@ -43,19 +43,44 @@ final class ControlMessageTests: XCTestCase {
 
     /// RFC 0012's open mode, folded into the spec by #644: the Swift reads `open` (#659), and
     /// sends it in #661. Until then it is left out of the Radio's round trips. Drop it then.
-    static let notYetSent: Set<String> = [#"{"t":"open","on":true}"#]
+    /// RFC 0013's Line, folded into the spec by #685: a Radio sends `line:true` only once it
+    /// shows the Line. Drop it when the Swift does.
+    static let notYetSent: Set<String> = [#"{"t":"open","on":true}"#, #"{"t":"floor","line":true}"#]
+
+    /// RFC 0013's messages and fields, folded into the spec by #685, that the Swift doesn't read
+    /// yet: `turns` and `line`, and `limit`, `turns` and `line` on the messages it does read. The
+    /// round trips leave them out by name. Drop each as the Swift reads it.
+    static let notYetReadTypes: Set<String> = ["turns", "line"]
+    static let notYetReadFields: [String: Set<String>] = [
+        "joined": ["limit", "turns", "line"],
+        "granted": ["limit"],
+        "talking": ["limit"],
+    ]
+
+    /// The spec's example as JSON, without the fields the Swift doesn't read yet.
+    func specJSON(_ e: Example) throws -> JSON {
+        let json = try JSON(Data(e.json.utf8))
+        guard case .object(var fields) = json, case .string(let type)? = fields["t"] else { return json }
+        for name in Self.notYetReadFields[type] ?? [] { fields[name] = nil }
+        return .object(fields)
+    }
+
+    /// The service examples of the messages the Swift reads.
+    func readExamples() throws -> [Example] {
+        try serviceExamples().filter { !Self.notYetReadTypes.contains($0.heading.components(separatedBy: " ")[0]) }
+    }
 
     // MARK: - From the service, round trips through the spec's own examples
 
     func testFindsAnExampleUnderEveryServiceHeading() throws {
         let examples = try serviceExamples()
         let headings = Set(examples.map(\.heading))
-        XCTAssertEqual(headings.count, 16, "one heading per message: \(headings.sorted())")
-        XCTAssertEqual(examples.count, 20, "paused has two examples, replay three, and elsewhere two")
+        XCTAssertEqual(headings.count, 18, "one heading per message: \(headings.sorted())")
+        XCTAssertEqual(examples.count, 23, "joined has two examples, paused two, replay three, and elsewhere two")
     }
 
     func testEveryServiceExampleDecodesAndEncodesBackTheSame() throws {
-        for e in try serviceExamples() {
+        for e in try readExamples() {
             let message = ServiceMessage.decode(e.json)
             if case .ignored(let why) = message {
                 XCTFail("\(e.heading): ignored (\(why)): \(e.json)")
@@ -64,17 +89,20 @@ final class ControlMessageTests: XCTestCase {
             // The heading's first word is the message's `t`.
             XCTAssertEqual(message.type, e.heading.components(separatedBy: " ")[0], e.json)
             let back = try message.encoded()
-            XCTAssertEqual(try JSON(back), try JSON(Data(e.json.utf8)), e.heading)
+            XCTAssertEqual(try JSON(back), try specJSON(e), e.heading)
             XCTAssertEqual(ServiceMessage.decode(back), message, e.heading)
         }
     }
 
     func testTheSpecsExamplesReadAsTheirFields() throws {
-        let decoded = Dictionary(try serviceExamples().map { ($0.json, ServiceMessage.decode($0.json)) },
+        let decoded = Dictionary(try readExamples().map { ($0.json, ServiceMessage.decode($0.json)) },
                                  uniquingKeysWith: { a, _ in a })
         let want: Set<ServiceMessage> = [
             .joined(Joined(v: 1, you: 3, members: [Member(id: 1, name: "Alice"), Member(id: 3, name: "Bob")],
                            talking: nil, isPrivate: false)),
+            .joined(Joined(v: 1, you: 3, members: [Member(id: 1, name: "Alice"), Member(id: 3, name: "Bob"),
+                                                   Member(id: 5, name: "Cat")],
+                           talking: 1, isPrivate: false)),
             .member(Member(id: 3, name: "Bob"), present: true),
             .granted,
             .denied(who: 1),
@@ -103,8 +131,8 @@ final class ControlMessageTests: XCTestCase {
 
     // MARK: - From a Radio
 
-    func testFindsTheSixRadioMessages() throws {
-        XCTAssertEqual(try radioExamples().count, 6)
+    func testFindsTheSevenRadioMessages() throws {
+        XCTAssertEqual(try radioExamples().count, 7)
     }
 
     func testEveryRadioExampleEncodesTheSame() throws {
