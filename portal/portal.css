@@ -151,10 +151,19 @@ dialog .row { justify-content: flex-end; }
 .radios .model { font: 600 0.8rem "IBM Plex Mono", monospace; color: var(--muted); }
 .radios p { margin: 0; }
 .radios .on { overflow-wrap: anywhere; }
-/* More about a Radio (#595): closed at first, opened with a tap on its line. */
-.radios .more > summary { cursor: pointer; font-weight: 700; font-size: 0.9rem; color: var(--muted); padding: 6px 0; }
-.radios .more > summary:hover { color: var(--ink); }
-.radios .more dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 4px 0 0; font-size: 0.95rem; }
+/* A Radio's card is compact (#626): tighter rows, and "More" is a small toggle at the end of
+   its Added line rather than a row of its own. */
+.channels.radios li { gap: 6px; }
+.radios .actions { margin-top: 4px; }
+.radios .added { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; }
+.more-toggle { background: none; border: 0; padding: 2px 0; min-height: 24px; font: inherit; font-weight: 700; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.more-toggle::after { content: "+"; margin-left: 0.3em; font-family: "IBM Plex Mono", monospace; }
+.more-toggle[aria-expanded="true"]::after { content: "\2212"; }
+.more-toggle:hover { color: var(--ink); }
+.more-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* More about a Radio (#595): closed at first, opened with its toggle. */
+.radios dl.more { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 0.95rem; }
+.radios dl.more[hidden] { display: none; }
 .radios .more dt { color: var(--muted); }
 .radios .more dd { margin: 0; overflow-wrap: anywhere; }
 

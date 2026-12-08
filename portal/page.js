@@ -1,22 +1,22 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=595-radios";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=595-radios";
-import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=595-radios";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=595-radios";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=595-radios";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=595-radios";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=595-radios";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=595-radios";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=595-radios";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=595-radios";
-import { onNow, radioFacts } from "./portal.js?v=595-radios";
-import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=595-radios";
-import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=595-radios";
-import { named, drawn, fill } from "../talk/talk-names.js?v=595-radios";
-import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=595-radios";
-import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=595-radios";
-import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=595-radios";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=626-card";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=626-card";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=626-card";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=626-card";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=626-card";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=626-card";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=626-card";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=626-card";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=626-card";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=626-card";
+import { onNow, radioFacts, moreToggle } from "./portal.js?v=626-card";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=626-card";
+import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=626-card";
+import { named, drawn, fill } from "../talk/talk-names.js?v=626-card";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=626-card";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=626-card";
+import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=626-card";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -521,13 +521,14 @@ async function loadRadios() {
 
 function radioItem(r) {
   const when = el("time", { dateTime: r.addedAt, textContent: whenText(r.addedAt) });
+  const more = moreAbout(r, onNow(r, members), "radios");
   const li = el("li", {},
     el("div", { className: "head" },
       el("bdi", { className: "radio-name", textContent: r.name }),
       el("span", { className: "model", textContent: r.model ?? "" })),
     el("p", { className: "on" }, el("span", { className: "muted", textContent: `${linkedText(r) ?? "Channels"}: ` }), ...drawn(radioChannelsText(r))),
-    el("p", { className: "small muted" }, "Added by ", adminText(r.addedBy), ", ", when),
-    moreAbout(r, onNow(r, members)));
+    addedLine(more, "Added by ", adminText(r.addedBy), ", ", when),
+    more.panel);
   if (editing?.ref === r.ref) {
     li.append(channelsEditor(r));
     return li;
@@ -542,13 +543,36 @@ function radioItem(r) {
   return li;
 }
 
-/** A Radio opened (#595): what it is, when and by whom it was added, who it follows, where it is now. */
-function moreAbout(r, on) {
-  const d = el("details", { className: "more", open: opened.has(r.ref) },
-    el("summary", { textContent: "More about this Radio" }),
-    el("dl", {}, ...radioFacts(r, { on }).flatMap(([term, value]) => [el("dt", { textContent: term }), el("dd", {}, ...drawn(value))])));
-  d.addEventListener("toggle", () => { if (d.open) opened.add(r.ref); else opened.delete(r.ref); });
-  return d;
+/**
+ * A Radio opened (#595): what it is, when and by whom it was added, who it follows, where it is now.
+ * Its toggle is a small button on the card's Added line, so it takes no row of its own (#626);
+ * `list` keeps the panel's id apart from the same Radio's in another list.
+ */
+function moreAbout(r, on, list) {
+  const id = `more-${list}-${r.ref}`;
+  const panel = el("dl", { className: "more", id, hidden: !opened.has(r.ref) },
+    ...radioFacts(r, { on }).flatMap(([term, value]) => [el("dt", { textContent: term }), el("dd", {}, ...drawn(value))]));
+  const toggle = el("button", { type: "button", className: "more-toggle" });
+  toggle.setAttribute("aria-controls", id);
+  const show = (open) => {
+    const t = moreToggle(open, r.name);
+    toggle.textContent = t.text;
+    toggle.setAttribute("aria-label", t.label);
+    toggle.setAttribute("aria-expanded", t.expanded);
+    panel.hidden = !open;
+  };
+  toggle.onclick = () => {
+    const open = panel.hidden;
+    if (open) opened.add(r.ref); else opened.delete(r.ref);
+    show(open);
+  };
+  show(opened.has(r.ref));
+  return { toggle, panel };
+}
+
+/** A Radio card's Added line, with its More toggle at the end (#626). */
+function addedLine(more, ...words) {
+  return el("p", { className: "small muted added" }, el("span", {}, ...words), more.toggle);
 }
 
 /** Linking the Radio to a Person (#340): pick one, then Link. */
@@ -821,13 +845,16 @@ function drawMine() {
   }));
   setNote("my-channels-note", mine ? myChannelsNote(chans) : "");
   const rads = mine?.radios ?? [];
-  $("my-radios").replaceChildren(...rads.map((r) => el("li", {},
-    el("div", { className: "head" }, el("bdi", { className: "radio-name", textContent: r.name }), el("span", { className: "model", textContent: r.model ?? "" })),
-    el("p", { className: "on" }, el("span", { className: "muted", textContent: "Channels: " }), ...drawn(radioChannelsText(r))),
-    el("p", { className: "small muted" }, "Added ", el("time", { dateTime: r.addedAt, textContent: whenText(r.addedAt) })),
-    moreAbout(r, null),
-    el("div", { className: "actions" },
-      button("Sign out…", () => confirm(signOutWarning(r.name), "Sign out", () => actMine(() => api.signOut(r.ref), named`Signed out ${r.name}. It's back on its pairing screen.`)), "btn small danger", `Sign out ${r.name}`)))));
+  $("my-radios").replaceChildren(...rads.map((r) => {
+    const more = moreAbout(r, null, "mine");
+    return el("li", {},
+      el("div", { className: "head" }, el("bdi", { className: "radio-name", textContent: r.name }), el("span", { className: "model", textContent: r.model ?? "" })),
+      el("p", { className: "on" }, el("span", { className: "muted", textContent: "Channels: " }), ...drawn(radioChannelsText(r))),
+      addedLine(more, "Added ", el("time", { dateTime: r.addedAt, textContent: whenText(r.addedAt) })),
+      more.panel,
+      el("div", { className: "actions" },
+        button("Sign out…", () => confirm(signOutWarning(r.name), "Sign out", () => actMine(() => api.signOut(r.ref), named`Signed out ${r.name}. It's back on its pairing screen.`)), "btn small danger", `Sign out ${r.name}`)));
+  }));
   setNote("my-radios-note", mine ? myRadiosNote(rads) : "");
 }
 
