@@ -22,6 +22,8 @@
 // onNote({ who, name, text, at, note, you, tone }): a Member's Note (RFC 0011), ours
 //   included (its receipt). at places it among the Transcripts. tone is true when the
 //   notice tone plays: another Member's Note while READY. radio.sendNote(text) sends one (#605).
+// onOpen({ who, name, on }): another Member went open (on) or closed (RFC 0012, #651); not
+//   told for our own, nor when nothing changed. view().members[i].open says who is open now.
 // onPrivate({ on, name }): a Member flipped the Channel's mode: on is true for Private,
 //   false for Transcribe, and name is who flipped it. radio.setPrivate(on) flips it.
 // Transcripts paused (#370): view().paused is when the Account's Transcripts resume (ms
@@ -49,10 +51,10 @@
 // most once a minute. Joined by reference, it asks for the list instead (onListStale("closed"),
 // or "press"), and joins again when the page calls radio.reopen().
 
-import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=632";
-import { Turn } from "./talk-turn.js?v=632";
-import { keptList } from "./talk-transcript.js?v=632";
-import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=632";
+import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=651";
+import { Turn } from "./talk-turn.js?v=651";
+import { keptList } from "./talk-transcript.js?v=651";
+import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=651";
 
 export const STATES = {
   CONNECTING: "CONNECTING",
@@ -71,10 +73,10 @@ export const DROP_GRACE_MS = 2000;
 export class Radio {
   constructor({
     base, token, channel, name, source, sink = null, onChange = () => {},
-    onSent = null, onTranscript = null, onTranscripts = null, onNote = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
+    onSent = null, onTranscript = null, onTranscripts = null, onNote = null, onOpen = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
     connectUrl = null, onListStale = null, now = () => Date.now(), gate = new AccountClosed(),
   }) {
-    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onNote, onPrivate, WebSocketImpl, connectUrl, onListStale, now, gate });
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onNote, onOpen, onPrivate, WebSocketImpl, connectUrl, onListStale, now, gate });
     this.shut = gate.isClosed; // the Account is closed: CLOSED until a join succeeds
     this.private = false; // the Channel's mode, as the service last gave it
     this.paused = null; // when the Account's Transcripts resume, while they're paused
@@ -83,6 +85,7 @@ export class Radio {
     this.attempt = 0;
     this.you = 0;
     this.members = new Map();
+    this.open = new Set(); // the sender ids of the Members that are open (RFC 0012)
     this.names = new Map(); // the last name seen for each sender id, kept after a Member leaves
     this.talker = null;
     this.buttonDown = false;
@@ -266,7 +269,7 @@ export class Radio {
   }
 
   view() {
-    const members = [...this.members].sort((a, b) => a[0] - b[0]).map(([id, name]) => ({ id, name, you: id === this.you }));
+    const members = [...this.members].sort((a, b) => a[0] - b[0]).map(([id, name]) => ({ id, name, you: id === this.you, open: this.open.has(id) }));
     return {
       state: this.status,
       talker: this.talker,
@@ -339,6 +342,7 @@ export class Radio {
     const wasMember = this.you !== 0;
     this.you = 0;
     this.members.clear();
+    this.open.clear();
     this.talker = null;
     this.waiting = false;
     this.sink?.end?.(null);
@@ -414,6 +418,7 @@ export class Radio {
         this.you = m.you;
         this.turn.sender = m.you;
         this.members = new Map((m.members ?? []).map((x) => [x.id, x.name]));
+        this.open = new Set((m.members ?? []).filter((x) => x.open === true).map((x) => x.id));
         for (const [id, n] of this.members) if (n) this.names.set(id, n);
         this.talker = m.talking ?? null;
         this.private = m.private === true;
@@ -427,7 +432,17 @@ export class Radio {
           this.members.set(m.id, m.name);
           if (m.name) this.names.set(m.id, m.name);
         } else this.members.delete(m.id);
+        this.open.delete(m.id); // a Member that comes on is never open yet; one that leaves isn't
         break;
+      case "open": {
+        // RFC 0012: who went open or closed, ours included (our receipt, for #653).
+        if (typeof m.who !== "number" || typeof m.on !== "boolean" || !this.members.has(m.who)) return;
+        if (this.open.has(m.who) === m.on) return;
+        if (m.on) this.open.add(m.who);
+        else this.open.delete(m.who);
+        if (m.who !== this.you) this.onOpen?.({ who: m.who, name: this.#nameOf(m.who), on: m.on });
+        break;
+      }
       case "granted": {
         const t = this.asking;
         if (!t) break; // nothing asked: ignore
@@ -585,7 +600,7 @@ const WHY = { silence: "1.5 s of quiet", limit: "60 s is the most" };
 /**
  * The note when a Turn ends: "R1 B finished" for a let-go, "R1 B's Turn ended: 1.5 s of
  * quiet" when the service ended it, "R1 B dropped off" when the Talker's connection
- * closed. With { yours: true }, our own Turn the service ended while we still held it.
+ * closed, "Pop's open Turn gave way" when a press pre-empted an open Turn (RFC 0012). With { yours: true }, our own Turn the service ended while we still held it.
  * Words and names (talk-names.js), so the page draws the Talker's name in a <bdi> (#559).
  */
 export function endNote(name, reason, { yours = false } = {}) {
@@ -595,6 +610,7 @@ export function endNote(name, reason, { yours = false } = {}) {
   const who = name == null ? ["Turn"] : [{ name }];
   if (reason === "end") return [...who, " finished"];
   if (reason === "left") return [...who, " dropped off"];
+  if (reason === "yield") return name == null ? "The open Turn gave way" : [...who, "'s open Turn gave way"];
   return [...who, `'s Turn ended${why ? `: ${why}` : ""}`];
 }
 

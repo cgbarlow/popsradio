@@ -14,7 +14,7 @@ export async function openMic(ctx, { raw = false } = {}) {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: voice, noiseSuppression: voice, autoGainControl: voice },
   });
-  await ctx.audioWorklet.addModule(new URL("./talk-mic-worklet.js?v=632", import.meta.url));
+  await ctx.audioWorklet.addModule(new URL("./talk-mic-worklet.js?v=651", import.meta.url));
   const input = ctx.createMediaStreamSource(stream);
   const node = new AudioWorkletNode(ctx, "talk-mic", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
   // The worklet outputs nothing, but is connected so the browser keeps running it.

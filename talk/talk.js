@@ -31,25 +31,26 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio, STATES } from "./talk-radio.js?v=632";
-import { createPlayer } from "./talk-player.js?v=632";
-import { openMic } from "./talk-mic.js?v=632";
-import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=632";
-import { mergeLines, timeOf, who } from "./talk-log.js?v=632";
-import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=632";
-import { safeBase, CODEC_PCM } from "./talk-wire.js?v=632";
-import { privateChip } from "./talk-private.js?v=632";
-import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=632";
-import { opusCodecs } from "./talk-opus.js?v=632";
-import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=632";
-import { browserModel } from "./talk-model.js?v=632";
-import { idbStore } from "./talk-key.js?v=632";
-import { qrSvg } from "./talk-qr.js?v=632";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=632";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=632";
-import { Notifier } from "./talk-notify.js?v=632";
-import { named, fill } from "./talk-names.js?v=632";
-import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=632";
+import { Radio, STATES } from "./talk-radio.js?v=651";
+import { createPlayer } from "./talk-player.js?v=651";
+import { openMic } from "./talk-mic.js?v=651";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=651";
+import { mergeLines, timeOf, who } from "./talk-log.js?v=651";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=651";
+import { safeBase, CODEC_PCM } from "./talk-wire.js?v=651";
+import { privateChip } from "./talk-private.js?v=651";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=651";
+import { opusCodecs } from "./talk-opus.js?v=651";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=651";
+import { browserModel } from "./talk-model.js?v=651";
+import { idbStore } from "./talk-key.js?v=651";
+import { qrSvg } from "./talk-qr.js?v=651";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=651";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=651";
+import { Notifier } from "./talk-notify.js?v=651";
+import { named, fill } from "./talk-names.js?v=651";
+import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS } from "./talk-open.js?v=651";
+import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=651";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -306,7 +307,17 @@ setInterval(() => { if ((log.length || paused != null) && !$("radio").hidden) dr
 let flipTimer = 0;
 
 function showMode() {
-  $("mode").hidden = !$("flip").textContent;
+  $("mode").hidden = !$("flip").textContent && !$("opened").textContent;
+}
+
+// Another Member opened or closed the Channel (RFC 0012, #651): a short line for 5 s, beside a
+// Private flip's. Who is open shows on their name in the list, and on READY's line.
+let openedTimer = 0;
+function opened(o) {
+  fill($("opened"), openNotice(o));
+  showMode();
+  clearTimeout(openedTimer);
+  openedTimer = setTimeout(() => { $("opened").textContent = ""; showMode(); }, OPEN_NOTICE_MS);
 }
 
 function flipped({ on, name }) {
@@ -429,7 +440,7 @@ let pairing = null;
 // IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
 // Its ?v= is talk.html's, as every module's is (#625): node talk/module-versions.mjs bumps it.
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const SW_URL = new URL("../talk-sw.js?v=632", import.meta.url);
+const SW_URL = new URL("../talk-sw.js?v=651", import.meta.url);
 const notifier = canNotify
   ? new Notifier({
     service,
@@ -873,7 +884,7 @@ function join() {
   const c = sending();
   console.info(`talk: sending codec ${c} (${c === CODEC_OPUS ? "Opus" : "raw PCM"}); playing codec 0${opus.makeDecoder ? " and codec 1" : " only: this browser can't decode Opus"}`);
   $("flip").textContent = "";
-  const common = { base, token, gate, source: microphone.source, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onNote: addNote, onPrivate: flipped };
+  const common = { base, token, gate, source: microphone.source, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onNote: addNote, onPrivate: flipped, onOpen: opened };
   if (paired) {
     const ref = paired.ref;
     store.set("ref", ref);
@@ -1008,7 +1019,8 @@ function render(v) {
   }
   $("face").dataset.state = v.state;
   $("word").textContent = v.state;
-  fill($("who"), v.state === "LISTENING" && v.talkerName ? named`${v.talkerName}` : "");
+  // LISTENING: the Talker. READY: who is open, "Pop is open" (RFC 0012, #651).
+  fill($("who"), v.state === "LISTENING" && v.talkerName ? named`${v.talkerName}` : v.state === "READY" ? readyLine(v.members) ?? "" : "");
   let detail = v.closed ? "" : v.note || microphone.problem; // closed: never a reason
   if (debug && v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
   fill($("detail"), detail);
@@ -1031,7 +1043,8 @@ function render(v) {
   const ul = $("members");
   ul.replaceChildren(...v.members.map((m) => {
     const li = document.createElement("li");
-    fill(li, who(m));
+    fill(li, memberLabel(m)); // "Pop · OPEN" while open
+    if (m.open) li.classList.add("open");
     if (m.you) li.classList.add("you");
     if (m.id === v.talker && !m.you) li.classList.add("talking");
     return li;

@@ -24,6 +24,12 @@ test("our own Turn, ended by the service while held, says why and what to do", (
   assert.equal(endNote(null, "limit", { yours: true }), "Your Turn ended: 60 s is the most. Let go and press again");
 });
 
+test("an open Turn that gave way to a press says so (RFC 0012, #651)", () => {
+  assert.equal(plain(endNote("Pop", "yield")), "Pop's open Turn gave way");
+  assert.deepEqual(endNote("Pop", "yield"), [{ name: "Pop" }, "'s open Turn gave way"]);
+  assert.equal(plain(endNote(undefined, "yield")), "The open Turn gave way");
+});
+
 test("the Talker's name is a name, for the page to draw in a <bdi> (#559)", () => {
   assert.deepEqual(endNote("R1 B", "end"), [{ name: "R1 B" }, " finished"]);
   assert.deepEqual(endNote(null, "left"), ["Turn", " dropped off"]);
