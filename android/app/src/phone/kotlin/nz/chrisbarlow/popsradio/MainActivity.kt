@@ -17,21 +17,25 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -77,6 +81,10 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     private lateinit var transcriptScroll: ScrollView
     private lateinit var transcriptRows: LinearLayout
     private lateinit var talk: Button
+    // Writing a Note (#607): "Write a note", the countdown, and Send, under the Transcripts.
+    private lateinit var noteField: EditText
+    private lateinit var noteLeft: TextView
+    private lateinit var noteSend: Button
     private lateinit var pairing: PairingScreen
     private lateinit var pairingScroll: ScrollView
     // The sign-in beneath the Pairing code, and the signed-in Radio with no Channels (#435).
@@ -357,6 +365,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             addView(transcriptScroll, FrameLayout.LayoutParams(full, full))
         }
         root.addView(transcriptBox, LinearLayout.LayoutParams(full, 0, 1f).apply { topMargin = dp(8) })
+        root.addView(buildNoteBox(), LinearLayout.LayoutParams(full, wrap).apply { topMargin = dp(8) })
         // A big share of the height, on a small screen too.
         val buttonDp = (resources.configuration.screenHeightDp * 0.28f).toInt().coerceIn(120, 220)
         root.addView(talk, LinearLayout.LayoutParams(full, dp(buttonDp)).apply { topMargin = dp(12) })
@@ -380,13 +389,89 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             @Suppress("DEPRECATION")
             window.navigationBarColor = 0
             frame.setOnApplyWindowInsetsListener { v, insets ->
-                val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                // The keyboard too, so the Note field (#607) stays above it.
+                val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
                 v.setPadding(i.left, i.top, i.right, i.bottom)
                 WindowInsets.CONSUMED
             }
         }
         setContentView(frame)
         show(RadioState.CONNECTING)
+    }
+
+    /**
+     * Writing a Note (#607, docs/client-behaviour.md "Notes"): a one-line field, "Write a note",
+     * and Send. Return sends too. Once 50 or fewer of the 500 characters are left, it counts
+     * down. Off the Channel, or with the Account closed, both are greyed and do nothing.
+     */
+    private fun buildNoteBox(): LinearLayout {
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        noteField = EditText(this).apply {
+            hint = "Write a note"
+            contentDescription = "Write a note"
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            textSize = 17f
+            minHeight = dp(48)
+            setOnEditorActionListener { _, action, e ->
+                val returnKey = e?.keyCode == KeyEvent.KEYCODE_ENTER && e.action == KeyEvent.ACTION_DOWN
+                if (action == EditorInfo.IME_ACTION_SEND || returnKey) { sendNote(); true } else false
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) = showNoteBox()
+            })
+        }
+        noteLeft = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(6), 0, dp(6), 0)
+            visibility = View.GONE
+        }
+        noteSend = Button(this).apply {
+            text = "Send"
+            contentDescription = "Send the note"
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(RadioState.WHITE)
+            minHeight = dp(48)
+            minWidth = dp(72)
+            background = GradientDrawable().apply { cornerRadius = dp(24).toFloat(); setColor(RadioState.TALK_BUTTON) }
+            stateListAnimator = null
+            setOnClickListener { sendNote() }
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(noteField, LinearLayout.LayoutParams(0, wrap, 1f))
+            addView(noteLeft, LinearLayout.LayoutParams(wrap, wrap))
+            addView(noteSend, LinearLayout.LayoutParams(wrap, wrap).apply { marginStart = dp(8) })
+        }
+    }
+
+    private fun sendNote() {
+        val text = noteField.text.toString()
+        if (!NoteOutbox.maySend(text)) return
+        if (radio.sendNote(text)) noteField.setText("")
+    }
+
+    /** The field, the countdown and Send, as the text and the Channel are now. */
+    private fun showNoteBox() {
+        val may = radio.mayWrite
+        val text = noteField.text.toString()
+        noteField.isEnabled = may
+        noteField.alpha = if (may) 1f else 0.5f
+        noteSend.isEnabled = may && NoteOutbox.maySend(text)
+        noteSend.alpha = if (noteSend.isEnabled) 1f else 0.5f
+        val left = NoteOutbox.countdown(text)
+        noteLeft.text = left ?: ""
+        noteLeft.contentDescription = left?.let { "$it characters left" }
+        noteLeft.visibility = if (left != null) View.VISIBLE else View.GONE
+        noteLeft.setTextColor(ink())
+        noteField.setTextColor(ink())
+        noteField.setHintTextColor(ink(0xAA))
     }
 
     /**
@@ -629,6 +714,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (inkChanged) inkText()
         showMode()
+        showNoteBox()
     }
 
     /** A line under the state, such as "Nana ended (released)", until the state changes. */
@@ -684,8 +770,37 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         drawnOn = LocalDate.now()
         lineShows = radio.steadyLine()
         lineShows?.let { transcriptRows.addView(steadyRow(it)) }
+        val outbox = radio.outbox
+        outbox.forEach { transcriptRows.addView(pendingRow(it)) }
         radio.transcripts.items.forEachIndexed { i, t -> transcriptRows.addView(transcriptRow(t, newest = i == 0)) }
-        transcriptScroll.visibility = if (radio.transcripts.items.isEmpty() && lineShows == null) View.GONE else View.VISIBLE
+        val empty = radio.transcripts.items.isEmpty() && lineShows == null && outbox.isEmpty()
+        transcriptScroll.visibility = if (empty) View.GONE else View.VISIBLE
+    }
+
+    /**
+     * A Note written here and not yet come back (#607): "✎ Pop: On my way  Sending…", greyed.
+     * With no receipt after 5 s, "Not sent · tap to send again", and a tap sends it again.
+     */
+    private fun pendingRow(p: NoteOutbox.Pending) = TextView(this).apply {
+        val sending = p.state == NoteOutbox.State.SENDING
+        text = SpannableStringBuilder().apply {
+            val byline = "${Transcript.NOTE_MARK} ${radio.known[radio.you] ?: "You"}"
+            append("$byline: ${p.text}")
+            setSpan(StyleSpan(Typeface.BOLD), 0, byline.length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append("  ")
+            val from = length
+            append(if (sending) "Sending…" else "Not sent · tap to send again")
+            setSpan(RelativeSizeSpan(0.8f), from, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(StyleSpan(Typeface.ITALIC), from, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        textSize = 16f
+        setTextColor(ink(if (sending) 0x88 else 0xCC))
+        setPadding(0, dp(4), dp(8), dp(6))
+        if (!sending) {
+            minHeight = dp(48) // a thumb-sized target
+            contentDescription = "Not sent: ${p.text}. Tap to send again"
+            setOnClickListener { radio.resendNote(p.id) }
+        }
     }
 
     /** The closed or paused line: plain, in the older Transcripts' ink, with no colour of its own. */

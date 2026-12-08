@@ -748,6 +748,27 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         if (n.chimes(you, shown)) cues.play(CuePlayer.Cue.NOTICE)
     }
 
+    override fun onOutbox() { screen?.transcripts(smooth = null) }
+
+    // Writing a Note (#607, docs/client-behaviour.md "Notes"): the field and Send under the Transcripts.
+
+    /** Whether a Note may be written now: on the Channel, and the Account open. */
+    val mayWrite get() = client?.connected == true && !closed.isClosed
+
+    /** The Notes written here and not yet come back, newest first: "Sending…" or "Not sent". */
+    val outbox get() = client?.notes?.pending.orEmpty()
+
+    /** Sends [text] as a Note. Says whether it was taken, so the field empties. */
+    fun sendNote(text: String): Boolean {
+        if (!mayWrite) return false
+        client?.sendNote(text) ?: return false
+        screen?.transcripts(smooth = true) // its row, at the top
+        return true
+    }
+
+    /** A tap on a "Not sent" Note sends it again. */
+    fun resendNote(id: Int) { if (mayWrite) client?.resendNote(id) }
+
     override fun onTranscripts(list: List<Transcript>) {
         Log.i(TAG, "Transcripts on join: ${list.size}")
         transcripts.replace(list)

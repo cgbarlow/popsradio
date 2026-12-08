@@ -62,6 +62,8 @@ class ChannelClient(
          * then ignores it live, as it would an unknown message.
          */
         fun onNote(n: Transcript) {}
+        /** The Notes we've written ([notes]) changed: one went, came back, or is now "Not sent" (#607). */
+        fun onOutbox() {}
         /** Someone flipped the Channel's Transcribe / Private switch (#124); [mode] has the new mode. */
         fun onPrivate(f: ChannelMode.Flip)
         /** The Account's Transcripts were paused, or resumed early (#371); [paused] has it now. */
@@ -201,6 +203,39 @@ class ChannelClient(
     fun setPrivate(private: Boolean) {
         Log.i(TAG, "→ private $private")
         send(JSONObject().put("t", "private").put("on", private))
+    }
+
+    /** The Notes written on this Channel and not yet come back (#607). Main thread only. */
+    val notes = NoteOutbox()
+
+    /**
+     * Writes a Note (#607, docs/protocol.md "Notes"): made one line, and sent as
+     * `{"t":"note","text":...}` unless 20 have gone in the last minute. Null, and nothing sent,
+     * if it isn't 1 to 500 characters. It waits in [notes] for its receipt.
+     */
+    fun sendNote(raw: String): NoteOutbox.Pending? = notes.write(raw, SystemClock.elapsedRealtime())?.also { went(it) }
+
+    /** A tap on a "Not sent" Note: it goes again. */
+    fun resendNote(id: Int) { notes.resend(id, SystemClock.elapsedRealtime())?.let { went(it) } }
+
+    private fun went(p: NoteOutbox.Pending) {
+        if (p.state == NoteOutbox.State.SENDING) {
+            Log.i(TAG, "→ note, ${p.text.length} characters")
+            send(JSONObject().put("t", "note").put("text", p.text))
+        } else Log.i(TAG, "Not sending a Note: 20 in the last minute")
+        watchNotes()
+        events.onOutbox()
+    }
+
+    /** Wakes when the next sending Note is due, to call it "Not sent". */
+    private val notesDue = Runnable {
+        if (notes.due(SystemClock.elapsedRealtime())) events.onOutbox()
+        watchNotes()
+    }
+
+    private fun watchNotes() {
+        main.removeCallbacks(notesDue)
+        notes.nextDue(SystemClock.elapsedRealtime())?.let { main.postDelayed(notesDue, it) }
     }
 
     /** While sending: every 20 ms, send what the source has ready. */
@@ -398,7 +433,11 @@ class ChannelClient(
             "talking" -> events.onTalking(Members.who(m) ?: return ignored(m, "without an integer who"))
             "transcript" -> Transcript.from(m)?.let { events.onTranscript(it) }
             "transcripts" -> Transcript.list(m)?.let { events.onTranscripts(it) }
-            "note" -> Transcript.note(m)?.let { events.onNote(it) }
+            "note" -> Transcript.note(m)?.let {
+                // Our own, with the same words, is the receipt of one we wrote (#607).
+                if (notes.receipt(it, you)) { watchNotes(); events.onOutbox() }
+                events.onNote(it)
+            }
             "private" -> ChannelMode.Flip.from(m)?.let {
                 mode.flipped(it, SystemClock.elapsedRealtime())
                 Log.i(TAG, it.line)
