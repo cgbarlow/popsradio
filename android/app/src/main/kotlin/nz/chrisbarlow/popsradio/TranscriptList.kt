@@ -1,7 +1,7 @@
 package nz.chrisbarlow.popsradio
 
 /**
- * The Channel's Transcripts the radio screen scrolls back through (#116): newest first, at
+ * The Channel's Transcripts and Notes the radio screen scrolls back through (#116, #606): newest first, at
  * most [MAX], like talk.html. It belongs to one Channel, and isn't kept across app restarts.
  */
 class TranscriptList {
@@ -22,9 +22,16 @@ class TranscriptList {
         return changed
     }
 
-    /** A new Transcript goes on top; the oldest falls off past [MAX]. */
+    /**
+     * A new Transcript or Note goes in by its `at` (docs/protocol.md "Notes", "Order"), so the
+     * list shown live is the list the join sends: a Note sent while a Turn's Transcript was
+     * being made arrives first but sorts after it. One with no `at` goes on top. The oldest
+     * falls off past [MAX].
+     */
     fun add(t: Transcript) {
-        list.addFirst(t)
+        val at = t.at
+        val i = if (at == null) 0 else list.indexOfFirst { it.at != null && it.at < at }.let { if (it < 0) list.size else it }
+        list.add(i, t)
         while (list.size > MAX) list.removeLast()
     }
 

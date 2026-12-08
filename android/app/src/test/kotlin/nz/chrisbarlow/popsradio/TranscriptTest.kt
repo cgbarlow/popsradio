@@ -2,7 +2,9 @@ package nz.chrisbarlow.popsradio
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Reading the service's `transcript` message (#99, docs/protocol.md "Transcripts"). */
@@ -72,4 +74,60 @@ class TranscriptTest {
         assertNull(read("""{"t":"transcript","who":1,"spurt":0,"text":"Hi","at":"soon"}""")!!.at)
 
     @Test fun anotherMessageIsNotAJoinList() = assertNull(readList("""{"t":"transcript","who":1,"spurt":1,"text":"x"}"""))
+
+    // #606: Notes (docs/protocol.md "Notes", "note"), typed words shown among the Transcripts.
+
+    private val bob = Transcript(3, null, "On my way", "Bob", 1764792060000, note = true)
+
+    private fun readNote(s: String) = Transcript.note(JSONObject(s))
+
+    @Test fun theProtocolsNoteExampleIsRead() =
+        assertEquals(bob, readNote("""{"t":"note","who":3,"name":"Bob","text":"On my way",
+            "at":1764792060000}"""))
+
+    @Test fun aNoteIsNotATranscriptNorATranscriptANote() {
+        assertNull(read("""{"t":"note","who":3,"name":"Bob","text":"On my way","at":1}"""))
+        assertNull(readNote("""{"t":"transcript","who":1,"spurt":12,"text":"Hi"}"""))
+    }
+
+    @Test fun aNoteWithoutWhoOrWordsIsIgnored() {
+        assertNull(readNote("""{"t":"note","name":"Bob","text":"On my way","at":1}"""))
+        assertNull(readNote("""{"t":"note","who":3,"name":"Bob","at":1}"""))
+        assertNull(readNote("""{"t":"note","who":3,"name":"Bob","text":null,"at":1}"""))
+        assertNull(readNote("""{"t":"note","who":3,"name":"Bob","text":"   ","at":1}"""))
+    }
+
+    @Test fun aNoteWithoutANameOrTimeHasNone() =
+        assertEquals(Transcript(3, null, "Hi", note = true), readNote("""{"t":"note","who":3,"text":" Hi "}"""))
+
+    @Test fun theProtocolsJoinListWithANoteIsRead() = assertEquals(
+        listOf(Transcript(1, 12, "Lunch is at noon", "Alice", 1764792000000), bob),
+        readList("""{"t":"transcripts","list":[
+             {"who":1,"name":"Alice","spurt":12,
+              "text":"Lunch is at noon","at":1764792000000},
+             {"who":3,"name":"Bob","text":"On my way",
+              "at":1764792060000,"note":true}]}"""))
+
+    @Test fun aJoinListEntryIsANoteOnlyWithNoteTrueAndNoSpurt() = assertEquals(
+        listOf(Transcript(1, 4, "Yes", "Pop", 100)),
+        readList("""{"t":"transcripts","list":[
+             {"who":1,"name":"Pop","spurt":4,"text":"Yes","at":100,"note":false},
+             {"who":3,"name":"Bob","text":"No spurt, not a Note","at":200},
+             {"who":3,"name":"Bob","spurt":5,"text":"Both","at":300,"note":true},
+             {"who":3,"name":"Bob","text":"","at":400,"note":true}]}"""))
+
+    @Test fun aNoteShowsWithThePencilMark() {
+        assertEquals("✎ Bob: On my way", bob.line(mapOf(3 to "Nana")))
+        assertEquals("✎ Bob", bob.byline(emptyMap()))
+        assertEquals("✎ Someone: Hi", Transcript(9, null, "Hi", note = true).line(emptyMap()))
+        assertEquals("Pop", Transcript(1, 0, "Hi").byline(mapOf(1 to "Pop")))
+    }
+
+    @Test fun anotherMembersNoteChimesOnlyWhileReady() {
+        assertTrue(bob.chimes(you = 1, RadioState.READY))
+        assertFalse("its own Note", bob.chimes(you = 3, RadioState.READY))
+        for (s in RadioState.entries - RadioState.READY) assertFalse("$s", bob.chimes(you = 1, s))
+        assertFalse("no state yet", bob.chimes(you = 1, null))
+        assertFalse("a Transcript", Transcript(3, 0, "Hi").chimes(you = 1, RadioState.READY))
+    }
 }

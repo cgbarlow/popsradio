@@ -14,6 +14,7 @@ class SoundsTest {
         "chirp" to Sounds.chirp(), "buzz" to Sounds.buzz(), "busy" to Sounds.busy(),
         "kerchunk" to Sounds.kerchunk(), "roger" to Sounds.roger(), "tick" to Sounds.tick(),
         "chime private" to Sounds.chime(private = true), "chime transcribe" to Sounds.chime(private = false),
+        "notice" to Sounds.notice(),
     )
 
     private fun ms(s: ShortArray) = s.size * 1000 / Sounds.RATE
@@ -127,6 +128,17 @@ class SoundsTest {
         val chime = rms(s, 0, ms(s)); val chirp = rms(Sounds.chirp(), 0, ms(Sounds.chirp()))
         assertTrue("quieter than the chirp: $chime vs $chirp", chime < chirp)
         assertTrue("not the roger beep's pitch", share(s, Sounds.ROGER_HZ, 20, Sounds.CHIME_NOTE_MS - 20) < 0.1)
+    }
+
+    /** The notice tone (#606, docs/client-behaviour.md "Notes"): 784 then 1047 Hz, soft and short, like the puck's. */
+    @Test fun theNoticeToneRisesAFourthQuietly() {
+        val s = Sounds.notice()
+        val n = Sounds.NOTICE_NOTE_MS; val second = n + Sounds.NOTICE_GAP_MS
+        assertEquals("90 + 40 + 90 ms", 220, ms(s))
+        assertTrue("starts at 784 Hz", share(s, Sounds.NOTICE_LOW_HZ, 10, n - 10) > 0.5)
+        assertTrue("and ends at 1047 Hz", share(s, Sounds.NOTICE_HIGH_HZ, second + 10, second + n - 10) > 0.5)
+        assertTrue("a gap between the notes", rms(s, n + 5, second - 5) < 1)
+        assertTrue("at the mode chime's level", peak(s) <= (Sounds.CHIME_LEVEL * Sounds.PEAK).toInt())
     }
 
     @Test fun pcmBytesAreLittleEndian() {
