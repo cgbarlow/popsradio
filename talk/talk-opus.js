@@ -6,8 +6,8 @@
 // Firefox 130+ on the desktop (not Firefox for Android) and Safari 26+, and Opus
 // support within it is optional, so it is checked with isConfigSupported.
 
-import { OPUS_DECODER_CONFIG, OPUS_ENCODER_CONFIG } from "./talk-codec.js?v=653";
-import { SAMPLE_RATE, FRAME_SAMPLES, FRAME_MS } from "./talk-wire.js?v=653";
+import { OPUS_DECODER_CONFIG, OPUS_ENCODER_CONFIG } from "./talk-codec.js?v=691";
+import { SAMPLE_RATE, FRAME_SAMPLES, FRAME_MS } from "./talk-wire.js?v=691";
 
 const US = FRAME_MS * 1000; // one Frame in µs, WebCodecs' time unit
 

@@ -61,12 +61,13 @@
 // most once a minute. Joined by reference, it asks for the list instead (onListStale("closed"),
 // or "press"), and joins again when the page calls radio.reopen().
 
-import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=653";
-import { Turn } from "./talk-turn.js?v=653";
-import { keptList } from "./talk-transcript.js?v=653";
-import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=653";
-import { Vad, VAD_STARTED, VAD_ENDED, VAD_RING_FRAMES } from "./talk-vad.js?v=653";
-import { OpenMachine, OPEN_EV, OPEN_ACT, OPEN_STATE } from "./talk-open-state.js?v=653";
+import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=691";
+import { Turn } from "./talk-turn.js?v=691";
+import { keptList } from "./talk-transcript.js?v=691";
+import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=691";
+import { Vad, VAD_STARTED, VAD_ENDED, VAD_RING_FRAMES } from "./talk-vad.js?v=691";
+import { OpenMachine, OPEN_EV, OPEN_ACT, OPEN_STATE } from "./talk-open-state.js?v=691";
+import { countdown, nextChangeMs, validLimit } from "./talk-countdown.js?v=691";
 
 export const STATES = {
   CONNECTING: "CONNECTING",
@@ -113,6 +114,9 @@ export class Radio {
     this.open = new Set(); // the sender ids of the Members that are open (RFC 0012)
     this.names = new Map(); // the last name seen for each sender id, kept after a Member leaves
     this.talker = null;
+    // The Turn's countdown (#691): the last `limit` in granted, talking or joined, and when it
+    // came by this.clock(). null with none (an older service), and after end or a drop.
+    this.limit = null;
     this.buttonDown = false;
     this.waiting = false; // denied while the button is still down
     // Each press is its own Turn. A Turn's floor is sent only when nothing is owed:
@@ -442,6 +446,9 @@ export class Radio {
       state: this.status,
       talker: this.talker,
       talkerName: this.talker != null ? this.#nameOf(this.talker) : null,
+      // The seconds left in the Turn, 10 down to 1, or null: the big figures beside TALKING,
+      // or LISTENING's "Pop · 8 s left" (talk-countdown.js).
+      countdown: this.limit ? countdown(this.limit.ms, this.limit.at, this.clock()) : null,
       members,
       you: this.you,
       channel: this.channel,
@@ -518,6 +525,7 @@ export class Radio {
     this.members.clear();
     this.open.clear();
     this.talker = null;
+    this.limit = null;
     this.waiting = false;
     this.sink?.end?.(null);
     this.openTurn = null;
@@ -597,6 +605,7 @@ export class Radio {
         this.open = new Set((m.members ?? []).filter((x) => x.open === true).map((x) => x.id));
         for (const [id, n] of this.members) if (n) this.names.set(id, n);
         this.talker = m.talking ?? null;
+        this.#limitFrom(typeof m.talking === "number" ? m.limit : null); // a joiner's mid-Turn limit
         this.private = m.private === true;
         this.#clearTimer("resume");
         this.paused = null; // if the Account is still paused, a paused follows the transcripts
@@ -626,6 +635,7 @@ export class Radio {
         if (!t) break; // nothing asked: ignore
         this.asking = null;
         this.holder = t; // the floor is ours until our end comes back
+        this.#limitFrom(m.limit); // pressed or open, the countdown counts from here
         if (t.open) {
           if (t === this.openTurn) this.#openEvent(OPEN_EV.GRANTED); // no squelch chirp: nobody pressed anything
           if (t.state === "talking") this.talker = this.you;
@@ -658,6 +668,7 @@ export class Radio {
       }
       case "talking":
         this.talker = m.who;
+        this.#limitFrom(m.limit);
         this.framesHeard = 0;
         if (m.who !== this.you) {
           if (this.openMachine.switchOn) this.note = ""; // LISTENING shows the Talker, not the words said on going open
@@ -689,6 +700,7 @@ export class Radio {
           this.#openEvent(OPEN_EV.OTHER_END); // deaf until it has played out, and 300 ms more
         }
         if (this.talker === m.who) this.talker = null;
+        this.limit = null; // end clears the countdown
         break;
       case "transcript": {
         if (typeof m.who !== "number" || typeof m.text !== "string") return;
@@ -773,7 +785,23 @@ export class Radio {
 
   #show(state) {
     this.status = state;
+    this.#countdownTimer();
     this.onChange(this.view());
+  }
+
+  /** The countdown's `limit` from a message, counted from now; anything else is none. */
+  #limitFrom(ms) {
+    this.limit = validLimit(ms) ? { ms, at: this.clock() } : null;
+  }
+
+  /** While the countdown has a second still to show, draw the screen again when it changes. */
+  #countdownTimer() {
+    const wait = this.limit ? nextChangeMs(this.limit.ms, this.limit.at, this.clock()) : null;
+    if (wait == null) return this.#clearTimer("countdown");
+    this.#timer("countdown", Math.max(wait, 1), () => {
+      this.#countdownTimer();
+      this.onChange(this.view());
+    });
   }
 
   #stopSource() {

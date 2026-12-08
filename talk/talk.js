@@ -31,26 +31,27 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio, STATES } from "./talk-radio.js?v=653";
-import { createPlayer } from "./talk-player.js?v=653";
-import { openMic } from "./talk-mic.js?v=653";
-import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=653";
-import { mergeLines, timeOf, who } from "./talk-log.js?v=653";
-import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=653";
-import { safeBase, CODEC_PCM } from "./talk-wire.js?v=653";
-import { privateChip } from "./talk-private.js?v=653";
-import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=653";
-import { opusCodecs } from "./talk-opus.js?v=653";
-import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=653";
-import { browserModel } from "./talk-model.js?v=653";
-import { idbStore } from "./talk-key.js?v=653";
-import { qrSvg } from "./talk-qr.js?v=653";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=653";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=653";
-import { Notifier } from "./talk-notify.js?v=653";
-import { named, fill } from "./talk-names.js?v=653";
-import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS, OpenSwitch, talkWords } from "./talk-open.js?v=653";
-import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=653";
+import { Radio, STATES } from "./talk-radio.js?v=691";
+import { createPlayer } from "./talk-player.js?v=691";
+import { openMic } from "./talk-mic.js?v=691";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=691";
+import { mergeLines, timeOf, who } from "./talk-log.js?v=691";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=691";
+import { safeBase, CODEC_PCM } from "./talk-wire.js?v=691";
+import { privateChip } from "./talk-private.js?v=691";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=691";
+import { opusCodecs } from "./talk-opus.js?v=691";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=691";
+import { browserModel } from "./talk-model.js?v=691";
+import { idbStore } from "./talk-key.js?v=691";
+import { qrSvg } from "./talk-qr.js?v=691";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=691";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=691";
+import { Notifier } from "./talk-notify.js?v=691";
+import { named, fill } from "./talk-names.js?v=691";
+import { leftLine } from "./talk-countdown.js?v=691";
+import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS, OpenSwitch, talkWords } from "./talk-open.js?v=691";
+import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=691";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -457,7 +458,7 @@ let pairing = null;
 // IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
 // Its ?v= is talk.html's, as every module's is (#625): node talk/module-versions.mjs bumps it.
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const SW_URL = new URL("../talk-sw.js?v=653", import.meta.url);
+const SW_URL = new URL("../talk-sw.js?v=691", import.meta.url);
 const notifier = canNotify
   ? new Notifier({
     service,
@@ -1036,8 +1037,14 @@ function render(v) {
   }
   $("face").dataset.state = v.state;
   $("word").textContent = v.state;
-  // LISTENING: the Talker. READY: who is open, "Pop is open" (RFC 0012, #651).
-  fill($("who"), v.state === "LISTENING" && v.talkerName ? named`${v.talkerName}` : v.state === "READY" ? readyLine(v.members) ?? "" : "");
+  // The Turn's countdown (#691), from 10 s left: large figures beside TALKING, and on
+  // LISTENING "Pop · 8 s left". Screen only, no sound.
+  const count = v.state === "TALKING" ? v.countdown : null;
+  $("count").hidden = count == null;
+  $("count").textContent = count ?? "";
+  // LISTENING: the Talker, with the seconds left. READY: who is open, "Pop is open" (RFC 0012, #651).
+  const talker = v.countdown != null ? leftLine(v.talkerName, v.countdown) : named`${v.talkerName}`;
+  fill($("who"), v.state === "LISTENING" && v.talkerName ? talker : v.state === "READY" ? readyLine(v.members) ?? "" : "");
   let detail = v.closed ? "" : v.note || microphone.problem; // closed: never a reason
   if (debug && v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
   fill($("detail"), detail);
