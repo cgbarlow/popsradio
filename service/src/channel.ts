@@ -54,6 +54,11 @@
 // with an id made as a Turn's is, so the list, /transcripts, the lookup and a move all carry
 // it. On a Private Channel it is sent, and only its id, sender's name and `at` remembered, as
 // a Turn's. The last Notes' times of each connection are kept in its attachment, for the limit.
+//
+// It keeps when each paired Radio last used it (#636), for the Portal's Members: the time of
+// its last Turn, at `granted` and again at its end, or of its last Note, by the Radio's
+// reference, in storage (LAST_KEY). Only a time, no words; a move carries it, the later of
+// each Radio's winning; a Radio removed from the Account is forgotten.
 
 import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
@@ -224,6 +229,9 @@ interface Home {
 }
 // Set once a Member flips the mode here (#415): a move's copy then leaves the mode alone.
 const FLIPPED_KEY = "private-flipped";
+// When each paired Radio last took a Turn or sent a Note here (#636): its reference -> ms.
+const LAST_KEY = "last-used";
+type LastUsed = Record<string, number>;
 // How a move closes Members (#415): 1012, Service Restart (RFC 6455, 7.4.1). It is a drop
 // to a Radio like any other, not archived, deleted or removed, so it joins again after its
 // usual second (docs/protocol.md, "Reconnecting"), and the Worker sends it to the new object.
@@ -273,6 +281,7 @@ export interface KeptForMove {
   private: boolean;
   transcripts: KeptTranscript[]; // and Notes, each with its Turn's or Note's id, if it has one (#533)
   home: Home | null;
+  last?: LastUsed; // absent from an object that kept none (#636)
 }
 
 /** What became of a Turn's words: sent to the Channel, or why not. */
@@ -541,7 +550,7 @@ export class Channel extends DurableObject<Env> {
     if ((await this.ctx.storage.get(CLOSED_KEY)) === "deleted") return null;
     const all = await this.ctx.storage.list<KeptTranscript>({ prefix: TRANSCRIPT_PREFIX });
     const home = this.home ?? (await this.ctx.storage.get<Home>(HOME_KEY)) ?? null;
-    return { private: await this.isPrivate(), transcripts: [...all.values()], home };
+    return { private: await this.isPrivate(), transcripts: [...all.values()], home, last: await this.lastUsed() };
   }
 
   /**
@@ -564,6 +573,7 @@ export class Channel extends DurableObject<Env> {
     if (!kept) return; // the old object was erased: it handed everything over before
     if (!(await this.ctx.storage.get(FLIPPED_KEY))) await this.ctx.storage.put("private", kept.private);
     if (kept.home && !(await this.ctx.storage.get(HOME_KEY))) await this.ctx.storage.put(HOME_KEY, kept.home);
+    for (const [radio, at] of Object.entries(kept.last ?? {})) await this.used(radio, at);
     for (const t of kept.transcripts) {
       let at = t.at;
       let here: Entry | undefined;
@@ -648,13 +658,30 @@ export class Channel extends DurableObject<Env> {
       .filter((r): r is string => r !== undefined);
   }
 
+  /** When each paired Radio last took a Turn or sent a Note here (#636), by its reference: for the Portal's Members. */
+  async lastUsed(): Promise<LastUsed> {
+    return (await this.ctx.storage.get<LastUsed>(LAST_KEY)) ?? {};
+  }
+
+  /** Keeps `at` as `radio`'s last use of the Channel, unless it has a later one (#636). */
+  private async used(radio: string | undefined, at: number): Promise<void> {
+    if (radio === undefined) return;
+    const last = await this.lastUsed();
+    if ((last[radio] ?? -Infinity) >= at) return;
+    await this.ctx.storage.put(LAST_KEY, { ...last, [radio]: at });
+  }
+
   /**
    * Closes every connection of a Radio here. For one an Admin removed (#280, RFC 0003
    * "Removal"), the reason `removed`: it reconnects, meets 410, and pairs again. For one taken
    * off this Channel, `deleted`, as for a Channel deleted: to that Radio it is gone, and it
-   * fetches its list again. Returns how many.
+   * fetches its list again. Returns how many. A removed Radio's last use (#636) is forgotten.
    */
   async closeRadio(radio: string, reason: "removed" | "deleted" = "removed"): Promise<number> {
+    if (reason === "removed") {
+      const { [radio]: gone, ...last } = await this.lastUsed();
+      if (gone !== undefined) await this.ctx.storage.put(LAST_KEY, last);
+    }
     const gone = this.openSockets().filter((ws) => attachmentOf(ws)?.radio === radio);
     for (const ws of gone) {
       await this.onLeave(ws);
@@ -756,6 +783,7 @@ export class Channel extends DurableObject<Env> {
     this.ctx.waitUntil(this.push("turn", this.floor.turn!, radio ?? null, { name: me.name }));
     this.armSilence(); // silence is counted from the grant
     await this.ctx.storage.put("floor", this.floor);
+    await this.used(radio, this.floor.grantedAt);
     await this.schedule();
   }
 
@@ -879,6 +907,7 @@ export class Channel extends DurableObject<Env> {
     } else {
       await this.keepTranscript({ ...kept, turn: id });
     }
+    await this.used(a.radio, at);
     const { note: _, ...said } = kept;
     this.broadcast({ t: "note", ...said });
     // Only now its pushes and `elsewhere` (#603): a `transcript` with `note`, at once, never
@@ -972,6 +1001,7 @@ export class Channel extends DurableObject<Env> {
     if (remembered) remembered.ended = now;
     this.broadcast({ t: "end", who, reason }); // everyone, the talker included
     await this.ctx.storage.delete("floor");
+    await this.used(radio, now);
     if (turn) await this.turnEnded(turn, radio ?? null, now, name);
     await this.schedule();
   }

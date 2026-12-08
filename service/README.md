@@ -607,7 +607,7 @@ Every answer on `/radio/` is JSON and carries `Date`, which the Radio sets its c
 | `DELETE /portal/api/radios/<ref>` | 204. The Radio's key is refused with 410 from then on, for good, and its connections on every Channel in use are closed (#280), so it reconnects, meets the 410 and goes back to its pairing screen |
 | `PATCH /portal/api/radios/<ref>` `{"name"}` | Renames it (#280): its Member name from its next join. 200 and the Radio; 400 for a bad name, 409 if another Radio in the Account has it |
 | `PATCH /portal/api/radios/<ref>` `{"channels": [ref, …]}` | Sets the Channels it is on (#280). 200 and the Radio; 400 for Channels repeated, unknown or archived. None is allowed: the Radio then shows a Pairing code again |
-| `GET /portal/api/channels/<ref>/members` | `{"list": [{"ref", "name", "model", "on"}, …]}`: the paired Radios with the Channel, by name, `on` if on it now (#280) |
+| `GET /portal/api/channels/<ref>/members` | `{"list": [{"ref", "name", "model", "on", "last"}, …]}`: the paired Radios with the Channel, by name, `on` if on it now (#280), `last` the time in ms it last took a Turn or sent a Note there, or null (#636) |
 | `PUT` / `DELETE /portal/api/channels/<ref>/members/<radio ref>` | Adds the Radio to the Channel, or takes it off (#280): the same change as setting its Channels. 200 and the Radio; 404 for no such Channel or Radio; 400 to add it to an archived Channel |
 | `POST /portal/api/radios/forget-waiting` | `{"forgot": n}`: forgets every key still waiting for an Admin. Waiting keys are in no Account, so this is the directory's whole list |
 

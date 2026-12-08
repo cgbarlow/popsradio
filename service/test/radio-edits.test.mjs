@@ -116,12 +116,27 @@ test("a Channel's Members: the Radios with it, by name, and which are on it now"
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, {
     list: [
-      { ref: s.radio.ref, name: "Kitchen R1", model: "R1", person: null, on: false },
-      { ref: s.puck.ref, name: "Puck", model: "R1", person: null, on: true },
+      { ref: s.radio.ref, name: "Kitchen R1", model: "R1", person: null, on: false, last: null },
+      { ref: s.puck.ref, name: "Puck", model: "R1", person: null, on: true, last: null },
     ],
   });
   assert.deepEqual((await s.portal(`/channels/${s.shed.ref}/members`)).body, { list: [] });
   assert.equal((await s.portal(`/channels/${"d".repeat(32)}/members`)).status, 404);
+});
+
+test("a Channel's Members carry `last`: when each last took a Turn or sent a Note there (#636)", async () => {
+  const s = await setUp();
+  const onHall = await s.join(s.hall, s.puck);
+  const hall = s.w.object("hall");
+  await hall.talk(onHall, 3);
+  const spoke = Date.now();
+  const r = await s.portal(`/channels/${s.hall.ref}/members`);
+  const last = Object.fromEntries(r.body.list.map((m) => [m.name, m.last]));
+  assert.equal(last["Kitchen R1"], null, "never used");
+  assert.ok(Math.abs(last.Puck - spoke) < 1000, `Puck's last is its Turn's end: ${last.Puck}`);
+  // The Kitchen's own Turn on another Channel is not this one's.
+  await s.w.object("kitchen").talk(await s.join(s.kitchen), 4);
+  assert.equal((await s.portal(`/channels/${s.hall.ref}/members`)).body.list.find((m) => m.name === "Kitchen R1").last, null);
 });
 
 test("from the Channel's side: adding a Radio puts the Channel on its list; taking it off removes it; each tells it once, one entry each", async () => {

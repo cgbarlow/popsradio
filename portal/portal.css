@@ -181,10 +181,14 @@ dialog .row { justify-content: flex-end; }
 .members p { margin: 0; }
 .member-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .channels .member-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: none; border: 0; border-radius: 0; padding: 0; }
-.member-list .radio-name { flex: 1; min-width: 0; }
+.member-list .radio-name { flex: 1 1 9rem; min-width: 0; overflow-wrap: anywhere; }
 .presence { font-size: 0.85rem; color: var(--muted); }
 .presence.on { color: var(--good); font-weight: 700; }
 .presence.on::before { content: "● "; }
+.member-meta { font-size: 0.85rem; color: var(--muted); }
+.last-used { white-space: nowrap; }
+/* On a phone: the name, on now and Remove… on one line; when it was last used, and whose Channels it follows, under them. */
+@media (max-width: 560px) { .member-list .member-meta { order: 1; flex-basis: 100%; margin-top: -6px; } }
 .add-member select, .link-person select {
   font: 700 0.95rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
   border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 40px; flex: 1 1 10rem; min-width: 0; max-width: 100%;
