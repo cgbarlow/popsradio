@@ -464,6 +464,70 @@ jobs:
           grep -q "^PopsRadio: Bob closed the Channel$" build/app-open.log || { echo "The app didn't show Bob close"; exit 1; }
           grep -q "^PopsRadio: Open: nobody$" build/app-open.log || { echo "READY still said someone was open"; exit 1; }
 
+      # This iPhone open (#661, RFC 0012). POPSRADIO_TEST_OPEN=2:16 moves the app's switch to OPEN
+      # 2 s after joining and back to PUSH 16 s later; the simulator has no microphone, so a tone
+      # comes and goes in its place (3 s quiet, 2 s on) for the voice detection. Bob
+      # (watch-open.mjs) sees Pop open and close, and the recorder gets Pop's open Turn. Then the
+      # switch goes to OPEN again and the app is sent to the background (Settings to the front):
+      # it closes as it leaves the screen, and Bob sees that too.
+      - name: The app goes open, takes an open Turn, and closes; and closes leaving the screen
+        shell: bash
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN node ci/watch-open.mjs "$POPSRADIO_LIVE_CHANNEL" Bob Pop 1 90 \
+            > build/watch-open.log 2>&1 &
+          bob=$!
+          (cd ../service && BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
+            node test/recorder.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Recorder --out ../ios/build/recordings-open --turns 1 --opus decode) \
+            > build/recorder-open.log 2>&1 &
+          rec=$!
+          sleep 3
+          SIMCTL_CHILD_POPSRADIO_TEST_OPEN=2:16 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-open-self.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          for i in $(seq 1 60); do grep -q "^PopsRadio: Open: band OPEN" build/app-open-self.log && break; sleep 0.25; done
+          sleep 1.5
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-open-self.png
+          for i in $(seq 1 60); do kill -0 $rec 2>/dev/null || break; sleep 1; done
+          kill $rec 2>/dev/null || true
+          rstatus=0; wait $rec || rstatus=$?
+          bstatus=0; wait $bob || bstatus=$?
+          echo "--- Bob"; cat build/watch-open.log
+          echo "--- recorder"; cat build/recorder-open.log
+          echo "--- the app"; grep -E "PopsRadio: (Open|Said|Screen|Turn|test)" build/app-open-self.log || true
+          [ "$bstatus" = 0 ] || { echo "Bob didn't see Pop open and close"; exit 1; }
+          [ "$rstatus" = 0 ] || { echo "The recorder didn't get Pop's open Turn"; exit 1; }
+          grep -qE "^Pop, spurt [0-9]+: [0-9]+ Frames, no gaps, " build/recorder-open.log || { echo "No whole open Turn from Pop"; exit 1; }
+          grep -q "Open Turn sent: spurt" build/app-open-self.log || { echo "The app didn't log its open Turn"; exit 1; }
+          grep -q "^PopsRadio: Said: Channel open to $POPSRADIO_LIVE_CHANNEL. Everyone on this channel can hear you$" build/app-open-self.log \
+            || { echo "The app didn't say it was open"; exit 1; }
+          grep -q "^PopsRadio: Said: Channel closed$" build/app-open-self.log || { echo "The app didn't say it closed"; exit 1; }
+          if grep -qE "^PopsRadio: Sound: (chirp|busy)$" build/app-open-self.log; then echo "An open Turn made a sound"; exit 1; fi
+
+          # Open again, then the app leaves the screen.
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN node ci/watch-open.mjs "$POPSRADIO_LIVE_CHANNEL" Bob Pop 1 60 \
+            > build/watch-open-leave.log 2>&1 &
+          bob=$!
+          sleep 2
+          SIMCTL_CHILD_POPSRADIO_TEST_OPEN=2:0 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-open-leave.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          for i in $(seq 1 60); do grep -q "Open mode: muted\|Open mode: listening" build/app-open-leave.log && break; sleep 0.25; done
+          sleep 1
+          xcrun simctl launch "$SIM_UDID" com.apple.Preferences
+          bstatus=0; wait $bob || bstatus=$?
+          echo "--- Bob"; cat build/watch-open-leave.log
+          echo "--- the app"; grep -E "PopsRadio: (Open|Said)" build/app-open-leave.log || true
+          [ "$bstatus" = 0 ] || { echo "Bob didn't see Pop close as the app left the screen"; exit 1; }
+          grep -q "^PopsRadio: Open: the app left the screen$" build/app-open-leave.log || { echo "The app didn't close on leaving the screen"; exit 1; }
+
       # Every screen state (#302), each with RadioState's colour and word: the debug build's
       # POPSRADIO_TEST_STATE shows one in place of the real one, on the Channel with Nana on.
       # Then LISTENING again at the largest text size: the names follow Dynamic Type, and the
@@ -730,6 +794,13 @@ jobs:
             ios/build/pops-radio-open.png
             ios/build/app-open.log
             ios/build/go-open.log
+            ios/build/pops-radio-open-self.png
+            ios/build/app-open-self.log
+            ios/build/app-open-leave.log
+            ios/build/watch-open.log
+            ios/build/watch-open-leave.log
+            ios/build/recorder-open.log
+            ios/build/recordings-open/
             ios/build/app-note.log
             ios/build/send-note.log
             ios/build/recorder.log

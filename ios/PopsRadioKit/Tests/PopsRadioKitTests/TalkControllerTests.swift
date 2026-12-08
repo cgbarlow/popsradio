@@ -25,9 +25,9 @@ final class FakeCapture: AudioCapture {
 
     func feed(_ samples: [Int16]) { deliver?(samples) }
 
-    /// `n` whole Frames, each filled with its own value, starting at `from`.
-    func feedFrames(_ n: Int, from: Int16 = 1) {
-        for i in 0..<n { feed([Int16](repeating: from + Int16(i), count: TalkController.samplesPerFrame)) }
+    /// `n` whole Frames, each filled with its own value, starting at `from` and going up by `step`.
+    func feedFrames(_ n: Int, from: Int16 = 1, step: Int16 = 1) {
+        for i in 0..<n { feed([Int16](repeating: from + Int16(i) * step, count: TalkController.samplesPerFrame)) }
     }
 }
 

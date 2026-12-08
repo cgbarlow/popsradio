@@ -28,6 +28,14 @@ final class RadioModel: ObservableObject {
     @Published private(set) var openReadyLine: String?
     /// "Pop opened the Channel" or "Pop closed the Channel" for 5 s, or nil.
     @Published private(set) var openLine: String?
+    /// This iPhone's PUSH / OPEN switch is at OPEN (#661). It starts at PUSH each launch.
+    @Published private(set) var openSwitch = false
+    /// The red OPEN band with the Channel's name: open, and not paused.
+    @Published private(set) var openBand = false
+    /// Open but paused by the talk button or 10 quiet minutes: PAUSED, and the button reads Carry on.
+    @Published private(set) var openPaused = false
+    /// What open mode last said aloud, shown with it for 5 s.
+    @Published private(set) var openSaid: String?
     @Published private(set) var settings: RadioSettings
     /// The Floor's screen over READY while talking (#300), or nil for the Channel's own.
     @Published private(set) var talk: TalkScreen?
@@ -77,6 +85,9 @@ final class RadioModel: ObservableObject {
     private var session: ChannelSession?
     private var talkController: TalkController?
     private var inForeground = false
+    private let speech = OpenSpeech()
+    /// Open mode's clock, every 100 ms while the switch is at OPEN.
+    private var openTicker: Timer?
     private lazy var playback: Playback = makePlayback()
     private lazy var transcriptsController: TranscriptsController = makeTranscripts()
     private lazy var noteSender: NoteSender = makeNoteSender()
@@ -118,7 +129,10 @@ final class RadioModel: ObservableObject {
 
     func leftForeground() {
         inForeground = false
-        talkController?.release()
+        // OPEN closes as the app leaves the screen, `open` off before the Channel is left, and
+        // doesn't reopen by itself (RFC 0012's decision 5): there's no capture in the background.
+        if talkController?.switchedOpen == true { AppLog.line("Open: the app left the screen") }
+        talkController?.leftScreen()
         session?.stop()
         channelsController?.stop()
         playback.stop()
@@ -133,7 +147,7 @@ final class RadioModel: ObservableObject {
             noteSender.changedChannel()
         }
         settings = new
-        talkController?.release()
+        talkController?.leftScreen()
         session?.stop()
         session = nil
         talkController = nil
@@ -164,6 +178,51 @@ final class RadioModel: ObservableObject {
         talkController?.release()
     }
 
+    /// The PUSH / OPEN switch by the talk button (docs/client-behaviour.md, "Open mode").
+    func setOpen(_ on: Bool) {
+        guard let talkController else { return }
+        if on && testTurn == nil { MicrophoneCapture.askForPermission() }
+        AppLog.line("Open: switch to \(on ? "OPEN" : "PUSH")")
+        talkController.switchTo(open: on)
+        refresh()
+    }
+
+    /// What open mode asks to be said: aloud, and on the screen for 5 s.
+    private func openTold(_ action: OpenMode.Actions) {
+        switch action {
+        case .chimeOpen: say("Channel open to \(channel). Everyone on this channel can hear you")
+        case .chimeClosed: say("Channel closed")
+        case .showPaused: say("Paused. Press to carry on")
+        case .noReceipt: say("The Channel didn't answer, so it stays closed. Back to push to talk")
+        case .noLink: playback.play(.noLink)
+        default: break
+        }
+    }
+
+    private func say(_ text: String) {
+        AppLog.line("Said: \(text)")
+        openSaid = text
+        // Open mode hears again once the words are out, and 300 ms more.
+        speech.say(text) { [weak self] in MainActor.assumeIsolated { self?.talkController?.played() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            MainActor.assumeIsolated {
+                if self?.openSaid == text { self?.openSaid = nil }
+            }
+        }
+    }
+
+    /// Ticks open mode's clock while the switch is at OPEN, and stops when it isn't.
+    private func keepOpenTicking(_ on: Bool) {
+        if on, openTicker == nil {
+            openTicker = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.talkController?.tick() }
+            }
+        } else if !on, let t = openTicker {
+            t.invalidate()
+            openTicker = nil
+        }
+    }
+
     /// The Private chip was tapped: ask for the other mode, with no confirm. The chip changes
     /// when the service's `private` comes back.
     func togglePrivate() {
@@ -186,13 +245,14 @@ final class RadioModel: ObservableObject {
     /// A swipe across the state area: the next Channel (1) or the one before (-1) in the
     /// Portal's order (#294). Not while the button is held.
     func swipe(by: Int) {
-        guard talk == nil else { return }
+        // Locked while open, so the microphone can't be moved onto another Channel.
+        guard talk == nil, !openSwitch else { return }
         channelsController?.swipe(by: by)
     }
 
     /// A Channel chosen from the whole list. Not while the button is held.
     func choose(_ ref: String) {
-        guard talk == nil else { return }
+        guard talk == nil, !openSwitch else { return }
         channelsController?.choose(ref)
     }
 
@@ -229,16 +289,18 @@ final class RadioModel: ObservableObject {
     /// A new session: the Floor and playback on it, in place of any before (one connection is one Channel).
     private func wire(_ s: ChannelSession) {
         if session != nil {
-            talkController?.release()
+            talkController?.leftScreen() // one connection is one Channel: OPEN doesn't follow to the next
             playback.reset()
         }
         turnCountdown = Countdown()
         let now = { ProcessInfo.processInfo.systemUptime }
+        // The simulator has no microphone. For open mode the tone comes and goes, as speech does.
         let capture: AudioCapture = testTurn == nil
             ? MicrophoneCapture()
-            : ToneCapture(clock: DispatchSessionClock(), now: now) // the simulator has no microphone
+            : ToneCapture(clock: DispatchSessionClock(), now: now, pulse: testTurn?.open == nil ? nil : (quiet: 3, on: 2))
         let t = TalkController(capture: capture, sink: s, now: now, sendCodec: settings.sendCodec)
         t.onLog = { NSLog("PopsRadio: %@", $0) }
+        t.onOpen = { [weak self] action in MainActor.assumeIsolated { self?.openTold(action) } }
         // The chirp, the busy tone and the buzz (#302), mixed over whatever plays. Under Apple's
         // Push to Talk (#310), `soundsUnderPushToTalk` will skip the chirp.
         t.onSound = { [weak self] sound in MainActor.assumeIsolated { self?.playback.play(sound) } }
@@ -283,6 +345,7 @@ final class RadioModel: ObservableObject {
                     self?.joined()
                     self?.testTurn?.begin(press: { self?.press() }, release: { self?.release() },
                                           togglePrivate: { self?.togglePrivate() },
+                                          setOpen: { self?.setOpen($0) },
                                           note: { text in
                                               self?.noteDraft = text
                                               self?.sendNote()
@@ -367,7 +430,13 @@ final class RadioModel: ObservableObject {
         p.onTurnStarted = { [weak self] talker in
             MainActor.assumeIsolated { AppLog.line("Turn playing: \(self?.name(of: talker) ?? "Someone")") }
         }
-        p.onTurnFinished = { report in AppLog.line(report.logLine) }
+        p.onTurnFinished = { [weak self] report in
+            AppLog.line(report.logLine)
+            // Open mode hears again once the roger tail has played, and 300 ms more (half duplex).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { // the roger beep and its tail
+                MainActor.assumeIsolated { self?.talkController?.played() }
+            }
+        }
         // Every Radio sound as it starts to play, the Floor's and each heard Turn's (#302).
         p.onSound = { sound in AppLog.line("Sound: \(sound.name)") }
         return p
@@ -404,11 +473,20 @@ final class RadioModel: ObservableObject {
         if notice != openLine, let notice { AppLog.line(notice) }
         openLine = notice
         talk = talkController?.screen
+        // This iPhone open (#661): the switch, the red band, PAUSED.
+        let open = talkController?.open
+        openSwitch = talkController?.switchedOpen ?? false
+        let band = open?.showing ?? false
+        if band != openBand { AppLog.line(band ? "Open: band OPEN #\(channel)" : "Open: band gone") }
+        openBand = band
+        openPaused = open?.state == .paused
+        keepOpenTicking(openSwitch || open.map { $0.state != .closed } ?? false)
         listeningTo = screen == .ready ? playback.talker.map(name(of:)) : nil
         let shown = testState ?? RadioState.of(channel: screen, talk: talk, listeningTo: listeningTo)
         if shown != state { AppLog.line("Screen: \(shown.look.word)\(testState == nil ? "" : " (test)")") }
         state = shown
-        ScreenAwake.keepOn(shown.keepsScreenOn)
+        // Open, the screen stays on: the iPhone locking would take the app off the screen, and close it.
+        ScreenAwake.keepOn(shown.keepsScreenOn || openBand)
         // This Radio's own Notes on their way sit on top, greyed, until their receipt (#610).
         let me = session?.you.flatMap { session?.name(of: $0) } ?? settings.name
         transcripts = noteSender.outgoing.map { o in

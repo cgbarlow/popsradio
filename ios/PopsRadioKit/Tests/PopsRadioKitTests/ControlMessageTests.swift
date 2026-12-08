@@ -41,11 +41,9 @@ final class ControlMessageTests: XCTestCase {
         return RepoSources.matches(#"^\| `(\{"t":[^`]*\})` \|"#, in: radio).map { $0[0] }
     }
 
-    /// RFC 0012's open mode, folded into the spec by #644: the Swift reads `open` (#659), and
-    /// sends it in #661. Until then it is left out of the Radio's round trips. Drop it then.
     /// RFC 0013's Line, folded into the spec by #685: a Radio sends `line:true` only once it
     /// shows the Line. Drop it when the Swift does.
-    static let notYetSent: Set<String> = [#"{"t":"open","on":true}"#, #"{"t":"floor","line":true}"#]
+    static let notYetSent: Set<String> = [#"{"t":"floor","line":true}"#]
 
     /// RFC 0013's messages and fields, folded into the spec by #685, that the Swift doesn't read
     /// yet: `turns` and `line`, and `turns` and `line` on `joined`. The round trips leave them out
@@ -140,6 +138,7 @@ final class ControlMessageTests: XCTestCase {
             #"{"t":"private","on":true}"#: .privateMode(on: true),
             #"{"t":"ping"}"#: .ping,
             #"{"t":"note","text":"On my way"}"#: .note(text: "On my way"),
+            #"{"t":"open","on":true}"#: .open(on: true),
         ]
         for json in try radioExamples() where !Self.notYetSent.contains(json) {
             let message = try XCTUnwrap(want[json], "a Radio message the Swift doesn't send: \(json)")
@@ -152,6 +151,11 @@ final class ControlMessageTests: XCTestCase {
         XCTAssertEqual(RadioMessage.floor.text, #"{"t":"floor"}"#)
         XCTAssertEqual(RadioMessage.end.text, #"{"t":"end"}"#)
         XCTAssertEqual(RadioMessage.ping.text, #"{"t":"ping"}"#)
+    }
+
+    func testOpenOffIsABooleanFalse() {
+        XCTAssertEqual(RadioMessage.open(on: false).text, #"{"t":"open","on":false}"#)
+        XCTAssertEqual(RadioMessage.decode(#"{"t":"open","on":false}"#), .open(on: false))
     }
 
     func testANotesTextIsEscapedAsJSON() throws {

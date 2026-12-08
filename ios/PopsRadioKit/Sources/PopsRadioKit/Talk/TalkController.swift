@@ -64,11 +64,20 @@ public final class TalkController {
 
     public private(set) var floor = Floor()
 
+    /// Open mode (RFC 0012, #661): while the switch is at OPEN the talk button pauses and carries
+    /// on, and speech takes open Turns. The Floor still hears the service's Floor messages.
+    public private(set) var open = OpenMode()
+
+    /// The PUSH / OPEN switch is at OPEN.
+    public var switchedOpen: Bool { open.switchOn }
+
     /// The last press's microphone start-up: from button down to its first whole Frame.
     public private(set) var micStartup: TimeInterval?
 
-    /// The Floor's screen, or nil for the Channel's own (READY, CONNECTING and the rest).
+    /// The Floor's screen, or nil for the Channel's own (READY, CONNECTING and the rest). An open
+    /// Turn shows TALKING in red, as a pressed one does.
     public var screen: TalkScreen? {
+        if open.state == .talking { return .talking }
         switch floor.state {
         case .requesting: return .waiting
         case .talking: return .talking
@@ -93,6 +102,11 @@ public final class TalkController {
     /// double buzz for a press with no connection. The roger beep is `Playback`'s, once the
     /// heard Turn has played out.
     public var onSound: ((RadioSound) -> Void)?
+    /// What open mode asks the person be told or shown, one at a time: `.chimeOpen` ("Channel open
+    /// to family. Everyone on this channel can hear you"), `.chimeClosed` ("Channel closed"),
+    /// `.showPaused` ("Paused. Press to carry on"), `.noReceipt` (it stayed closed, and the switch
+    /// is back at PUSH), and `.noLink` (the buzz). The band itself is `open.showing`.
+    public var onOpen: ((OpenMode.Actions) -> Void)?
 
     private let capture: AudioCapture
     private let sink: TalkSink
@@ -122,6 +136,19 @@ public final class TalkController {
     private var turnCodec = Codec.pcm16
     private var encoder: Codec1Encoding?
 
+    /// Open mode's ear: what the microphone hears while `open.hearing`, a Frame at a time.
+    private var voice = VoiceActivity()
+    /// The last Frames heard while hearing, for an open Turn's Pre-roll (`VoiceActivity.ringFrames`).
+    private var ring: [ArraySlice<Int16>] = []
+    /// How many of `ring` the last `.started` asked for.
+    private var startedPreRoll = 0
+    /// The microphone is running for open mode.
+    private var openMic = false
+    /// Frames heard go into the open Turn: to the Pre-roll while asking, out while talking.
+    private var openCapturing = false
+    /// Samples towards the next open Frame.
+    private var openPending: [Int16] = []
+
     /// `now` is a monotonic clock in seconds, for the start-up time. `makeEncoder` makes each
     /// codec 1 Turn's encoder, or nil if it can't.
     public init(capture: AudioCapture, sink: TalkSink, now: @escaping () -> TimeInterval,
@@ -139,16 +166,48 @@ public final class TalkController {
         codec == .opus ? "codec 1 (Opus)" : "codec 0 (raw PCM)"
     }
 
-    /// The talk button went down.
-    public func press() { handle(.down) }
+    /// The talk button went down. While the switch is at OPEN it pauses, or carries on.
+    public func press() {
+        if open.switchOn { return handleOpen(.button) }
+        handle(.down)
+    }
 
-    /// The talk button came up.
+    /// The talk button came up. Nothing, while open: a press there is a tap.
     public func release() { handle(.up) }
+
+    /// The PUSH / OPEN switch (docs/client-behaviour.md, "Open mode"). At OPEN it shows the band,
+    /// sends `open` on, and hears only after the receipt; at PUSH it ends any open Turn and sends
+    /// `open` off.
+    public func switchTo(open on: Bool) {
+        if on {
+            if floor.held { handle(.up) } // a held press ends as the switch moves
+            handleOpen(.switchOn)
+        } else {
+            handleOpen(.switchOff)
+        }
+    }
+
+    /// The app left the screen: OPEN closes, as if switched to PUSH, and doesn't reopen by
+    /// itself (RFC 0012's decision 5). Call it before leaving the Channel, so `open` off goes.
+    public func leftScreen() {
+        release()
+        switchTo(open: false)
+    }
+
+    /// The clock, for open mode: call it at least every 100 ms while the switch is at OPEN.
+    public func tick() {
+        if open.switchOn || open.state != .closed { handleOpen(.tick) }
+    }
+
+    /// The speaker has gone quiet: the announcement has been said, or a heard Turn's roger tail
+    /// has played. Open mode hears again 300 ms later.
+    public func played() { handleOpen(.played) }
 
     /// On the Channel, or off it.
     public func linkChanged(up: Bool) {
         if !up { forgetTurn() }
         handle(up ? .linkUp : .linkDown)
+        handleOpen(up ? .linkUp : .linkDown)
     }
 
     /// A message from the service (`ChannelSession.onMessage`).
@@ -157,14 +216,158 @@ public final class TalkController {
         case .joined(let j):
             onLog?("Sending \(Self.describe(sendCodec))")
             handle(.linkUp)
-            if let who = j.talking, who != j.you { handle(.otherTalking) }
-        case .granted: handle(.granted)
-        case .denied: handle(.denied)
-        case .talking(let who, _) where who != sink.you: handle(.otherTalking)
+            handleOpen(.linkUp)
+            if let who = j.talking, who != j.you {
+                handle(.otherTalking)
+                handleOpen(.otherTalking)
+            }
+        case .granted:
+            handle(.granted)
+            handleOpen(.granted)
+        case .denied:
+            handle(.denied)
+            handleOpen(.denied)
+        case .talking(let who, _) where who != sink.you:
+            handle(.otherTalking)
+            handleOpen(.otherTalking)
         case .end(let who, _):
             let mine = who == sink.you
             handle(mine ? .endMine : .endOther)
+            handleOpen(mine ? .endMine : .otherEnd)
             if mine { handOverTurn() }
+        case .open(let who, true) where who == sink.you:
+            handleOpen(.receipt)
+        default: break
+        }
+    }
+
+    // MARK: - A Turn's own steps, pressed or open
+
+    private func beginTurn() {
+        spurt = FrameHeader.spurt(after: spurt)
+        seq = 0
+        sent = 0
+        preRoll.clear()
+        preRollPCM = []
+        forgetTurn()
+        startEncoder()
+        onTurnStarted?()
+        sink.send(.floor)
+    }
+
+    private func flushPreRoll() {
+        while let payload = preRoll.pop() { send(payload, pcm: preRollPCM.removeFirst()) }
+    }
+
+    private func discardPreRoll() {
+        preRoll.clear()
+        preRollPCM = []
+        encoder = nil
+    }
+
+    private func endTurn(open: Bool) {
+        sink.send(.end)
+        encoder = nil
+        onLog?((open ? "Open Turn" : "Turn")
+            + String(format: " sent: spurt %d, %d Frames (%.2f s), codec %d", spurt, sent, Double(sent) * 0.02, turnCodec.rawValue))
+        handOverTurn()
+    }
+
+    // MARK: - Open mode
+
+    /// Milliseconds by `now`, wrapping, as OpenMode counts them.
+    private var nowMs: UInt32 { UInt32(truncatingIfNeeded: Int64((now() * 1000).rounded(.down))) }
+
+    private func handleOpen(_ event: OpenMode.Event) {
+        let before = open
+        let acts = open.handle(event, at: nowMs)
+        var backToPush = false
+        for action in acts.inOrder {
+            switch action {
+            case .sendOpenOn:
+                sink.send(.open(on: true))
+                onLog?("Open mode: sent open on")
+            case .sendOpenOff:
+                sink.send(.open(on: false))
+                onLog?("Open mode: sent open off")
+            case .sendFloor: beginTurn()
+            case .startCapture:
+                openCapturing = true
+                // The Frames from before the speech was sure, this one the last of them.
+                for pcm in ring.suffix(startedPreRoll) { takeOpen(pcm) }
+            case .stopCapture: openCapturing = false
+            case .flushPreRoll: flushPreRoll()
+            case .discardPreRoll: discardPreRoll()
+            case .sendEnd: endTurn(open: true)
+            case .resetVoiceActivity:
+                voice = VoiceActivity()
+                ring = []
+            case .noReceipt:
+                backToPush = true
+                onLog?("Open mode: no receipt in 5 s; back to PUSH")
+                onOpen?(action)
+            case .showOpen, .showClosed:
+                break // `open.showing` says it
+            default:
+                onOpen?(action)
+            }
+        }
+        // No receipt: it stays closed, and the switch goes back to PUSH, so it doesn't open by itself.
+        if backToPush { _ = open.handle(.switchOff, at: nowMs) }
+        syncOpenMic()
+        if open.state != before.state { onLog?("Open mode: \(open.state)") }
+        if open != before || !acts.isEmpty { onChange?() }
+    }
+
+    /// The microphone runs while open and past the receipt, hearing or not, so the voice detection
+    /// starts on a warm microphone; only what is heard while `open.hearing` counts.
+    private func syncOpenMic() {
+        let want = open.state != .closed && open.state != .paused && open.state != .waiting
+        guard want != openMic else { return }
+        openMic = want
+        openCapturing = false
+        openPending = []
+        generation += 1
+        if want {
+            let mine = generation
+            capture.start { [weak self] samples in
+                guard let self, self.generation == mine else { return }
+                self.heardOpen(samples)
+            }
+        } else {
+            capture.stop()
+        }
+    }
+
+    private func heardOpen(_ samples: [Int16]) {
+        openPending.append(contentsOf: samples)
+        while openPending.count >= Self.samplesPerFrame {
+            let pcm = ArraySlice(Array(openPending[0..<Self.samplesPerFrame]))
+            openPending.removeFirst(Self.samplesPerFrame)
+            guard open.hearing else { continue }
+            ring.append(pcm)
+            if ring.count > VoiceActivity.ringFrames { ring.removeFirst() }
+            if openCapturing { takeOpen(pcm) }
+            switch voice.hear(pcm) {
+            case .started(let preRoll):
+                startedPreRoll = preRoll
+                handleOpen(.speechStarted)
+            case .ended: handleOpen(.speechEnded)
+            case .none: break
+            }
+            if !openMic { return } // the microphone stopped for this Frame's events
+        }
+    }
+
+    /// One Frame of an open Turn: into the Pre-roll while asking, out while talking.
+    private func takeOpen(_ pcm: ArraySlice<Int16>) {
+        let payload = (turnCodec == .opus ? encoder?.encode(pcm) : nil) ?? Self.littleEndian(pcm)
+        switch open.state {
+        case .talking: send(payload, pcm: pcm)
+        case .asking:
+            preRoll.push(payload)
+            preRollPCM.append(pcm)
+            if preRollPCM.count > preRoll.capacity { preRollPCM.removeFirst() }
         default: break
         }
     }
@@ -173,30 +376,12 @@ public final class TalkController {
         if event == .down { pressedAt = now() }
         for action in floor.handle(event).inOrder {
             switch action {
-            case .sendFloor:
-                spurt = FrameHeader.spurt(after: spurt)
-                seq = 0
-                sent = 0
-                preRoll.clear()
-                preRollPCM = []
-                forgetTurn()
-                startEncoder()
-                onTurnStarted?()
-                sink.send(.floor)
+            case .sendFloor: beginTurn()
             case .startCapture: startCapture()
             case .stopCapture: stopCapture()
-            case .flushPreRoll:
-                while let payload = preRoll.pop() { send(payload, pcm: preRollPCM.removeFirst()) }
-            case .discardPreRoll:
-                preRoll.clear()
-                preRollPCM = []
-                encoder = nil
-            case .sendEnd:
-                sink.send(.end)
-                encoder = nil
-                onLog?(String(format: "Turn sent: spurt %d, %d Frames (%.2f s), codec %d", spurt, sent, Double(sent) * 0.02,
-                              turnCodec.rawValue))
-                handOverTurn()
+            case .flushPreRoll: flushPreRoll()
+            case .discardPreRoll: discardPreRoll()
+            case .sendEnd: endTurn(open: false)
             default:
                 guard let sound = RadioSound.forFloor(action, underPushToTalk: soundsUnderPushToTalk),
                       let onSound else { break }

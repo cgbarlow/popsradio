@@ -46,7 +46,7 @@ struct RadioView: View {
             VStack(spacing: 24) {
                 HStack {
                     if paired && !radio.channels.isEmpty {
-                        Button { if radio.talk == nil { showingChannels = true } } label: {
+                        Button { if radio.talk == nil && !radio.openSwitch { showingChannels = true } } label: {
                             HStack(spacing: 6) {
                                 Text(title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.6)
                                 Image(systemName: "chevron.down").font(.headline)
@@ -64,6 +64,16 @@ struct RadioView: View {
                         Image(systemName: "gearshape").font(.title2)
                     }
                     .accessibilityLabel("Settings")
+                }
+                // This iPhone open (#661): the red band with the Channel's name, or PAUSED.
+                if radio.openBand || radio.openPaused {
+                    OpenBand(paused: !radio.openBand, channel: title)
+                }
+                if let said = radio.openSaid {
+                    Text(said)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("open-said")
                 }
                 if let line = radio.privateLine {
                     Text(line)
@@ -88,7 +98,8 @@ struct RadioView: View {
                 }
                 if canTalk {
                     NoteField(radio: radio)
-                    TalkButton(press: { radio.press() }, release: { radio.release() })
+                    OpenSwitch(open: radio.openSwitch) { radio.setOpen($0) }
+                    TalkButton(title: talkTitle, press: { radio.press() }, release: { radio.release() })
                 }
             }
             .foregroundStyle(textColour)
@@ -176,6 +187,12 @@ struct RadioView: View {
         radio.channel.isEmpty ? Radio.name : "#\(radio.channel)"
     }
 
+    /// HOLD TO TALK at PUSH; at OPEN, PAUSE while open and CARRY ON while not.
+    private var talkTitle: String {
+        guard radio.openSwitch else { return "HOLD TO TALK" }
+        return radio.openBand ? "PAUSE" : "CARRY ON"
+    }
+
     private var canTalk: Bool {
         paired ? radio.current != nil : radio.settings.isComplete
     }
@@ -226,6 +243,27 @@ struct PrivateChip: View {
         .buttonStyle(.plain)
         .accessibilityLabel(on ? "Private is on: tap to transcribe" : "Private is off: tap for Private")
         .accessibilityIdentifier("private-chip")
+    }
+}
+
+/// The red OPEN band with the Channel's name while this iPhone is open, for as long as it is
+/// (docs/client-behaviour.md, "Open mode"); never while paused, when it reads PAUSED in grey.
+struct OpenBand: View {
+    let paused: Bool
+    let channel: String
+
+    var body: some View {
+        Text(paused ? "PAUSED" : "OPEN · \(channel)")
+            .font(.title2.weight(.heavy))
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(Color(hex: paused ? 0x555555 : RadioState.talking.look.background),
+                        in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.8), lineWidth: 2))
+            .accessibilityLabel(paused ? "Paused" : "Open on \(channel). Everyone on this channel can hear you")
+            .accessibilityIdentifier("open-band")
     }
 }
 
