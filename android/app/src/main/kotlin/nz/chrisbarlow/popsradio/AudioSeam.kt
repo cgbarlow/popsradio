@@ -60,6 +60,12 @@ interface FrameSink {
     /** Someone's Turn ended (`end`), for any reason. */
     fun ended(who: Int) {}
 
+    /**
+     * Someone's Turn ended (`end`) while this Radio is next in the Line (#694): `granted` follows,
+     * so the Turn's roger beep is left out and the chirp is heard clearly. In place of [ended].
+     */
+    fun endedForLine(who: Int) = ended(who)
+
     /** The connection dropped: forget the Turn being heard. More may come after reconnecting. */
     fun stop() {}
 
@@ -84,6 +90,7 @@ class SinkFanOut(private vararg val sinks: FrameSink) : FrameSink {
     override fun talking(who: Int) = sinks.forEach { it.talking(who) }
     override fun frame(header: FrameHeader, audio: ByteArray) = sinks.forEach { it.frame(header, audio) }
     override fun ended(who: Int) = sinks.forEach { it.ended(who) }
+    override fun endedForLine(who: Int) = sinks.forEach { it.endedForLine(who) }
     override fun stop() = sinks.forEach { it.stop() }
     override fun close() = sinks.forEach { it.close() }
 }

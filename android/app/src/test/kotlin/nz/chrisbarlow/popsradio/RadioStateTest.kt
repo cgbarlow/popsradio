@@ -75,7 +75,16 @@ class RadioStateTest {
         waiting: Boolean = false,
         talker: Int? = null,
         you: Int = 1,
-    ) = RadioState.of(shows, asking, waiting, talker, you)
+        inLine: Boolean = false,
+    ) = RadioState.of(shows, asking, waiting, talker, you, inLine)
+
+    /** Waiting in the Line (#694): LISTENING with the Talker's name, then TALKING once granted. */
+    @Test fun inTheLineIsListening() {
+        assertEquals(RadioState.LISTENING, of(asking = true, talker = 2, inLine = true))
+        assertEquals(RadioState.TALKING, of(asking = true, talker = 1, inLine = true))
+        assertEquals(RadioState.WAIT, of(asking = true, waiting = true, talker = 2, inLine = true))
+        assertEquals(RadioState.ASKING, of(asking = true, inLine = true)) // between the Turn's end and `granted`
+    }
 
     @Test fun offTheChannel() {
         assertEquals(RadioState.CONNECTING, of(OnChannel.Shows.CONNECTING))

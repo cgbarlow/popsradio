@@ -48,6 +48,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         fun modeFlipped()
         /** Another Member went open or closed: "Pop opened the Channel", for [WhosOn.NOTICE_MS] (#654). */
         fun openNoticed()
+        /** The Channel's Taking turns changed: "Taking turns is now Line up", for [TakingTurns.NOTICE_MS] (#694). */
+        fun turnsNoticed()
         /** The person left the Channel: the screen goes too. */
         fun left()
         /** The sign-in beneath the Pairing code, or the signed-in Radio's "no Channels" line, changed (#435). */
@@ -171,6 +173,31 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         return TurnCountdown.leftLine(talker?.let(whosOn::nameLine) ?: name, secs)
     }
 
+    // Waiting in the Line (#694, docs/client-behaviour.md "Taking turns"), kept by the ChannelClient
+    // (its [ChannelClient.turns] and the press's IN_LINE): LISTENING with the Talker's name and this
+    // Radio's place, the talk button reading IN LINE; everyone sees "Next: Bob, Cat", and the Talker
+    // "Bob is waiting".
+
+    /** The talk button is held, waiting in the Line. */
+    val inLine get() = client?.inLine == true
+
+    /**
+     * The Line's line under the Talker's name: this Radio's place while it waits ("You're next.
+     * Keep holding"), LISTENING's and WAIT's "Next: Bob, Cat", or TALKING's "Bob is waiting".
+     */
+    val lineLine: String? get() {
+        val t = client?.turns ?: return null
+        val name = { id: Int -> whosOn.name(id) }
+        return when (shown) {
+            RadioState.LISTENING, RadioState.WAIT -> if (inLine) t.placeLine() else t.nextLine(name)
+            RadioState.TALKING -> t.waitingLine(name)
+            else -> null
+        }
+    }
+
+    /** The Line's line last logged, so each change is logged once. */
+    private var loggedLine: String? = null
+
     /** Draws again each time the countdown's figure changes, and logs what it shows. */
     private val countdownTick = Runnable {
         refresh()
@@ -196,7 +223,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
             if (!c.connected) return // talkDown() would do nothing, and the next press mustn't start from the ring
             speechFrom?.let { mic?.startFrom(it) } // the Turn begins with the ring's Pre-roll
             speechFrom = null
-            c.talkDown()
+            c.talkDown(open = true) // an open Radio never waits in the Line
         }
         override fun talkUp() { client?.talkUp() }
         override fun abandon() { client?.talkAbandon() }
@@ -596,7 +623,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         val player = PlaybackSink().also { playback = it }
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
         client = ChannelClient(link, BuildConfig.TEST_TOKEN, to, channel, this, source, SinkFanOut(focus.gate(player), heardTurns))
-            .also { it.start() }
+            .also { it.waitsInLine = true; it.start() } // the phone shows the Line (#694)
         RadioService.start(app) // on a Channel: stay on it with the screen off (#430)
         refresh()
     }
@@ -902,6 +929,23 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         refresh()
     }
 
+    // The Line (#694): the in-line tone the first time this Radio is in it, never the busy tone.
+    override fun onLine(lined: TurnSender.Lined?) {
+        when (lined) {
+            TurnSender.Lined.JOINED -> cues.play(CuePlayer.Cue.IN_LINE)
+            // Out of the Line with no answer: WAIT, silently, until the button comes up.
+            TurnSender.Lined.LEFT -> { if (toggle.ended()) released() else if (buttonDown) waiting = true }
+            null -> Unit
+        }
+        refresh()
+    }
+
+    /** "Taking turns is now Line up" for 5 s, with no sound. */
+    override fun onTakingTurns() {
+        refresh()
+        screen?.turnsNoticed()
+    }
+
     override fun onTalking(who: Int) {
         talker = who
         if (who != you) openEvent(OpenMode.Event.OTHER_TALKING) else refresh()
@@ -1021,10 +1065,12 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     /** Works out the state, logs a new one, and tells the screen and the notification. */
     fun refresh() {
-        RadioState.of(onChannel.shows(SystemClock.elapsedRealtime()), buttonDown, waiting, talker, you)?.let {
+        RadioState.of(onChannel.shows(SystemClock.elapsedRealtime()), buttonDown, waiting, talker, you, inLine)?.let {
             if (it != shown) Log.i(TAG, "Screen: ${it.word}")
             shown = it
         }
+        val line = lineLine
+        if (line != loggedLine) { loggedLine = line; line?.let { Log.i(TAG, "Line: $it") } }
         focus.want(shown in BUSY && client != null)
         main.removeCallbacks(countdownTick)
         client?.countdown?.nextChange(SystemClock.elapsedRealtime())?.let { main.postDelayed(countdownTick, it) }

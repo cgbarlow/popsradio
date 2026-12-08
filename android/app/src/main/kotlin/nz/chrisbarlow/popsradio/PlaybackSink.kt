@@ -45,12 +45,17 @@ class PlaybackSink : FrameSink {
         playout.frame(header, pcm, SystemClock.elapsedRealtime())
     }
 
-    override fun ended(who: Int) {
+    override fun ended(who: Int) = ended(who, roger = true)
+
+    /** Next in the Line (#694): the chirp follows, so this Turn ends with no roger beep. */
+    override fun endedForLine(who: Int) = ended(who, roger = false)
+
+    private fun ended(who: Int, roger: Boolean) {
         synchronized(decoder) {
             if (decoder.decoded + decoder.rejected > 0) Log.i(TAG, "Turn heard from $who: ${decoder.takeCounts()}")
             decoder.reset() // `end` comes after the Turn's last Frame: let its decoder go
         }
-        playout.ended(who)
+        playout.ended(who, roger)
     }
 
     override fun stop() {
@@ -115,6 +120,7 @@ class PlaybackSink : FrameSink {
      */
     private fun turnFinished() {
         if (!playing) return
+        if (!playout.lastRoger) { Log.i(TAG, "No roger beep: next in the Line"); return }
         write(roger)
         Log.i(TAG, "Roger beep")
     }

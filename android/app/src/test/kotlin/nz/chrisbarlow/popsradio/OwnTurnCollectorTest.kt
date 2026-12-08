@@ -14,7 +14,7 @@ class OwnTurnCollectorTest {
     private val wire = mutableListOf<String>()
     private val turns = mutableListOf<OwnTurnCollector.Turn>()
     private val c = OwnTurnCollector(object : TurnSender.Out {
-        override fun floor() { wire += "floor" }
+        override fun floor(line: Boolean) { wire += if (line) "floor line" else "floor" }
         override fun end() { wire += "end" }
         override fun frame(bytes: ByteArray, pcm: ByteArray) { wire += "frame" }
     }) { turns += it }
