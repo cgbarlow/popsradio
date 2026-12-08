@@ -3,11 +3,11 @@
 // so the page draws each name in a <bdi> (#559). Going open itself (#653): the switch here, the
 // open Turns in talk-radio.js.
 
-import { who } from "./talk-log.js?v=692";
+import { who } from "./talk-log.js?v=725";
 
 // Going open (#652): core/vad.c and core/open.c in JS, the logic only. #653 wires them in.
-export { Vad, vadLevel, VAD_STARTED, VAD_ENDED } from "./talk-vad.js?v=692";
-export { OpenMachine, OPEN_STATE, OPEN_EV, OPEN_ACT, actions } from "./talk-open-state.js?v=692";
+export { Vad, vadLevel, VAD_STARTED, VAD_ENDED } from "./talk-vad.js?v=725";
+export { OpenMachine, OPEN_STATE, OPEN_EV, OPEN_ACT, actions } from "./talk-open-state.js?v=725";
 
 /** How long "Pop opened the Channel" / "Pop closed the Channel" shows. */
 export const OPEN_NOTICE_MS = 5000;

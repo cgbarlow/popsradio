@@ -1,9 +1,10 @@
-// Taking turns and the Line (#692, RFC 0013): docs/client-behaviour.md's "Taking turns", read
-// and worded as core/turns.c does it for the R1, the puck and the radio. Words and names
+// Taking turns and the Line (#692, RFC 0013), tap to line up and your turn (#725, RFC 0014):
+// docs/client-behaviour.md's "Taking turns", read and worded as core/turns.c does it for the R1,
+// the puck and the radio. Words and names
 // (talk-names.js), so the page draws each name in a <bdi> (#559). The Radio's side of waiting
 // in the Line is in talk-radio.js.
 
-import { nameList } from "./talk-names.js?v=692";
+import { nameList } from "./talk-names.js?v=725";
 
 /** How long "Taking turns is now Line up" shows. */
 export const TURNS_NOTICE_MS = 5000;
@@ -24,11 +25,31 @@ export function readLine(v) {
 
 const ordinal = (n) => (n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th");
 
-/** This Radio's place in the Line, 1 being next, in words: "You're next. Keep holding"; null when not in it. */
+/** This Radio's place in the Line, 1 being next, in words: "You're next"; null when not in it. */
 export function placeLine(place) {
   if (!place) return null;
-  if (place === 1) return "You're next. Keep holding";
-  return `You're ${place}${ordinal(place)} in line. Keep holding`;
+  if (place === 1) return "You're next";
+  return `You're ${place}${ordinal(place)} in line`;
+}
+
+/** The talk button while this Radio waits in the Line (RFC 0014): the word, and what a tap does. */
+export const IN_LINE_BUTTON = ["IN LINE", "Tap to leave"];
+
+/** Your turn from the Line, with the button up: the line beneath TALKING while the window is open. */
+export const YOUR_TURN_LINE = "Your turn: hold to talk";
+
+/** Your turn passed with no press: shown for MISSED_MS, with no sound. */
+export const MISSED_LINE = "Missed your turn";
+export const MISSED_MS = 5000;
+
+/**
+ * The seconds left in your turn's window, rounded up as the countdown is but with no upper bound,
+ * or null once it has passed: from `within` (ms), the clock's time `at` when `granted` came, and
+ * now. 5,000 ms left shows 5, 4,000 shows 4, 1 shows 1, and 0 nothing.
+ */
+export function windowSeconds(within, at, now) {
+  const left = at + within - now;
+  return left > 0 ? Math.ceil(left / 1000) : null;
 }
 
 /** LISTENING's line: "Next: Bob, Cat", the others in the Line in order; null when none is. */

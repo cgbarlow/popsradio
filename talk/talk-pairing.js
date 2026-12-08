@@ -21,9 +21,9 @@
 //                              // { state: "signed-out" } | { state: "forgotten" } (a new key either way) | { state: "error", why }
 //   await service.joinUrl(ref, token);  // wss://…/ref/<ref>/ws?token=…&key=…&ts=…&nonce=…&sig=…
 
-import { signUrl, q } from "./talk-sign.js?v=692";
-import { radioKey, newRadioKey } from "./talk-key.js?v=692";
-import { REFUSALS } from "./talk-sign-in.js?v=692";
+import { signUrl, q } from "./talk-sign.js?v=725";
+import { radioKey, newRadioKey } from "./talk-key.js?v=725";
+import { REFUSALS } from "./talk-sign-in.js?v=725";
 
 /** How often the pairing screen asks whether an Admin has added it (RFC 0003). */
 export const POLL_MS = 5000;
