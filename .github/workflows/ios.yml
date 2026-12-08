@@ -5,7 +5,7 @@
 name: iOS
 
 # PopsRadioKit's tests read the spec's examples and core's Frame vectors (#298), core's sound
-# values and client-behaviour.md's screen colours (#302), and the
+# values and client-behaviour.md's screen colours (#302), core's voice activity vectors (#660), and the
 # macOS job joins a local Channel service (#299), so a change to any of them runs them too.
 on:
   pull_request:
@@ -15,6 +15,7 @@ on:
       - "docs/protocol.md"
       - "core/test_core.c"
       - "core/sounds.h"
+      - "core/vectors/vad/**"
       - "docs/client-behaviour.md"
       - "service/src/**"
       - "service/test/radio.mjs"
@@ -29,6 +30,7 @@ on:
       - "docs/protocol.md"
       - "core/test_core.c"
       - "core/sounds.h"
+      - "core/vectors/vad/**"
       - "docs/client-behaviour.md"
       - "service/src/**"
       - "service/test/radio.mjs"
