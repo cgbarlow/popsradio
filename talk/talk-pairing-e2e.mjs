@@ -352,7 +352,7 @@ log("8. removed:", del.status, "→ pairing screen, code", code2, "| new key:", 
 await shot("talk-e2e-repairing.png");
 
 // 9. Unpaired again, a Channel's link from the Portal (?channel=) shows the pairing screen and
-// its sign-in, naming the Channel (#503); its "by name" link joins by name, with the token.
+// its sign-in, naming the Channel (#503). It has no "by name" link any more; ?by-name still joins by name, with the token.
 await cdp("Page.navigate", { url: `${PAGE}&channel=${name}` });
 const forChannel = await until(`!document.getElementById("pairing").hidden && !document.getElementById("for-channel").hidden && document.getElementById("for-channel").textContent`, 10000);
 if (!forChannel.includes(`#${name}`)) throw new Error(`the pairing screen names the wrong Channel: ${forChannel}`);
@@ -373,7 +373,8 @@ await shot("talk-e2e-portal-setup.png");
 
 await cdp("Page.navigate", { url: `${PAGE}&channel=${name}` });
 await until(`!document.getElementById("pairing").hidden`, 10000);
-await evaluate(`document.getElementById("by-name").click(); true`);
+if (await evaluate(`!!document.getElementById("by-name")`)) throw new Error("the pairing screen still offers to join by name");
+await cdp("Page.navigate", { url: `${PAGE}&channel=${name}&by-name` });
 await until(`!document.getElementById("setup").hidden && !document.getElementById("token-label").hidden && document.getElementById("channel").value === ${JSON.stringify(name)}`, 10000);
 log("   by name:", await evaluate(`document.getElementById("intro").textContent`));
 await shot("talk-e2e-by-name.png");
