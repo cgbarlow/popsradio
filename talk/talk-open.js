@@ -3,11 +3,11 @@
 // so the page draws each name in a <bdi> (#559). Going open itself (#653): the switch here, the
 // open Turns in talk-radio.js.
 
-import { who } from "./talk-log.js?v=725";
+import { who } from "./talk-log.js?v=726";
 
 // Going open (#652): core/vad.c and core/open.c in JS, the logic only. #653 wires them in.
-export { Vad, vadLevel, VAD_STARTED, VAD_ENDED } from "./talk-vad.js?v=725";
-export { OpenMachine, OPEN_STATE, OPEN_EV, OPEN_ACT, actions } from "./talk-open-state.js?v=725";
+export { Vad, vadLevel, VAD_STARTED, VAD_ENDED } from "./talk-vad.js?v=726";
+export { OpenMachine, OPEN_STATE, OPEN_EV, OPEN_ACT, actions, OPEN_YOUR_TURN_WORDS } from "./talk-open-state.js?v=726";
 
 /** How long "Pop opened the Channel" / "Pop closed the Channel" shows. */
 export const OPEN_NOTICE_MS = 5000;
@@ -35,10 +35,13 @@ export function openNotice({ name, on }) {
   return [{ name }, on ? " opened the Channel" : " closed the Channel"];
 }
 
-/** The talk button's words (#653): HOLD TO TALK at PUSH; at OPEN it pauses and resumes. */
+/**
+ * The talk button's words (#653): HOLD TO TALK at PUSH. At OPEN a 3 s hold pauses and carries on
+ * (RFC 0014, #726), so it says so; a tap lines up, and the button then reads IN LINE.
+ */
 export function talkWords(open) {
   if (!open?.on) return "HOLD TO TALK";
-  return open.paused ? "Carry on" : "Pause";
+  return open.paused ? "HOLD TO CARRY ON" : "HOLD TO PAUSE";
 }
 
 /**

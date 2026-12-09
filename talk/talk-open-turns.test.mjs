@@ -1,7 +1,8 @@
 // talk.html going open (#653, RFC 0012): the Radio (talk-radio.js) with the PUSH / OPEN switch,
 // against a fake WebSocket and a fake clock, hearing core/vectors/vad/'s recordings as its
 // microphone. Nothing is sent while open and quiet; speech is one open Turn, Pre-roll first;
-// the talk button pauses and resumes; 10 quiet minutes pause it; leaving the screen closes it.
+// a 3 s hold of the talk button pauses and carries on (#726); 10 quiet minutes pause it; leaving
+// the screen closes it. The tap and the Line while open are in talk-open-line.test.mjs.
 // Run: node --test talk/talk-open-turns.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -173,23 +174,52 @@ test("a press on another Radio yields the open Turn: no more Frames, no end of o
   assert.equal(r.view().open.showing, true, "still open");
 });
 
-test("the talk button pauses and resumes", (t) => {
-  const { r, ws, said, source, goOpen } = openRadio();
+test("a 3 s hold of the talk button pauses, and another carries on (RFC 0014)", (t) => {
+  const { r, ws, said, source, goOpen, pass } = openRadio();
   t.after(() => r.stop());
   goOpen();
   r.press();
-  r.release();
-  assert.deepEqual(ws.controls("open").at(-1), { t: "open", on: false });
+  assert.equal(r.view().open.holding, true, "the bar fills");
+  pass(1500);
+  assert.equal(r.view().open.hold, 1500);
+  assert.equal(ws.controls("open").length, 1, "nothing at 1.5 s");
+  pass(1500);
+  assert.deepEqual(ws.controls("open").at(-1), { t: "open", on: false }, "at 3 s, before the release");
+  assert.equal(r.view().open.holding, false);
   assert.equal(r.view().state, STATES.PAUSED);
+  r.release();
   assert.equal(r.view().open.showing, false, "no band while paused");
   assert.equal(r.view().open.on, true, "the switch stays at OPEN");
-  assert.equal(said.at(-1), "Paused. Press to carry on");
+  assert.equal(said.at(-1), "Paused. Hold for 3 seconds to carry on");
+  assert.equal(r.view().note, "Paused. Hold for 3 seconds to carry on");
   assert.equal(source.push, null, "the microphone is off");
   assert.equal(ws.controls("floor").length, 0, "the button sends no Turn");
+  // A tap while paused only shows the words.
   r.press();
   r.release();
-  assert.deepEqual(ws.controls("open").at(-1), { t: "open", on: true }, "Carry on");
+  assert.equal(r.view().hint, "Paused. Hold for 3 seconds to carry on");
+  assert.equal(ws.controls("open").length, 2);
+  r.press();
+  pass(3000);
+  r.release();
+  assert.deepEqual(ws.controls("open").at(-1), { t: "open", on: true }, "carried on");
   assert.equal(r.view().open.showing, true);
+});
+
+test("let go at 2.9 s: no pause, and the tap's hint for 3 s, said nowhere", (t) => {
+  const { r, ws, said, goOpen, pass } = openRadio();
+  t.after(() => r.stop());
+  goOpen();
+  const words = said.length;
+  r.press();
+  pass(2900);
+  r.release();
+  assert.equal(ws.controls("open").length, 1, "still open");
+  assert.equal(r.view().open.paused, false);
+  assert.equal(r.view().hint, "Just talk. Hold for 3 seconds to pause");
+  assert.equal(said.length, words, "no sound");
+  pass(1000);
+  assert.equal(ws.controls("open").length, 1, "nothing at 3 s either");
 });
 
 test("10 minutes with no Turn pauses it", (t) => {
@@ -280,9 +310,9 @@ test("the page's switch asks for the microphone first, and stays at PUSH without
   assert.deepEqual(calls, [true, false], "flipped back: PUSH");
 });
 
-test("the talk button's words: Pause while open, Carry on while paused", async () => {
+test("the talk button's words: HOLD TO PAUSE while open, HOLD TO CARRY ON while paused", async () => {
   const { talkWords } = await import("./talk-open.js");
   assert.equal(talkWords({ on: false }), "HOLD TO TALK");
-  assert.equal(talkWords({ on: true, showing: true, paused: false }), "Pause");
-  assert.equal(talkWords({ on: true, showing: false, paused: true }), "Carry on");
+  assert.equal(talkWords({ on: true, showing: true, paused: false }), "HOLD TO PAUSE");
+  assert.equal(talkWords({ on: true, showing: false, paused: true }), "HOLD TO CARRY ON");
 });

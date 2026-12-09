@@ -100,7 +100,7 @@ if (push.switch !== "false" || push.band || push.talk !== "HOLD TO TALK") fail(`
 await evaluate(`document.getElementById("open-switch").click(), true`);
 const opened = await until(`(() => { const s = ${seen}; return s.band && s; })()`);
 log("2. OPEN:", JSON.stringify(opened));
-if (opened.band !== `OPEN · #${name}` || opened.switch !== "true" || opened.talk !== "Pause") fail(`at OPEN: ${JSON.stringify(opened)}`);
+if (opened.band !== `OPEN · #${name}` || opened.switch !== "true" || opened.talk !== "HOLD TO PAUSE") fail(`at OPEN: ${JSON.stringify(opened)}`);
 if (!(await pop.waitFor((m) => m.t === "open" && m.who === nana && m.on === true, 5000))) fail("Pop never saw Nana open");
 const words = await until(`(() => { const s = ${seen}; return s.detail.startsWith("Channel open to") && s; })()`);
 if (words.detail !== `Channel open to ${name}. Everyone on this channel can hear you`) fail(`the words: ${words.detail}`);
