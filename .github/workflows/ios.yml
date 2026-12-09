@@ -543,8 +543,10 @@ jobs:
           SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
           SIMCTL_CHILD_POPSRADIO_NAME=Pop \
             xcrun simctl launch --stderr="$PWD/build/app-hold.log" "$SIM_UDID" nz.chrisbarlow.popsradio
-          for i in $(seq 1 80); do grep -q "^PopsRadio: Open: holding to pause$" build/app-hold.log && break; sleep 0.25; done
-          sleep 1.5
+          # Timed from the join (the test's own line, logged as it joins), as the app's other lines can
+          # reach the log late: the press is 7 s in and pauses at 10 s, so 8.5 s in is half filled.
+          for i in $(seq 1 120); do grep -q "PopsRadio: test: a press 7.0 s after joining" build/app-hold.log && break; sleep 0.1; done
+          sleep 8.4
           xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-hold.png
           for i in $(seq 1 120); do grep -q "^PopsRadio: Shown: Just talk. Hold for 3 seconds to pause$" build/app-hold.log && break; sleep 0.25; done
           echo "--- the app"; grep -E "PopsRadio: (Open|Said|Shown|Sound|test)" build/app-hold.log || true
