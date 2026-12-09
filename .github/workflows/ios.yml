@@ -631,15 +631,19 @@ jobs:
           tone 12 > build/tone-talker-line-open.log 2>&1 &
           seen build/app-line-open.log "PopsRadio: Line: tapped in, open" 20 || { show build/app-line-open.log; exit 1; }
           seen build/app-line-open.log "PopsRadio: Line: You're next" 10 || { show build/app-line-open.log; exit 1; }
+          # At OPEN the talk button is shorter, so IN LINE and "Tap to leave" are on the screen with the rest.
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-in-line-open.png
           seen build/app-line-open.log "PopsRadio: Line: Your turn: go ahead" 30 || { show build/app-line-open.log; exit 1; }
           wait $watcher || true
           show build/app-line-open.log
           echo "--- Bob"; cat build/watch-line-open.log
           grep -qF "PopsRadio: Sound: chirp-twice" build/app-line-open.log || { echo "No two chirps for an open Radio's turn"; exit 1; }
           grep -q "^Bob heard line: Pop$" build/watch-line-open.log || { echo "Bob didn't see open Pop in the Line"; exit 1; }
+          # The tone comes and goes for the voice detection: heard in the window, the open Turn is sent; if not, missed.
+          grep -E "PopsRadio: (Open Turn sent|Line: Missed your turn)" build/app-line-open.log | head -1
           xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
           turns break-in
-          [ -s build/pops-radio-in-line.png ] && [ -s build/pops-radio-your-turn.png ] || { echo "No screenshots of the Line"; exit 1; }
+          [ -s build/pops-radio-in-line.png ] && [ -s build/pops-radio-your-turn.png ] && [ -s build/pops-radio-in-line-open.png ] || { echo "No screenshots of the Line"; exit 1; }
 
       # Every screen state (#302), each with RadioState's colour and word: the debug build's
       # POPSRADIO_TEST_STATE shows one in place of the real one, on the Channel with Nana on.
@@ -916,6 +920,7 @@ jobs:
             ios/build/watch-open-leave.log
             ios/build/pops-radio-in-line.png
             ios/build/pops-radio-your-turn.png
+            ios/build/pops-radio-in-line-open.png
             ios/build/app-line.log
             ios/build/app-line-open.log
             ios/build/watch-line.log
