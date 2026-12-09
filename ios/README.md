@@ -145,6 +145,17 @@ CI screenshots every state: a debug build launched with `POPSRADIO_TEST_STATE=wa
 
 From 10 s left in a Turn, TALKING shows the seconds left in large figures beside the word, and LISTENING shows "Pop · 8 s left" in place of "Pop is talking" (#697, docs/client-behaviour.md "The countdown"). No sound. `Countdown` in PopsRadioKit reads `limit` from `granted`, `talking` and `joined`, counts by the iPhone's own clock (`systemUptime`) with core/turns.c's rounding, and clears on `end` or a dropped link; a Turn without `limit`, from an older service, shows none. CI screenshots both with `POPSRADIO_TEST_COUNTDOWN=8` on the `talking` and `listening:Nana` test states.
 
+### Taking turns and the Line
+
+On a Line up Channel a tap while someone else talks waits in the Line (#698, RFC 0013 and 0014, docs/client-behaviour.md "Taking turns"). PopsRadioKit reads `turns` and `line` (and both in `joined`) and `granted`'s `within`, and sends `{"t":"floor","line":true}` (`RadioMessage.floorLine`). `Floor` and `OpenMode` carry core/ptt.c's and core/open.c's Line, and `TheLine` core/turns.c's place, Next, waiting, your-turn and missed lines; `TalkController` feeds them and says what to show (`lineShown`, `inLine`, `yourTurnSeconds`, `turnsNotice`).
+
+- **PUSH** acts on the press: `floor` with `line:true`, no capture, the in-line tick (`RadioSound.inLine`) in place of the busy tone, LISTENING with "You're next" or "You're 2nd in line", and the talk button IN LINE with "Tap to leave". Letting go stays in; another press sends `end`, quietly.
+- **OPEN** acts on the release of a tap shorter than 3 s; the 3 s hold still pauses, and pausing in the Line sends `end` then `open` off. In the Line, speech sends no `floor`.
+- **Your turn** (`granted` with `within`): two chirps 120 ms apart (`RadioSound.chirpTwice`), and the roger of the Turn before is skipped (`Playback.heard(_:skipRoger:)`, from `TalkController.skipsRoger`). Held already, it talks at once; otherwise TALKING with "Your turn: hold to talk" (PUSH) or "Your turn: go ahead" (OPEN), the window's seconds as the large figures. No start in the window: "Missed your turn" for 5 s, with no sound, and nothing sent. A grant from the Line without `within` sends `end` at once.
+- Everyone sees "Next: Bob, Cat", and the Talker "Bob is waiting". A `turns` change shows "Taking turns is now Line up" for 5 s, silently, and settings show "Taking turns: Line up" (or "Break in") read only, with "An Owner or Admin can change this in the Portal".
+
+The in-line tick and the two chirps are talk.html's and Android's, not core/sounds.c's yet. CI sets #ios-299 to Line up through the admin API and, with the tone talker talking and a scripted Member ([`ci/watch-line.mjs`](ci/watch-line.mjs)) watching the Line, taps the app in at PUSH: screenshots of IN LINE with "You're next" (`pops-radio-in-line.png`) and of "Your turn: hold to talk" (`pops-radio-your-turn.png`), then the missed turn, which the service ends with `silence`. Then it taps in at OPEN and checks "Your turn: go ahead". It sets the Channel back to Break in after.
+
 ### Open mode
 
 The iPhone goes open as docs/client-behaviour.md's "Open mode" says (#661, RFC 0012). `OpenMode` and `VoiceActivity` (#660) are the state machine and the ear; `TalkController` carries them out on the same capture, Pre-roll, encoder and Frames as a pressed Turn.
