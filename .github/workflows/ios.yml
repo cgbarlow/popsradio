@@ -176,6 +176,7 @@ jobs:
             -scheme PopsRadio \
             -destination "id=$SIM_UDID" \
             -derivedDataPath build/DerivedData \
+            -resultBundlePath build/TestResults.xcresult \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             | tee build/xcodebuild-test.log | grep -E "^(Test |\*\*|.*error:)" || true
           grep -q '\*\* TEST SUCCEEDED \*\*' build/xcodebuild-test.log
@@ -687,6 +688,30 @@ jobs:
           grep -q "^PopsRadio: Screen: CLOSED (test)$" build/states/closed.log
           grep -q "^PopsRadio: CLOSED: This Account isn't open just now. Ask its Owner.$" build/states/closed.log
 
+      # A crowded screen (#744): 20 Transcripts and 10 Members, made up by the debug build's
+      # POPSRADIO_TEST_CROWD off any Channel service, at PUSH and at OPEN. The talk button stays
+      # whole at the bottom; CrowdedScreenTests checks it is hittable, and these are its pictures.
+      - name: Screenshot a crowded screen at PUSH and at OPEN
+        shell: bash
+        run: |
+          crowd() { # the crowd setting, and the file
+            xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+            SIMCTL_CHILD_POPSRADIO_TEST_CROWD=$1 \
+            SIMCTL_CHILD_POPSRADIO_SERVICE=http://127.0.0.1:9 \
+            SIMCTL_CHILD_POPSRADIO_TOKEN=not-a-token \
+            SIMCTL_CHILD_POPSRADIO_CHANNEL=crowded \
+            SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+              xcrun simctl launch --stderr="$PWD/build/app-$2.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+            for i in $(seq 1 30); do grep -q "^PopsRadio: Screen: READY$" "build/app-$2.log" && break; sleep 0.5; done
+            sleep 3
+            xcrun simctl io "$SIM_UDID" screenshot "build/pops-radio-$2.png"
+          }
+          crowd 20:10 crowded-push
+          crowd 20:10:open crowded-open
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          grep -q "^PopsRadio: Open: band OPEN #crowded$" build/app-crowded-open.log || { echo "The crowded screen didn't go to OPEN"; exit 1; }
+          [ -s build/pops-radio-crowded-push.png ] && [ -s build/pops-radio-crowded-open.png ] || { echo "No screenshots of the crowded screen"; exit 1; }
+
       # The sounds (#302), from the app's log of each as it starts to play. Off the Channel (a
       # service that isn't there), a press is the low double buzz and NOT CONNECTED. On it, the
       # tone talker's Turn is a kerchunk before its speech; a press during it is denied, with the
@@ -921,6 +946,11 @@ jobs:
             ios/build/pops-radio-in-line.png
             ios/build/pops-radio-your-turn.png
             ios/build/pops-radio-in-line-open.png
+            ios/build/pops-radio-crowded-push.png
+            ios/build/pops-radio-crowded-open.png
+            ios/build/app-crowded-push.log
+            ios/build/app-crowded-open.log
+            ios/build/TestResults.xcresult/
             ios/build/app-line.log
             ios/build/app-line-open.log
             ios/build/watch-line.log
