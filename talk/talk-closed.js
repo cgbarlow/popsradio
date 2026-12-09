@@ -8,7 +8,7 @@
 // Every check (a list fetch, or a join by name) goes through one gate, so nothing asks
 // sooner than Retry-After, or 60 s after a close, which carries none. No DOM.
 
-import { pausedLine } from "./talk-log.js?v=726";
+import { pausedLine } from "./talk-log.js?v=743";
 
 /** The one steady line where the newest Transcript sits: the Portal's words to a Person with no role. */
 export const CLOSED_LINE = "This Account isn't open just now. Ask its Owner.";

@@ -4,7 +4,7 @@
 // (talk-names.js), so the page draws each name in a <bdi> (#559). The Radio's side of waiting
 // in the Line is in talk-radio.js.
 
-import { nameList } from "./talk-names.js?v=726";
+import { nameList } from "./talk-names.js?v=743";
 
 /** How long "Taking turns is now Line up" shows. */
 export const TURNS_NOTICE_MS = 5000;
