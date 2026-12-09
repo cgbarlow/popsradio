@@ -204,7 +204,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         val name = { id: Int -> whosOn.name(id) }
         return when (shown) {
             RadioState.LISTENING, RadioState.WAIT -> t.missedLine(now) ?: if (inLine) t.placeLine() else t.nextLine(name)
-            RadioState.TALKING -> t.missedLine(now) ?: if (yourTurn) t.yourTurnLine(now) else t.waitingLine(name)
+            RadioState.TALKING -> t.missedLine(now) ?: if (yourTurn) t.yourTurnLine(now, open = open.open) else t.waitingLine(name)
             RadioState.READY -> t.missedLine(now)
             else -> null
         }
@@ -224,7 +224,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     fun steadyLine(): String? = closed.line(client?.let { it.paused.line(it.serviceNow()) })
 
     /** What the [RadioService]'s notification says now. */
-    fun notification() = RadioNotification.of(channel, shown, talkerName, whosOn.lines().size, open.button)
+    fun notification() = RadioNotification.of(channel, shown, talkerName, whosOn.lines().size, open.press)
 
     // Open mode (#656, RFC 0012, docs/client-behaviour.md "Open mode"): the PUSH / OPEN switch
     // by the talk button. It starts at PUSH each time the app starts, and goes back to PUSH when
@@ -242,10 +242,33 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         }
         override fun talkUp() { client?.talkUp() }
         override fun abandon() { client?.talkAbandon() }
-        override fun say(words: String) { screen?.note(words); speak(words) }
+        override fun say(words: String) { hintUp = false; screen?.note(words); speak(words) }
         override fun buzz() = cues.play(CuePlayer.Cue.BUZZ)
         override fun resetVad() = ear.reset()
+        override fun lineUp() { client?.openLineUp() }
+        override fun leaveLine() { client?.openLeaveLine() }
+        override fun hint(words: String) {
+            Log.i(TAG, "Hint: $words")
+            hintUp = true
+            screen?.note(words)
+            main.removeCallbacks(hintOver)
+            main.postDelayed(hintOver, OpenMode.HINT_MS.toLong())
+        }
+        override fun inLineTone() = cues.play(CuePlayer.Cue.IN_LINE)
+        override fun chirpTwice() {
+            talker = you
+            mic?.muteFor(CHIRP_TWICE_MUTE_MS) // the chirps mustn't go into the voice detection or the Turn
+            chirpsUntil = SystemClock.elapsedRealtime() + CHIRP_TWICE_MUTE_MS
+            cues.play(CuePlayer.Cue.CHIRP_TWICE)
+        }
+        override fun busy() = cues.play(CuePlayer.Cue.BUSY)
     })
+
+    /** A tap's hint is up (#728): it goes after 3 s, unless other words took its place. */
+    private var hintUp = false
+    private val hintOver = Runnable { if (hintUp) { hintUp = false; screen?.note(null) } }
+    /** Your turn's two chirps play until this (#728): the machine's PLAYED waits for them. */
+    private var chirpsUntil = 0L
 
     /**
      * The microphone's ring and voice detection, on the capture thread (the shared [OpenEar]);
@@ -308,10 +331,11 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     private val openTick = Runnable {
         val was = open.state to open.open
         val now = SystemClock.elapsedRealtime()
-        if (!speaking && playback?.quiet != false) open.event(OpenMode.Event.PLAYED, now)
+        if (!speaking && playback?.quiet != false && now >= chirpsUntil) open.event(OpenMode.Event.PLAYED, now)
         open.event(OpenMode.Event.TICK, now)
-        // Redrawn only when something changed, so the screen is idle between (and uiautomator can read it).
-        openChanged(draw = (open.state to open.open) != was)
+        // Redrawn only when something changed, so the screen is idle between (and uiautomator can
+        // read it); and while the talk button's 3 s hold fills (#728).
+        openChanged(draw = (open.state to open.open) != was || open.held)
     }
 
     /** Says [words] with the phone's speech; the machine waits for it to finish before it hears. */
@@ -802,8 +826,9 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     fun pressed() {
         if (buttonDown) return
-        // At OPEN the talk button pauses and carries on (RFC 0012): it never holds a Turn.
-        if (open.open) { Log.i(TAG, "Talk button: ${open.button}"); openEvent(OpenMode.Event.BUTTON); return }
+        // At OPEN the talk button never holds a Turn (RFC 0012): held 3 s it pauses or carries
+        // on, and a tap lines up, leaves the Line, or shows a hint (#728, RFC 0014).
+        if (open.open) { Log.i(TAG, "Talk button down: ${open.button}"); openEvent(OpenMode.Event.BUTTON_DOWN); return }
         buttonDown = true
         // A press off the Channel: the low double buzz, and NOT CONNECTED while it's held (#114).
         if (onChannel.pressed()) {
@@ -821,6 +846,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     }
 
     fun released() {
+        if (open.held) { openTap(); return }
         if (!buttonDown) return
         letGo()
         onChannel.released()
@@ -828,10 +854,19 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         refresh()
     }
 
+    /** The talk button let go at OPEN: before 3 s, a tap, on a Line up Channel or not. */
+    private fun openTap() {
+        open.lineUp = client?.turns?.lineUp == true
+        Log.i(TAG, "Talk button up")
+        openEvent(OpenMode.Event.BUTTON_UP)
+    }
+
     /** A press of the notification's Talk or a headset's button ([how], for the log). */
     fun toggle(how: String) {
         if (client == null) return
-        if (open.open && !toggle.down) { Log.i(TAG, "$how: ${open.button}"); openEvent(OpenMode.Event.BUTTON); return }
+        // At OPEN a single press can't be held 3 s: it pauses and carries on at once, as RFC 0012
+        // had it, and never lines up (#728).
+        if (open.open && !toggle.down) { Log.i(TAG, "$how: ${open.press}"); openEvent(OpenMode.Event.BUTTON); return }
         // Held on the screen: a press elsewhere ends it, as a second press would.
         if (buttonDown && !toggle.down) { Log.i(TAG, "$how: end"); released(); return }
         if (!toggle.down) {
@@ -932,6 +967,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
      * before was left out, so the chirps are heard clearly.
      */
     override fun onYourTurn(live: Boolean) {
+        // Open (#728): the machine plays the chirps, and its voice starts the Turn.
+        if (open.inLine) { Log.i(TAG, "Your turn: go ahead"); openEvent(OpenMode.Event.YOUR_TURN); return }
         talker = you
         mic?.muteFor(CHIRP_TWICE_MUTE_MS) // the chirps mustn't go out in the Turn
         cues.play(CuePlayer.Cue.CHIRP_TWICE)
@@ -941,6 +978,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** "Missed your turn" for 5 s, with no sound (#727): out of the Line; a tap joins again at the back. */
     override fun onMissedTurn() {
         Log.i(TAG, "Missed your turn")
+        if (open.inLine || open.yourTurn) { open.missed(SystemClock.elapsedRealtime()); openChanged(draw = false) }
         refresh()
     }
 
@@ -950,6 +988,12 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     }
 
     override fun onDenied(who: Int) {
+        // An open Radio's tap into the Line, denied (#728): a full Line. The busy tone, from the machine.
+        if (open.inLine) {
+            talker = who
+            openEvent(OpenMode.Event.DENIED)
+            return
+        }
         // An open Turn's: no busy tone, and no WAIT; the Pre-roll is thrown away quietly.
         if (open.state == OpenMode.State.ASKING) {
             talker = who
@@ -966,6 +1010,15 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     // The Line (#694): the in-line tone the first time this Radio is in it, never the busy tone.
     override fun onLine(lined: TurnSender.Lined?) {
+        // An open Radio's tap (#728): the machine plays the tick.
+        if (open.inLine) {
+            when (lined) {
+                TurnSender.Lined.JOINED -> openEvent(if (client?.turns?.place() == 1) OpenMode.Event.NEXT_IN_LINE else OpenMode.Event.IN_LINE)
+                TurnSender.Lined.LEFT -> openEvent(OpenMode.Event.NOT_IN_LINE)
+                null -> refresh()
+            }
+            return
+        }
         when (lined) {
             TurnSender.Lined.JOINED -> cues.play(CuePlayer.Cue.IN_LINE)
             // Out of the Line with no answer: WAIT, silently, until the button comes up.

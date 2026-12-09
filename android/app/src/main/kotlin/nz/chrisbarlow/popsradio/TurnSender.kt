@@ -227,6 +227,29 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
         return Lined.JOINED
     }
 
+    /**
+     * An open Radio's tap into the Line (#728, RFC 0014): `floor` with `line:true`, and nothing
+     * captured, let go at once, so a tap or a pause leaves it. Only from IDLE; true if it went.
+     */
+    fun tapInLine(): Boolean {
+        if (state != State.IDLE) return false
+        waitInLine()
+        held = false
+        return true
+    }
+
+    /**
+     * An open Radio leaves the Line, or gives up its turn from it before speaking (#728): a tap,
+     * a pause or the switch to PUSH. `end` goes; true if it was in either.
+     */
+    fun leave(): Boolean {
+        if (state != State.IN_LINE && state != State.YOUR_TURN) return false
+        unline()
+        state = State.IDLE
+        out.end()
+        return true
+    }
+
     private fun unline() { lined = false; next = false; held = false }
 
     private fun askIfQueued() {

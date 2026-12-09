@@ -8,7 +8,9 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -85,6 +87,8 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     private lateinit var transcriptScroll: ScrollView
     private lateinit var transcriptRows: LinearLayout
     private lateinit var talk: Button
+    /** The talk button's 3 s hold at OPEN, filling from the left (#728). */
+    private lateinit var holdFill: ClipDrawable
     // Open mode (#656): the red band, and the PUSH / OPEN switch by the talk button.
     private lateinit var openBand: TextView
     private lateinit var pushSide: TextView
@@ -372,10 +376,15 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(RadioState.WHITE)
             setAutoSizeTextTypeUniformWithConfiguration(16, 32, 1, TypedValue.COMPLEX_UNIT_SP)
-            background = GradientDrawable().apply {
+            // The button, and over it the 3 s hold at OPEN, filling from the left (#728).
+            holdFill = ClipDrawable(GradientDrawable().apply {
+                cornerRadius = dp(28).toFloat()
+                setColor(HOLD_FILL)
+            }, Gravity.START, ClipDrawable.HORIZONTAL).apply { level = 0 }
+            background = LayerDrawable(arrayOf(GradientDrawable().apply {
                 cornerRadius = dp(28).toFloat()
                 setColor(RadioState.TALK_BUTTON)
-            }
+            }, holdFill))
             stateListAnimator = null
             setOnTouchListener { _, e ->
                 when (e.actionMasked) {
@@ -553,15 +562,18 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             setStroke(dp(2), RadioState.WHITE) // shows on TALKING's red too
         }
         val words = o.button
-        // Waiting in the Line (#694, #727): the button reads IN LINE, with "Tap to leave", held or let go.
-        val inLine = words == null && radio.inLine
-        talk.text = words ?: if (inLine) inLineWords() else "HOLD TO TALK"
+        // Waiting in the Line (#694, #727, #728): the button reads IN LINE, with "Tap to leave",
+        // held or let go, at PUSH or OPEN.
+        val inLine = radio.inLine
+        talk.text = if (inLine) inLineWords() else words ?: "HOLD TO TALK"
         talk.contentDescription = when {
             inLine -> "In line. Tap to leave"
             words == null -> "Hold to talk"
-            words == OpenSwitch.PAUSE -> "Pause: stop listening"
-            else -> "Carry on listening"
+            words == OpenSwitch.HOLD_TO_PAUSE -> "Hold for 3 seconds to pause"
+            else -> "Hold for 3 seconds to carry on"
         }
+        // The 3 s hold, filling (#728): no sound until the pause or the carry on.
+        holdFill.level = (o.fill(SystemClock.elapsedRealtime()) * 10_000).toInt()
     }
 
     /** The talk button in the Line: IN LINE, and under it, smaller, "Tap to leave". */
@@ -985,6 +997,8 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val OPEN_RED = 0xFFD50000.toInt()
         /** The band while paused: the light out. */
         val PAUSED_GREY = 0xFF616161.toInt()
+        /** The 3 s hold's fill over the talk button (#728): white, half see-through. */
+        val HOLD_FILL = 0x80FFFFFF.toInt()
         /** The Custom Tabs protocol's session extra: present, even null, opens the page as a Custom Tab. */
         const val CUSTOM_TAB_SESSION = "android.support.customtabs.extra.SESSION"
         const val TAG = PhoneRadio.TAG

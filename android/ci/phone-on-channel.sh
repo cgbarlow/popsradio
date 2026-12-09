@@ -23,7 +23,10 @@
 #    Then a scripted Member Pop (android/ci/open-member.mjs) says it is open (#654): the app
 #    shows "Pop · OPEN" and "Pop is open". Screenshot: open-member.
 #    The app's PUSH / OPEN switch tapped to OPEN (#656): `open` goes, Nana sees it, the receipt
-#    comes, and the red OPEN band shows. Screenshot: open. Back to PUSH: `open` off.
+#    comes, and the red OPEN band shows. Screenshot: open. A tap shows "Just talk. Hold for 3
+#    seconds to pause" (#728); the talk button held fills (screenshot: open-hold) and at 3 s
+#    pauses: `open` off, PAUSED, "Paused. Hold for 3 seconds to carry on" (screenshot: paused).
+#    Held 3 s again, it carries on. Back to PUSH: `open` off.
 #    The first Channel set to Line up through the admin API (#694): the talk button held during
 #    a scripted Member's Turn waits in the Line, "You're next. Keep holding", IN LINE, and is
 #    granted when the Turn ends. Screenshots: line-up, in-line.
@@ -192,8 +195,9 @@ wait "$opener" 2>/dev/null || true
 
 # 3c. Going open (#656): the PUSH / OPEN switch by the talk button, tapped to OPEN. The app sends
 # `open`, Nana sees it, the receipt comes back, and the red OPEN band shows with the Channel's
-# name; the talk button reads PAUSE. The test tone has no voice to detect, so it takes no Turns.
-# Then PUSH: `open` off, "Channel closed", and HOLD TO TALK again.
+# name; the talk button reads HOLD 3 S TO PAUSE. The test tone has no voice to detect, so it
+# takes no Turns. A tap shows the hint; a 3 s hold pauses, filling as it goes, and another carries
+# on (#728, RFC 0014). Then PUSH: `open` off, "Channel closed", and HOLD TO TALK again.
 tap_exact() {
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null
   b=$(adb shell cat /sdcard/ui.xml | grep -oE "text=\"$1\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | head -1)
@@ -214,9 +218,43 @@ sleep 1
 adb shell uiautomator dump /sdcard/ui.xml
 adb shell cat /sdcard/ui.xml > "$OUT/open-ui.xml"
 grep -qE "text=\"OPEN [^\"]*#$CH1\"" "$OUT/open-ui.xml" || { grep -oE 'text="[^"]*"' "$OUT/open-ui.xml"; fail "no OPEN band naming #$CH1"; }
-grep -qF 'text="PAUSE"' "$OUT/open-ui.xml" || fail "the talk button doesn't read PAUSE"
+grep -qF 'text="HOLD 3 S TO PAUSE"' "$OUT/open-ui.xml" || fail "the talk button doesn't read HOLD 3 S TO PAUSE"
 sleep 1
 shot open
+# The talk button where it is now, under the band.
+b=$(grep -oE 'text="HOLD 3 S TO PAUSE"[^>]*bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' "$OUT/open-ui.xml" | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | head -1)
+read -r x1 y1 x2 y2 <<< "$(echo "$b" | tr -c '0-9' ' ')"
+x=$(( (x1 + x2) / 2 )); y=$(( (y1 + y2) / 2 ))
+# A tap: the hint for 3 s, and nothing sent.
+mark
+nana_mark
+adb shell input tap "$x" "$y"
+seen 5 "Hint: Just talk\. Hold for 3 seconds to pause$" || fail "a tap didn't show the hint"
+# Held: the button fills, with no sound; at 3 s, paused.
+mark
+down=$(date +%s%N)
+adb shell input motionevent DOWN "$x" "$y"
+seen 5 "Talk button down: HOLD 3 S TO PAUSE$" || { adb shell input motionevent UP "$x" "$y"; fail "the hold didn't reach the app"; }
+sleep 1.2
+shot open-hold
+seen 5 "→ open false$" || { adb shell input motionevent UP "$x" "$y"; fail "a 3 s hold didn't pause"; }
+held=$(( ($(date +%s%N) - down) / 1000000 ))
+echo "Paused after holding for about $held ms"
+[ "$held" -ge 2900 ] || { adb shell input motionevent UP "$x" "$y"; fail "it paused before 3 s"; }
+adb shell input motionevent UP "$x" "$y"
+sleep 1
+adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+adb shell cat /sdcard/ui.xml > "$OUT/paused-ui.xml"
+grep -qF 'text="PAUSED"' "$OUT/paused-ui.xml" || fail "no PAUSED band"
+grep -qF 'text="Paused. Hold for 3 seconds to carry on"' "$OUT/paused-ui.xml" || fail "no paused line"
+grep -qF 'text="HOLD 3 S TO CARRY ON"' "$OUT/paused-ui.xml" || fail "the talk button doesn't read HOLD 3 S TO CARRY ON"
+shot paused
+# Held 3 s again: it carries on, through the receipt.
+mark
+adb shell input motionevent DOWN "$x" "$y"
+seen 6 "→ open true$" || { adb shell input motionevent UP "$x" "$y"; fail "a 3 s hold didn't carry on"; }
+adb shell input motionevent UP "$x" "$y"
+seen 10 "Open: the receipt$" || fail "no receipt on carrying on"
 mark
 tap_exact PUSH || fail "no PUSH switch on screen"
 seen 5 "Open switch: PUSH$" || fail "the switch didn't go back to PUSH"
