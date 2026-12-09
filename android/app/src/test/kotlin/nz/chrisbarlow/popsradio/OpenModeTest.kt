@@ -37,7 +37,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** core/test_open.c's tests, one for one, and the R1's press ([Event.BUTTON]) until #729. */
+/** core/test_open.c's tests, one for one, and the phone's notification and headset press ([Event.BUTTON]). */
 class OpenModeTest {
     /** The clock, as an unsigned 32-bit count of milliseconds, as core's is: it wraps. */
     private var now = 0L
@@ -503,8 +503,8 @@ class OpenModeTest {
         assertEquals(0, ev(Event.YOUR_TURN)); assertEquals(State.LISTENING, o.state)
     }
 
-    /** The R1's side button until #729: RFC 0012's press, which pauses or carries on at once. */
-    @Test fun theR1sPressPausesAndResumes() {
+    /** The phone's notification and headset press: RFC 0012's press, which pauses or carries on at once. */
+    @Test fun aSinglePressPausesAndResumes() {
         listening()
         assertEquals(SEND_OPEN_OFF or SHOW_PAUSED, ev(Event.BUTTON))
         assertTrue(o.state == State.PAUSED && !o.showing && !o.hearing)
@@ -580,7 +580,7 @@ class OpenModeTest {
         assertTrue(o.state == State.CLOSED && !o.showing)
         assertEquals(NO_LINK, ev(Event.BUTTON_DOWN))
         ev(Event.BUTTON_UP)
-        assertEquals(NO_LINK, ev(Event.BUTTON)) // the R1's press, the same
+        assertEquals(NO_LINK, ev(Event.BUTTON)) // a single press, the same
         assertEquals(0, tick(QUIET_MS))
         // Rejoined with the switch at OPEN: open again, through the receipt.
         assertEquals(SHOW_OPEN or SEND_OPEN_ON, ev(Event.LINK_UP))

@@ -42,8 +42,9 @@ class OpenMode {
         END_MINE,       // `end` for this Radio's own Turn, any reason, `yield` included
         PLAYED,         // the speaker went quiet: playout drained, roger tail and chimes done
         /**
-         * RFC 0012's press, which pauses or carries on at once: the R1's side button until it
-         * holds 3 s too (#729). As RFC 0014 asks, a Radio that pauses by a press never lines up.
+         * RFC 0012's press, which pauses or carries on at once: only for a button that can't be
+         * held, the phone's notification and headset button. The R1's side button holds 3 s, as
+         * the talk button does (#729). As RFC 0014 asks, a Radio that pauses by a press never lines up.
          */
         BUTTON,
         BUTTON_DOWN,    // the talk button pressed, while the switch is at OPEN

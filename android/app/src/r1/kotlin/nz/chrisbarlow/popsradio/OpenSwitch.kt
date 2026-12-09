@@ -3,7 +3,10 @@ package nz.chrisbarlow.popsradio
 /**
  * The R1's OPEN switch (#658, RFC 0012's Decision 4, docs/client-behaviour.md "Open mode"): a 2 s
  * touch-hold on the state word goes open, and another closes. While it is at OPEN the side button
- * pauses and resumes and never talks, and the wheel is locked. The shared [OpenMode] makes every
+ * never talks, and the wheel is locked: held 3 s it pauses, or carries on, the talk button filling
+ * as it goes; let go sooner, it is a tap, which shows "Just talk. Hold for 3 seconds to pause" for
+ * 3 s, or the paused words while paused (#729, RFC 0014). The R1 has no Line yet (#696), so a tap
+ * never lines up. A touch on the state word never pauses. The shared [OpenMode] makes every
  * decision; this carries out its actions, in ascending bit order, through [Does]. Plain Kotlin, so
  * the JVM tests can drive it. Main thread only.
  *
@@ -26,7 +29,7 @@ class OpenSwitch(private val does: Does) {
         fun discard()
         /** The rest of the Turn, then `end`: the client's `talkUp()`. */
         fun endTurn()
-        /** PAUSED, "Paused. Press to carry on". */
+        /** PAUSED, "Paused. Hold for 3 seconds to carry on". */
         fun showPaused()
         /** The band gone; the screen sleeps as usual again. */
         fun showClosed()
@@ -38,6 +41,8 @@ class OpenSwitch(private val does: Does) {
         fun resetEar()
         /** The button went nowhere: the no-connection buzz. */
         fun noLink()
+        /** A tap's hint, shown for [OpenMode.HINT_MS], with no sound. */
+        fun hint(words: String)
         /** Whether the microphone goes into the voice detection now. */
         fun hearing(on: Boolean)
     }
@@ -66,11 +71,27 @@ class OpenSwitch(private val does: Does) {
     }
 
     /** The side button or the on-screen button went down. True if open mode took it: it never talks then. */
-    fun button(now: Long): Boolean {
+    fun down(now: Long): Boolean {
         if (!atOpen) return false
-        run(OpenMode.Event.BUTTON, now)
+        run(OpenMode.Event.BUTTON_DOWN, now)
         return true
     }
+
+    /**
+     * And came up. True if open mode had it: before 3 s it is a tap, which shows a hint; after, the
+     * pause or carry on already happened, at 3 s, by [tick].
+     */
+    fun up(now: Long): Boolean {
+        if (!machine.held) return false
+        run(OpenMode.Event.BUTTON_UP, now)
+        return true
+    }
+
+    /** The button is held at OPEN, and its 3 s hold not yet done or let go. */
+    val held get() = machine.held
+
+    /** How far the button's 3 s hold has filled at [now], 0 to 1: 0 when not held, or once it is done. */
+    fun fill(now: Long): Float = machine.holdMs(now).toFloat() / OpenMode.HOLD_MS
 
     fun linkUp(now: Long) = run(OpenMode.Event.LINK_UP, now)
 
@@ -136,17 +157,17 @@ class OpenSwitch(private val does: Does) {
         else -> null
     }
 
-    /** The on-screen talk button's words: "Pause" and "Carry on" at OPEN, else null for HOLD TO TALK. */
+    /** The on-screen talk button's words at OPEN, or null for HOLD TO TALK. */
     fun buttonLabel(): String? = when {
         !atOpen -> null
-        machine.showing -> "Pause"
-        else -> "Carry on"
+        machine.showing -> HOLD_TO_PAUSE
+        else -> HOLD_TO_CARRY_ON
     }
 
     private fun run(ev: OpenMode.Event, now: Long): Int {
         val acts = machine.event(ev, now)
         var bit = 1
-        while (bit <= OpenMode.NO_LINK) {
+        while (bit <= OpenMode.PAUSED_HINT) {
             if (acts and bit != 0) act(bit)
             bit = bit shl 1
         }
@@ -172,6 +193,10 @@ class OpenSwitch(private val does: Does) {
             OpenMode.CHIME_CLOSED -> does.announce(false)
             OpenMode.RESET_VAD -> does.resetEar()
             OpenMode.NO_LINK -> does.noLink()
+            // FLOOR_LINE, IN_LINE_TONE, CHIRP_TWICE and MISSED_TURN are the Line's: a tap never
+            // lines up here, as [OpenMode.lineUp] stays off until the R1's Line (#696).
+            OpenMode.TAP_HINT -> does.hint(OpenMode.TAP_HINT_WORDS)
+            OpenMode.PAUSED_HINT -> does.hint(PAUSED_LINE)
         }
     }
 
@@ -183,7 +208,10 @@ class OpenSwitch(private val does: Does) {
 
         fun openLine(channel: String) = "Channel open to $channel. Everyone on this channel can hear you"
         const val CLOSED_LINE = "Channel closed"
-        const val PAUSED_LINE = "Paused. Press to carry on"
+        const val PAUSED_LINE = OpenMode.PAUSED_WORDS
+        /** The on-screen talk button at OPEN (#729): it fills over the 3 s hold. */
+        const val HOLD_TO_PAUSE = "HOLD 3 S TO PAUSE"
+        const val HOLD_TO_CARRY_ON = "HOLD 3 S TO CARRY ON"
         const val NO_RECEIPT_LINE = "Not open: the Channel service didn't answer"
     }
 }
