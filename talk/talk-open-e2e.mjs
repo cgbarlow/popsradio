@@ -132,7 +132,7 @@ const mine = `({
 })`;
 await evaluate(`document.getElementById("open-switch").click(), true`);
 if (!(await pop.waitFor((m) => m.t === "open" && m.who === nanaId && m.on === true, 5000))) fail("Pop never saw the page open");
-const atOpen = await until(`(() => { const s = ${mine}; return s.talk === "HOLD TO PAUSE" && s; })()`);
+const atOpen = await until(`(() => { const s = ${mine}; return s.talk === "HOLD 3 S TO PAUSE" && s; })()`);
 log("6. the page is open:", JSON.stringify(atOpen));
 await sleep(1500); // the words said on going open: speech can hold up the page while it talks
 const sends = pop.got.length;
@@ -161,7 +161,7 @@ const paused = await pop.waitFor((m) => m.t === "open" && m.who === nanaId && m.
 const pausedSeen = await until(`(() => { const s = ${mine}; return s.word === "PAUSED" && s; })()`);
 await space("keyUp");
 log("   held 3 s: Pop heard", JSON.stringify(paused), "the page:", JSON.stringify(pausedSeen));
-if (pausedSeen.detail !== "Paused. Hold for 3 seconds to carry on" || pausedSeen.talk !== "HOLD TO CARRY ON") fail(`PAUSED: ${JSON.stringify(pausedSeen)}`);
+if (pausedSeen.detail !== "Paused. Hold for 3 seconds to carry on" || pausedSeen.talk !== "HOLD 3 S TO CARRY ON") fail(`PAUSED: ${JSON.stringify(pausedSeen)}`);
 await shot("talk-open-paused.png");
 await space("keyDown");
 await sleep(300);
@@ -173,7 +173,7 @@ if (pausedTap.word !== "PAUSED" || pausedTap.detail !== "Paused. Hold for 3 seco
 await space("keyDown");
 const resumed = await pop.waitFor((m) => m.t === "open" && m.who === nanaId && m.on === true && pop.got.indexOf(m) > pop.got.indexOf(paused), 4000) ?? fail("3 s held again: no open on");
 await space("keyUp");
-const carried = await until(`(() => { const s = ${mine}; return s.talk === "HOLD TO PAUSE" && s; })()`);
+const carried = await until(`(() => { const s = ${mine}; return s.talk === "HOLD 3 S TO PAUSE" && s; })()`);
 log("   held 3 s again: carried on;", JSON.stringify(resumed), JSON.stringify(carried));
 await evaluate(`document.getElementById("open-switch").click(), true`); // back to PUSH
 await pop.waitFor((m) => m.t === "open" && m.who === nanaId && m.on === false && pop.got.indexOf(m) > pop.got.indexOf(resumed), 5000);

@@ -41,7 +41,7 @@ export function openNotice({ name, on }) {
  */
 export function talkWords(open) {
   if (!open?.on) return "HOLD TO TALK";
-  return open.paused ? "HOLD TO CARRY ON" : "HOLD TO PAUSE";
+  return open.paused ? "HOLD 3 S TO CARRY ON" : "HOLD 3 S TO PAUSE";
 }
 
 /**

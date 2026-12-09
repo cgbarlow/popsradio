@@ -310,9 +310,9 @@ test("the page's switch asks for the microphone first, and stays at PUSH without
   assert.deepEqual(calls, [true, false], "flipped back: PUSH");
 });
 
-test("the talk button's words: HOLD TO PAUSE while open, HOLD TO CARRY ON while paused", async () => {
+test("the talk button's words: HOLD 3 S TO PAUSE while open, HOLD 3 S TO CARRY ON while paused", async () => {
   const { talkWords } = await import("./talk-open.js");
   assert.equal(talkWords({ on: false }), "HOLD TO TALK");
-  assert.equal(talkWords({ on: true, showing: true, paused: false }), "HOLD TO PAUSE");
-  assert.equal(talkWords({ on: true, showing: false, paused: true }), "HOLD TO CARRY ON");
+  assert.equal(talkWords({ on: true, showing: true, paused: false }), "HOLD 3 S TO PAUSE");
+  assert.equal(talkWords({ on: true, showing: false, paused: true }), "HOLD 3 S TO CARRY ON");
 });

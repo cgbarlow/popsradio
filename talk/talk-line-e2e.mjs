@@ -240,7 +240,7 @@ popStops = talking(pop);
 await until(`(() => { const s = ${seen}; return s.word === "LISTENING" && s.who.startsWith("Pop") && s; })()`);
 await evaluate(`document.getElementById("open-switch").click(), true`);
 if (!(await pop.waitFor((m) => m.t === "open" && m.who === nanaId && m.on === true, 5000))) fail("Pop never saw the page open");
-await until(`(() => { const s = ${seen}; return s.button === "HOLD TO PAUSE" && s; })()`);
+await until(`(() => { const s = ${seen}; return s.button === "HOLD 3 S TO PAUSE" && s; })()`);
 await sleep(1500); // the words said on going open
 await evaluate(`document.activeElement?.blur(), true`);
 pop.got.length = 0;
