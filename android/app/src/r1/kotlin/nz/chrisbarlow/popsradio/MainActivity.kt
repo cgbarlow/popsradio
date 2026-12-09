@@ -45,6 +45,12 @@ import java.util.Locale
  * (F9, from our Magisk remap), connected to the Channel service. It wires the
  * microphone and playback into the Channel client through the audio seam.
  *
+ * On a Line up Channel (#696, RFC 0014, docs/client-behaviour.md "Taking turns") a side-button
+ * press while another talks waits in the Line: LISTENING with "You're next", the talk button
+ * reading IN LINE, "Tap to leave". Its turn: two chirps, and TALKING with "Your turn: hold to talk"
+ * and the seconds left; with no press, "Missed your turn" for 5 s. At OPEN a tap does the same,
+ * and speech starts the Turn.
+ *
  * It is a paired Radio (#208, RFC 0003 and 0004): with no Channels it shows its pairing
  * screen, and once an Admin has added it in the Portal it joins the first Channel on its
  * list, by reference, and the wheel follows the list's order. Its name is the one the Admin
@@ -71,6 +77,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     private lateinit var root: LinearLayout
     private lateinit var word: TextView
     private lateinit var talkerLine: TextView // the Talker's name, in LISTENING and WAIT
+    /** The Line (#696): "You're next", "Next: Bob, Cat", "Bob is waiting", "Your turn: hold to talk", "Missed your turn". */
+    private lateinit var lineText: TextView
     private lateinit var strip: TextView // "#family · 3 on", top left
     private lateinit var note: TextView // what just happened, when there's something to say
     private lateinit var talk: Button
@@ -112,15 +120,16 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     // Open mode (#658, RFC 0012, docs/client-behaviour.md "Open mode"): a 2 s touch-hold on the
     // state word goes open, and another closes. While at OPEN the side button held 3 s pauses and
-    // carries on, and a tap shows a hint (#729, RFC 0014); the wheel is locked, and the voice
-    // detection on the capture thread ([ear]) takes the Turns.
+    // carries on, and a tap lines up on a Line up Channel while another talks, leaves the Line, or
+    // shows a hint (#729, #696, RFC 0014); the wheel is locked, and the voice detection on the
+    // capture thread ([ear]) takes the Turns.
     private val open: OpenSwitch = OpenSwitch(object : OpenSwitch.Does {
         override fun showOpen() = refresh()
         override fun sendOpen(on: Boolean) { client?.setOpen(on) }
         override fun startTurn(from: Long) {
             val c = client ?: return
             if (!c.connected) return // talkDown() would do nothing, and the next press mustn't start from the ring
-            micIn?.startFrom(from); c.talkDown()
+            micIn?.startFrom(from); c.talkDown(open = true) // an open Turn never waits in the Line
         }
         override fun stopCapture() { micIn?.stop() }
         override fun discard() { micIn?.discard() }
@@ -133,6 +142,17 @@ class MainActivity : Activity(), ChannelClient.Events {
         override fun noLink() = cues.play(CuePlayer.Cue.BUZZ)
         override fun hint(words: String) { Log.i(TAG, "Open: hint: $words"); openNote(words, OpenMode.HINT_MS.toLong()) }
         override fun hearing(on: Boolean) { ear.hearing = on }
+        override fun lineUp() { client?.openLineUp(); refresh() }
+        override fun leaveLine() { client?.openLeaveLine(); refresh() }
+        override fun inLineTone() = cues.play(CuePlayer.Cue.IN_LINE)
+        override fun chirpTwice() {
+            talker = you
+            micIn?.muteFor(CHIRP_TWICE_MUTE_MS) // the chirps mustn't go into the voice detection or the Turn
+            chimeUntil = SystemClock.elapsedRealtime() + CHIRP_TWICE_MUTE_MS // OpenMode hears once they're done
+            cues.play(CuePlayer.Cue.CHIRP_TWICE)
+            refresh()
+        }
+        override fun busy() = cues.play(CuePlayer.Cue.BUSY)
     })
 
     /** The microphone's ring and voice detection, on the capture thread; what it hears comes here. */
@@ -161,6 +181,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     private val holdDone = Runnable {
         if (buttonDown) return@Runnable // talking by the button: not now
         if (!open.atOpen && client?.connected != true) { cues.play(CuePlayer.Cue.BUZZ); return@Runnable }
+        // Waiting in the Line from PUSH, or its turn from it (#696): going open leaves it, quietly.
+        if (!open.atOpen) client?.takeIf { it.inLine || it.yourTurn }?.openLeaveLine()
         cues.play(CuePlayer.Cue.TICK)
         open.hold(SystemClock.elapsedRealtime())
         Log.i(TAG, "Touch-hold on the state word: switch at ${if (open.atOpen) "OPEN" else "PUSH"}")
@@ -413,7 +435,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         val sink: FrameSink = SinkFanOut(PlaybackSink().also { playback = it }, counter)
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
         client = ChannelClient(link, BuildConfig.TEST_TOKEN, to, channel, this, source, sink, replay)
-            .also { it.start() }
+            .also { it.waitsInLine = true; it.start() } // the R1 shows the Line (#696)
         refresh()
     }
 
@@ -648,6 +670,16 @@ class MainActivity : Activity(), ChannelClient.Events {
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
+        lineText = TextView(this).apply {
+            textSize = 20f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 2, 0, 2)
+            visibility = View.GONE
+        }
         note = TextView(this).apply {
             textSize = 14f
             maxLines = 1
@@ -673,6 +705,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         talk = Button(this).apply {
             text = "HOLD TO TALK"
             textSize = 22f
+            isAllCaps = false // IN LINE, and "Tap to leave" under it (#696)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             // The button, and over it the side button's 3 s hold at OPEN, filling from the left (#729).
@@ -705,6 +738,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             // Autosize needs a fixed height: one line of 40sp.
             addView(word, LinearLayout.LayoutParams(full, TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 52f, resources.displayMetrics).toInt()))
             addView(talkerLine, LinearLayout.LayoutParams(full, wrap))
+            addView(lineText, LinearLayout.LayoutParams(full, wrap))
             addView(note, LinearLayout.LayoutParams(full, wrap))
             addView(transcriptBox, LinearLayout.LayoutParams(full, 0, 1f))
         }
@@ -840,8 +874,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         modeChip.alpha = if (c?.connected == true) 1f else 0.5f // off the Channel a flip would go nowhere
         if (chipShows != private) drawChip(private)
         val now = SystemClock.elapsedRealtime()
-        // Private's banner, else "Pop opened the Channel" for 5 s (#657).
-        val banner = OpenLines.banner(c?.mode?.banner(now), whosOn.openNotice(now))
+        // Private's banner, else "Taking turns is now Line up" (#696), else "Pop opened the Channel" (#657), for 5 s.
+        val banner = OpenLines.banner(c?.mode?.banner(now), whosOn.openNotice(now), c?.turns?.notice(now))
         modeLine.text = banner ?: ""
         modeLine.visibility = if (banner != null) View.VISIBLE else View.GONE
     }
@@ -970,7 +1004,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private fun pressed() {
         if (buttonDown) return
         // At OPEN the button never talks (#658): held 3 s it pauses or carries on, and sooner it is
-        // a tap, which shows a hint (#729).
+        // a tap, which lines up, leaves the Line, or shows a hint (#729, #696).
         if (open.down(SystemClock.elapsedRealtime())) { Log.i(TAG, "Button down at OPEN: ${open.machine.state}"); showFill(); return }
         buttonDown = true
         val c = client
@@ -983,12 +1017,16 @@ class MainActivity : Activity(), ChannelClient.Events {
             return
         }
         if (c == null) return
-        show(RadioState.ASKING)
+        // On a Line up Channel while another talks, a press waits in the Line, and another leaves
+        // it; in its turn from the Line, a press talks at once (#696, RFC 0014). None of those asks.
+        val wasLined = c.inLine || c.yourTurn
         c.talkDown()
+        if (wasLined || c.inLine) refresh() else show(RadioState.ASKING)
     }
 
     private fun released() {
-        if (open.up(SystemClock.elapsedRealtime())) { Log.i(TAG, "Button up at OPEN: ${open.machine.state}"); showFill(); return }
+        // A tap at OPEN lines up only on a Line up Channel (#696).
+        if (open.up(SystemClock.elapsedRealtime(), lineUp = client?.turns?.lineUp == true)) { Log.i(TAG, "Button up at OPEN: ${open.machine.state}"); showFill(); return }
         if (!buttonDown) return
         buttonDown = false
         waiting = false
@@ -1003,12 +1041,16 @@ class MainActivity : Activity(), ChannelClient.Events {
         // the seconds beside TALKING in the state band, "TALKING 8", and "Pop · 8 s left" under
         // LISTENING. By the R1's own clock, from the ChannelClient's last `limit`; no sound.
         val now = SystemClock.elapsedRealtime()
-        val countdown = client?.countdown
-        val shown = OpenLines.word(state, countdown, now)
+        val c = client
+        val countdown = c?.countdown
+        // In its turn from the Line before it talks (#696), the seconds left to start, 5 down to 1.
+        val window = if (c?.yourTurn == true) c.turns.window(now) else 0
+        val shown = OpenLines.word(state, countdown, now, window)
         word.text = shown
         word.contentDescription = if (shown != state.word) "${state.word}, ${shown.substringAfterLast(' ')} seconds left" else null
         ticker.removeCallbacks(countdownTick)
-        countdown?.nextChange(now)?.let { ticker.postDelayed(countdownTick, it) }
+        // The countdown's figure, your turn's seconds, "Missed your turn" and the turns notice each change by themselves.
+        listOfNotNull(countdown?.nextChange(now), c?.turns?.nextChange(now)).minOrNull()?.let { ticker.postDelayed(countdownTick, it) }
         root.setBackgroundColor(state.colour)
         if (darkInk != state.dark) { darkInk = state.dark; inkText() }
         // LISTENING and WAIT name the Talker on their own line, so the word stays one line,
@@ -1016,6 +1058,13 @@ class MainActivity : Activity(), ChannelClient.Events {
         val who = OpenLines.stateLine(state, whosOn, talker, known, countdown, now)
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
+        // The Line (#696): this R1's place, who's next, who's waiting, or its turn.
+        val theLine = c?.let {
+            LineLines.line(state, it.turns, it.inLine, it.yourTurn, open.atOpen, now) { id -> whosOn.name(id) ?: known[id] }
+        }
+        if (theLine != lineText.text.toString().takeIf { lineText.visibility == View.VISIBLE }) theLine?.let { Log.i(TAG, "Line: $it") }
+        lineText.text = theLine ?: ""
+        lineText.visibility = if (theLine != null) View.VISIBLE else View.GONE
         strip.text = when {
             channel.isEmpty() -> "" // no Channel list yet
             whosOn.count == 0 -> "#$channel"
@@ -1043,10 +1092,18 @@ class MainActivity : Activity(), ChannelClient.Events {
         band.text = b ?: ""
         band.visibility = if (b != null) View.VISIBLE else View.GONE
         band.setBackgroundColor(if (open.machine.showing) RadioState.TALKING.colour else RadioState.CONNECTING.colour)
-        talk.text = open.buttonLabel() ?: "HOLD TO TALK"
+        // Waiting in the Line, held or let go, at PUSH or OPEN (#696): IN LINE, and "Tap to leave" under it.
+        val inLine = client?.inLine == true
+        talk.text = if (inLine) inLineWords else open.buttonLabel() ?: "HOLD TO TALK"
+        talk.contentDescription = if (inLine) "In line. Tap to leave" else null
         showFill()
         if (open.machine.showing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /** The talk button in the Line: IN LINE, and under it, smaller, "Tap to leave" (#696). */
+    private val inLineWords: CharSequence = SpannableStringBuilder(LineLines.BUTTON).apply {
+        setSpan(RelativeSizeSpan(0.6f), TakingTurns.IN_LINE.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
     /** The talk button fills from the left while the side button's 3 s hold at OPEN goes on (#729). */
@@ -1129,8 +1186,62 @@ class MainActivity : Activity(), ChannelClient.Events {
         show(RadioState.TALKING)
     }
 
+    /**
+     * Your turn from the Line (#696, RFC 0014): two chirps, 120 ms apart, and TALKING. Held already,
+     * it talks now; otherwise "Your turn: hold to talk" with the seconds left, and a press talks.
+     * At OPEN the machine plays the chirps, and speech starts the Turn: "Your turn: go ahead". The
+     * roger beep of the Turn before was left out (the client's), so the chirps are heard clearly.
+     */
+    override fun onYourTurn(live: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (open.inLine) { Log.i(TAG, "Your turn: go ahead"); open.turnFromLine(now); return refresh() }
+        Log.i(TAG, if (live) "Your turn, held: talking" else "Your turn: hold to talk")
+        micIn?.muteFor(CHIRP_TWICE_MUTE_MS) // the chirps mustn't go out in the Turn
+        cues.play(CuePlayer.Cue.CHIRP_TWICE)
+        talker = you
+        show(RadioState.TALKING)
+    }
+
+    /** "Missed your turn" for 5 s, with no sound (#696): out of the Line; a tap joins again at the back. */
+    override fun onMissedTurn() {
+        Log.i(TAG, "Missed your turn")
+        if (open.inLine || open.yourTurn) open.missed(SystemClock.elapsedRealtime())
+        if (talker == you) talker = null
+        refresh()
+    }
+
+    // The Line (#696): the in-line tone, one soft tick, the first time this R1 is in it; never the busy tone.
+    override fun onLine(lined: TurnSender.Lined?) {
+        val now = SystemClock.elapsedRealtime()
+        if (open.inLine) {
+            // A tap at OPEN: the machine plays the tick.
+            when (lined) {
+                TurnSender.Lined.JOINED -> open.lined(next = client?.turns?.place() == 1, now)
+                TurnSender.Lined.LEFT -> open.notInLine(now)
+                null -> Unit
+            }
+            return refresh()
+        }
+        when (lined) {
+            TurnSender.Lined.JOINED -> { Log.i(TAG, "In the Line: ${client?.turns?.placeLine()}"); cues.play(CuePlayer.Cue.IN_LINE) }
+            // Out of the Line with no answer: WAIT, silently, until the button comes up.
+            TurnSender.Lined.LEFT -> if (buttonDown) waiting = true
+            null -> Unit
+        }
+        refresh()
+    }
+
+    /** "Taking turns is now Line up" (or "Break in") for 5 s, with no sound (#696). */
+    override fun onTakingTurns() {
+        Log.i(TAG, "Taking turns: ${client?.turns?.notice(SystemClock.elapsedRealtime())}")
+        refresh()
+        ticker.removeCallbacks(endBanner)
+        ticker.postDelayed(endBanner, TakingTurns.NOTICE_MS) // on the dot, not at the next tick
+    }
+
     override fun onDenied(who: Int) {
-        if (open.denied(SystemClock.elapsedRealtime())) { talker = who; return refresh() } // no busy tone for an open Turn
+        // No busy tone for an open Turn; a tap's into the Line, a full Line, plays it from the machine (#696).
+        if (open.denied(SystemClock.elapsedRealtime())) { talker = who; return refresh() }
         cues.play(CuePlayer.Cue.BUSY)
         talker = who
         if (!buttonDown) return refresh()
@@ -1151,7 +1262,9 @@ class MainActivity : Activity(), ChannelClient.Events {
         val now = SystemClock.elapsedRealtime()
         if (who == you) open.endMine(now) else open.otherEnd(now)
         if (talker == who) talker = null
-        show(RadioState.READY, OpenLines.endNote(who, reason, you, known))
+        // A missed turn from the Line (#696) says so on its own line: no "Your turn ended (silence)".
+        val missed = who == you && client?.turns?.missedLine(now) != null
+        if (missed) refresh() else show(RadioState.READY, OpenLines.endNote(who, reason, you, known))
     }
 
     /** Counts the Talker's Frames for the log (the screen has no room). Sink calls come on the network thread. */
@@ -1208,7 +1321,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     /** The screen state now: the notice tone plays only in READY. */
-    private fun state() = RadioState.of(onChannel.shows(SystemClock.elapsedRealtime()), buttonDown, waiting, talker, you)
+    private fun state() = RadioState.of(onChannel.shows(SystemClock.elapsedRealtime()), buttonDown, waiting, talker, you, client?.inLine == true)
 
     /** The line, or nothing: it goes on a change of Channel, or after 10 minutes. Called on each change and each second. */
     private fun showElsewhere() {
@@ -1259,6 +1372,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private fun inkText() {
         word.setTextColor(ink())
         talkerLine.setTextColor(ink())
+        lineText.setTextColor(ink())
         modeLine.setTextColor(ink())
         strip.setTextColor(ink(0xDD))
         note.setTextColor(ink(0xDD))
@@ -1296,6 +1410,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         /** The 3 s hold's fill over the talk button (#729): white, half see-through, as the phone's. */
         val HOLD_FILL = 0x80FFFFFF.toInt()
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
+        /** Your turn's two chirps (#696): 200 ms more than one, for the gap and the second chirp, as the phone's. */
+        const val CHIRP_TWICE_MUTE_MS = CHIRP_MUTE_MS + 200L
 
         const val TAG = "PopsRadio"
     }
