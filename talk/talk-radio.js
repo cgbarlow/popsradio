@@ -78,14 +78,14 @@
 // most once a minute. Joined by reference, it asks for the list instead (onListStale("closed"),
 // or "press"), and joins again when the page calls radio.reopen().
 
-import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=726";
-import { Turn } from "./talk-turn.js?v=726";
-import { keptList } from "./talk-transcript.js?v=726";
-import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=726";
-import { Vad, VAD_STARTED, VAD_ENDED, VAD_RING_FRAMES } from "./talk-vad.js?v=726";
-import { OpenMachine, OPEN_EV, OPEN_ACT, OPEN_STATE, OPEN_HOLD_MS, OPEN_HINT_MS, OPEN_PAUSED_WORDS, OPEN_TAP_HINT_WORDS } from "./talk-open-state.js?v=726";
-import { countdown, nextChangeMs, validLimit } from "./talk-countdown.js?v=726";
-import { readTurns, readLine, turnsNotice, TURNS_NOTICE_MS, windowSeconds, MISSED_MS } from "./talk-line.js?v=726";
+import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js?v=743";
+import { Turn } from "./talk-turn.js?v=743";
+import { keptList } from "./talk-transcript.js?v=743";
+import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js?v=743";
+import { Vad, VAD_STARTED, VAD_ENDED, VAD_RING_FRAMES } from "./talk-vad.js?v=743";
+import { OpenMachine, OPEN_EV, OPEN_ACT, OPEN_STATE, OPEN_HOLD_MS, OPEN_HINT_MS, OPEN_PAUSED_WORDS, OPEN_TAP_HINT_WORDS } from "./talk-open-state.js?v=743";
+import { countdown, nextChangeMs, validLimit } from "./talk-countdown.js?v=743";
+import { readTurns, readLine, turnsNotice, TURNS_NOTICE_MS, windowSeconds, MISSED_MS } from "./talk-line.js?v=743";
 
 export const STATES = {
   CONNECTING: "CONNECTING",

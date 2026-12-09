@@ -10,8 +10,8 @@
 // in `transcripts`, and the page asks /transcripts for older ones, 20 at a time. Notes
 // (RFC 0011) come in the same lists, among the Transcripts by `at`.
 
-import { PCM_BYTES, SAMPLE_RATE } from "./talk-wire.js?v=726";
-import { AccountIsClosed } from "./talk-closed.js?v=726";
+import { PCM_BYTES, SAMPLE_RATE } from "./talk-wire.js?v=743";
+import { AccountIsClosed } from "./talk-closed.js?v=743";
 
 /** 62 s of 20 ms Frames: the most /transcribe takes (a 60 s Turn, plus Pre-roll). */
 export const MAX_TURN_FRAMES = 3100;

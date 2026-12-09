@@ -11,6 +11,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Radio, STATES } from "./talk-radio.js";
 import { readFrame, PCM_BYTES } from "./talk-wire.js";
+import { CHIRP_TWICE, CHIRP_TWICE_MS, CHIRP_TWICE_GAP_MS } from "./talk-tones.js";
 
 const VECTORS = join(dirname(fileURLToPath(import.meta.url)), "..", "core", "vectors", "vad");
 
@@ -70,7 +71,8 @@ function openWhilePopTalks() {
   pass(400);
   ws.from({ t: "talking", who: 2, limit: 60000 });
   assert.equal(r.view().state, STATES.LISTENING);
-  return { r, ws, source, said, tones, pass, hear, tap, now: () => ms };
+  const tick = (n) => { ms += n; r.openTick(); }; // n ms on, to the ms
+  return { r, ws, source, said, tones, pass, tick, hear, tap, now: () => ms };
 }
 
 /** ... and tapped into the Line, first in it. */
@@ -89,6 +91,30 @@ function yourTurn() {
   s.ws.from({ t: "line", order: [] });
   return s;
 }
+
+test("the two chirps are the chirp, a 120 ms gap, the chirp: Sounds.chirpTwice()", () => {
+  const [first, second] = CHIRP_TWICE;
+  assert.equal(CHIRP_TWICE.length, 2);
+  assert.equal(first.at, 0);
+  assert.equal(second.at - (first.at + first.ms), 120, "a 120 ms gap");
+  assert.equal(CHIRP_TWICE_GAP_MS, 120);
+  assert.equal(second.ms, first.ms, "the same chirp twice");
+  assert.equal(CHIRP_TWICE_MS, second.at + second.ms, "it plays to the second chirp's end");
+});
+
+test("your turn: the microphone stays shut until 300 ms after the second chirp ends", (t) => {
+  const { r, source, tick, tones } = yourTurn();
+  t.after(() => r.stop());
+  assert.deepEqual(tones, ["in-line", "chirp-twice"]);
+  // As talk.js's lineTone(): played() once the chirps have played, CHIRP_TWICE_MS on.
+  tick(CHIRP_TWICE_MS);
+  assert.equal(source.push, null, "deaf while the chirps play");
+  r.played();
+  tick(299);
+  assert.equal(source.push, null, "deaf 299 ms after the second chirp");
+  tick(1);
+  assert.ok(source.push, "hears 300 ms after the second chirp ends");
+});
 
 test("a tap while Pop talks joins the Line on the release: floor line:true, IN LINE, one soft tick", (t) => {
   const { r, ws, tones, source, pass } = openWhilePopTalks();

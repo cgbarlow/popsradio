@@ -12,7 +12,7 @@
 // sent holds the 16 kHz PCM of every Frame this Turn sent, in seq order, for its
 // Transcript, whatever codec carried it.
 
-import { writeFrame, CODEC_PCM } from "./talk-wire.js?v=726";
+import { writeFrame, CODEC_PCM } from "./talk-wire.js?v=743";
 
 export const PREROLL_FRAMES = 50; // 1 s
 

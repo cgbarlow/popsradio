@@ -31,28 +31,29 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio, STATES } from "./talk-radio.js?v=726";
-import { createPlayer } from "./talk-player.js?v=726";
-import { openMic } from "./talk-mic.js?v=726";
-import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=726";
-import { mergeLines, timeOf, who } from "./talk-log.js?v=726";
-import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=726";
-import { safeBase, CODEC_PCM } from "./talk-wire.js?v=726";
-import { privateChip } from "./talk-private.js?v=726";
-import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=726";
-import { opusCodecs } from "./talk-opus.js?v=726";
-import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=726";
-import { browserModel } from "./talk-model.js?v=726";
-import { idbStore } from "./talk-key.js?v=726";
-import { qrSvg } from "./talk-qr.js?v=726";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=726";
-import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=726";
-import { Notifier } from "./talk-notify.js?v=726";
-import { named, fill } from "./talk-names.js?v=726";
-import { leftLine } from "./talk-countdown.js?v=726";
-import { placeLine, nextLine, waitingLine, turnsSetting, IN_LINE_BUTTON, YOUR_TURN_LINE, MISSED_LINE } from "./talk-line.js?v=726";
-import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS, OpenSwitch, talkWords, OPEN_YOUR_TURN_WORDS } from "./talk-open.js?v=726";
-import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=726";
+import { Radio, STATES } from "./talk-radio.js?v=743";
+import { createPlayer } from "./talk-player.js?v=743";
+import { openMic } from "./talk-mic.js?v=743";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js?v=743";
+import { mergeLines, timeOf, who } from "./talk-log.js?v=743";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js?v=743";
+import { safeBase, CODEC_PCM } from "./talk-wire.js?v=743";
+import { CHIRP_MS, CHIRP_TWICE, CHIRP_TWICE_MS } from "./talk-tones.js?v=743";
+import { privateChip } from "./talk-private.js?v=743";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js?v=743";
+import { opusCodecs } from "./talk-opus.js?v=743";
+import { RadioService, Pairing, whereNext, linkChannel, showCode } from "./talk-pairing.js?v=743";
+import { browserModel } from "./talk-model.js?v=743";
+import { idbStore } from "./talk-key.js?v=743";
+import { qrSvg } from "./talk-qr.js?v=743";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js?v=743";
+import { Microphone, TalkButton, joinGoes, withoutPortalMark, spaceTalks, turnCameIn } from "./talk-press.js?v=743";
+import { Notifier } from "./talk-notify.js?v=743";
+import { named, fill } from "./talk-names.js?v=743";
+import { leftLine } from "./talk-countdown.js?v=743";
+import { placeLine, nextLine, waitingLine, turnsSetting, IN_LINE_BUTTON, YOUR_TURN_LINE, MISSED_LINE } from "./talk-line.js?v=743";
+import { memberLabel, readyLine, openNotice, OPEN_NOTICE_MS, OpenSwitch, talkWords, OPEN_YOUR_TURN_WORDS } from "./talk-open.js?v=743";
+import { NoteOutbox, NOT_SENT, maySend, countdown, left as charsLeft } from "./talk-outbox.js?v=743";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -382,19 +383,20 @@ function noticeTone() {
 
 /**
  * The Line's sounds (RFC 0013, #692; RFC 0014, #725): "in-line", one soft tick on landing in the
- * Line, never the busy tone; "chirp-twice", your turn, the squelch chirp twice, 120 ms apart;
+ * Line, never the busy tone; "chirp-twice", your turn, the squelch chirp twice with a 120 ms gap;
  * "chirp", the squelch chirp once, granted from it by a service with no `within` (core/sounds.h's
  * 1000 Hz for 60 ms).
  */
 function lineTone(kind) {
   console.info(`talk: tone ${kind}`); // for the end-to-end check, which can't hear
-  // Open, the chirps are what it is deaf for (RFC 0014): once they've played (180 ms), and the
-  // Turn before has played out, it hears again 300 ms on. A playout still going says so itself.
-  if (kind === "chirp-twice") setTimeout(() => { if (!stats?.playing) radio?.played(); }, 200);
+  // Open, the chirps are what it is deaf for (RFC 0014): once they've played (CHIRP_TWICE_MS,
+  // 240 ms), and the Turn before has played out, it hears again 300 ms on. A playout still going
+  // says so itself.
+  if (kind === "chirp-twice") setTimeout(() => { if (!stats?.playing) radio?.played(); }, CHIRP_TWICE_MS);
   const ctx = audio?.ctx;
   if (ctx?.state !== "running") return;
-  if (kind === "chirp-twice") return [0, 0.12].forEach((after) => beep(ctx, 1000, 0.06, 0.15, after));
-  if (kind === "chirp") return beep(ctx, 1000, 0.06, 0.15);
+  if (kind === "chirp-twice") return CHIRP_TWICE.forEach(({ at, ms }) => beep(ctx, 1000, ms / 1000, 0.15, at / 1000));
+  if (kind === "chirp") return beep(ctx, 1000, CHIRP_MS / 1000, 0.15);
   beep(ctx, 1400, 0.02, 0.05);
 }
 
@@ -491,7 +493,7 @@ let pairing = null;
 // IndexedDB, as this page does; nothing is kept for it in localStorage, and no token at all.
 // Its ?v= is talk.html's, as every module's is (#625): node talk/module-versions.mjs bumps it.
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const SW_URL = new URL("../talk-sw.js?v=726", import.meta.url);
+const SW_URL = new URL("../talk-sw.js?v=743", import.meta.url);
 const notifier = canNotify
   ? new Notifier({
     service,

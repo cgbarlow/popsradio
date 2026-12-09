@@ -83,7 +83,7 @@ export const OPEN_ACT = Object.freeze({
   NO_LINK: 1 << 15, /* the button went nowhere: the no-connection buzz */
   FLOOR_LINE: 1 << 16, /* only with SEND_FLOOR: it is {"t":"floor","line":true} */
   IN_LINE_TONE: 1 << 17, /* the in-line tone, one soft tick */
-  CHIRP_TWICE: 1 << 18, /* your turn: the squelch chirp twice, 120 ms apart */
+  CHIRP_TWICE: 1 << 18, /* your turn: the squelch chirp twice, with a 120 ms gap */
   MISSED_TURN: 1 << 19, /* "Missed your turn" for 5 s, no sound */
   TAP_HINT: 1 << 20, /* OPEN_TAP_HINT_WORDS for 3 s, no sound */
   PAUSED_HINT: 1 << 21, /* OPEN_PAUSED_WORDS for 3 s, no sound */
