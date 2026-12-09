@@ -54,10 +54,23 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: nz.chrisbarlow.popsradio.tests
         GENERATE_INFOPLIST_FILE: YES
 
+  # UI tests (#744): they drive the debug app from outside, as a finger would.
+  PopsRadioUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [App/UITests]
+    dependencies:
+      - target: PopsRadio
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: nz.chrisbarlow.popsradio.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: PopsRadio
+
 schemes:
   PopsRadio:
     build:
       targets:
         PopsRadio: all
     test:
-      targets: [PopsRadioTests]
+      targets: [PopsRadioTests, PopsRadioUITests]
