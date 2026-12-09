@@ -6,7 +6,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The R1's OPEN switch (#658, #729): a touch-hold, the side button, and open Turns through the client. */
+/**
+ * The R1's OPEN switch (#658, #729, #696): a touch-hold, the side button, open Turns through the
+ * client, and a tap into the Line.
+ */
 class OpenSwitchTest {
     private val did = mutableListOf<String>()
     private var hearing = false
@@ -26,6 +29,11 @@ class OpenSwitchTest {
         override fun noLink() { did += "buzz" }
         override fun hint(words: String) { did += "hint $words" }
         override fun hearing(on: Boolean) { hearing = on }
+        override fun lineUp() { did += "lineUp" }
+        override fun leaveLine() { did += "leaveLine" }
+        override fun inLineTone() { did += "tick" }
+        override fun chirpTwice() { did += "chirpTwice" }
+        override fun busy() { did += "busy" }
     })
 
     private val you = 1
@@ -123,12 +131,12 @@ class OpenSwitchTest {
         assertFalse(open.denied(now))
     }
 
-    /** The side button held [ms] from [at], with the 100 ms clock running, then let go. */
-    private fun press(at: Long, ms: Long) {
+    /** The side button held [ms] from [at], with the 100 ms clock running, then let go; [lineUp]: the Channel is Line up. */
+    private fun press(at: Long, ms: Long, lineUp: Boolean = false) {
         assertTrue(open.down(at))
         var t = at
         while (t + OpenSwitch.TICK_MS <= at + ms) { t += OpenSwitch.TICK_MS; open.tick(quiet = true, t) }
-        assertTrue(open.up(at + ms))
+        assertTrue(open.up(at + ms, lineUp))
     }
 
     @Test fun atPushTheSideButtonTalks() {
@@ -168,13 +176,124 @@ class OpenSwitchTest {
         assertEquals("the hold let go does nothing later", emptyList<String>(), took())
     }
 
-    @Test fun aTapAtOpenShowsTheHintAndNeverLinesUp() {
+    @Test fun aTapOnABreakInChannelShowsTheHintAndNeverLinesUp() {
         listening()
-        open.otherTalking(now) // another Member talking: on the phone, a tap on a Line up Channel would line up
+        open.otherTalking(now)
         took()
-        press(now + 100, 200)
+        press(now + 100, 200, lineUp = false)
         assertEquals(listOf("hint Just talk. Hold for 3 seconds to pause"), took())
-        assertFalse(open.machine.inLine)
+        assertFalse(open.inLine)
+    }
+
+    @Test fun aTapOnALineUpChannelWithNobodyTalkingShowsTheHint() {
+        listening()
+        press(now, 200, lineUp = true)
+        assertEquals(listOf("hint Just talk. Hold for 3 seconds to pause"), took())
+        assertFalse(open.inLine)
+    }
+
+    // The Line at OPEN (#696, RFC 0014): a tap while another talks on a Line up Channel.
+
+    /** Listening, another Member talking, and a tap into the Line. */
+    private fun tappedIn() {
+        listening()
+        open.otherTalking(now)
+        press(now + 100, 200, lineUp = true)
+        assertEquals(listOf("lineUp"), took())
+        assertTrue(open.inLine)
+        now += 300
+    }
+
+    @Test fun aTapWhileAnotherTalksLinesUpWithTheTickOnce() {
+        tappedIn()
+        open.lined(next = false, now)
+        assertEquals(listOf("tick"), took())
+        open.lined(next = true, now + 1_000) // moved up: no second tick
+        assertEquals(emptyList<String>(), took())
+        assertTrue(open.machine.next)
+    }
+
+    @Test fun inTheLineSpeechAsksNothing() {
+        tappedIn()
+        open.speechStarted(10, now)
+        assertEquals(emptyList<String>(), took())
+        assertFalse(open.asking)
+    }
+
+    @Test fun anotherTapLeavesTheLineQuietly() {
+        tappedIn()
+        open.lined(next = true, now)
+        took()
+        press(now + 1_000, 200, lineUp = true)
+        assertEquals(listOf("leaveLine"), took())
+        assertFalse(open.inLine)
+    }
+
+    @Test fun theHoldStillPausesInTheLineAndLeavesIt() {
+        tappedIn()
+        press(now, 3_000, lineUp = true)
+        assertEquals(listOf("leaveLine", "open false", "showPaused"), took())
+        assertFalse(open.inLine)
+    }
+
+    @Test fun yourTurnChirpsTwiceThenSpeechTalksWithoutAsking() {
+        tappedIn()
+        open.lined(next = true, now)
+        took()
+        open.otherEnd(now + 1_000)
+        open.turnFromLine(now + 1_100)
+        assertEquals(listOf("chirpTwice"), took())
+        assertTrue(open.yourTurn)
+        assertFalse("deaf while the chirps play", hearing)
+        open.tick(quiet = true, now + 1_600)
+        open.tick(quiet = true, now + 1_600 + OpenMode.AFTER_PLAY_MS)
+        assertTrue(hearing)
+        took()
+        open.speechStarted(77, now + 2_500)
+        assertEquals(listOf("talkDown from 77"), took())
+        assertFalse("granted already: no answer to wait for", open.asking)
+        assertEquals(OpenMode.State.TALKING, open.machine.state)
+        open.speechEnded(now + 5_000)
+        assertEquals(listOf("stopCapture", "talkUp"), took())
+    }
+
+    @Test fun aMissedTurnFromTheLineIsSilent() {
+        tappedIn()
+        open.turnFromLine(now)
+        took()
+        open.missed(now + 5_000)
+        assertEquals(emptyList<String>(), took())
+        assertFalse(open.yourTurn)
+        assertFalse(open.inLine)
+    }
+
+    @Test fun aGrantWithNoWithinIsGivenUp() {
+        tappedIn()
+        open.missed(now) // the client's Grant.MISSED: its `end` went already, and a second does nothing
+        assertEquals(listOf("leaveLine"), took())
+        assertFalse(open.inLine)
+    }
+
+    @Test fun aFullLineIsTheBusyTone() {
+        tappedIn()
+        assertTrue("the tap's `denied`", open.denied(now))
+        assertEquals(listOf("busy"), took())
+        assertFalse(open.inLine)
+    }
+
+    @Test fun outOfTheLineWithNoAnswerOnceInIt() {
+        tappedIn()
+        open.notInLine(now) // before its `floor` reached the service: nothing
+        assertTrue(open.inLine)
+        open.lined(next = false, now)
+        open.notInLine(now + 1_000)
+        assertFalse(open.inLine)
+    }
+
+    @Test fun closingInTheLineLeavesIt() {
+        tappedIn()
+        open.close(now)
+        assertEquals(listOf("leaveLine", "open false", "showClosed", "chime closed"), took())
     }
 
     @Test fun aTapWhilePausedShowsThePausedWords() {

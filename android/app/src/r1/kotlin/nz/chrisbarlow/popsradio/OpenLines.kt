@@ -27,11 +27,12 @@ object OpenLines {
 
     /**
      * The state word: from 10 s left in this Radio's own Turn, by [countdown] at [now], TALKING
-     * has the seconds beside it in the same large figures, "TALKING 8" (#695); else the word.
+     * has the seconds beside it in the same large figures, "TALKING 8" (#695); else the word. In
+     * its turn from the Line before it talks (#696), [window] is the seconds left to start, 5 to 1.
      */
-    fun word(state: RadioState, countdown: TurnCountdown?, now: Long): String {
+    fun word(state: RadioState, countdown: TurnCountdown?, now: Long, window: Int = 0): String {
         if (state != RadioState.TALKING) return state.word
-        val secs = countdown?.takeIf { it.mine }?.seconds(now) ?: 0
+        val secs = window.takeIf { it > 0 } ?: countdown?.takeIf { it.mine }?.seconds(now) ?: 0
         return if (secs > 0) "${state.word} $secs" else state.word
     }
 
@@ -52,6 +53,10 @@ object OpenLines {
         else -> CuePlayer.Cue.PRIVATE // falling
     }
 
-    /** The banner line: Private's, else "Pop opened the Channel" for its 5 s. */
-    fun banner(privateBanner: String?, openNotice: String?): String? = privateBanner ?: openNotice
+    /**
+     * The banner line: Private's, else "Taking turns is now Line up" for its 5 s (#696), else "Pop
+     * opened the Channel" for its 5 s, as the phone's.
+     */
+    fun banner(privateBanner: String?, openNotice: String?, turnsNotice: String? = null): String? =
+        privateBanner ?: turnsNotice ?: openNotice
 }

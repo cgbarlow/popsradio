@@ -15,4 +15,10 @@ class ChirpMuteTest {
 
     @Test fun theMuteCoversTheChirpAndTheSpeakersLatency() =
         assertTrue("mute ${MainActivity.CHIRP_MUTE_MS} ms", MainActivity.CHIRP_MUTE_MS >= chirpMs + measuredLatencyMs)
+
+    /** Your turn from the Line's two chirps (#696): the same, over both and the gap between. */
+    @Test fun theMuteCoversBothChirpsOfYourTurn() {
+        val twiceMs = Sounds.chirpTwice().size * 1000L / Sounds.RATE
+        assertTrue("mute ${MainActivity.CHIRP_TWICE_MUTE_MS} ms", MainActivity.CHIRP_TWICE_MUTE_MS >= twiceMs + measuredLatencyMs)
+    }
 }
