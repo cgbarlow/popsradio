@@ -2,7 +2,8 @@ import XCTest
 @testable import PopsRadioKit
 
 /// Open mode through the talk controller (#661; docs/client-behaviour.md, "Open mode"): the
-/// switch, the receipt, open Turns from voice activity, the pause, and leaving the screen.
+/// switch, the receipt, open Turns from voice activity, the 3 s hold to pause and the tap's hints
+/// (#730), and leaving the screen.
 final class OpenTalkTests: XCTestCase {
     var capture: FakeCapture!
     var sink: FakeSink!
@@ -121,19 +122,90 @@ final class OpenTalkTests: XCTestCase {
         XCTAssertTrue(t.open.hearing)
     }
 
-    func testTheTalkButtonPausesAndCarriesOn() {
+    /// The clock ticking every 100 ms for `tenths` tenths of a second, counted from the start so
+    /// that adding up 0.1 s doesn't fall short of a whole 3 s.
+    func ticks(_ tenths: Int, _ t: TalkController) {
+        let start = now
+        for i in 1...tenths {
+            now = start + Double(i) / 10
+            t.tick()
+        }
+    }
+
+    /// Holds the talk button `tenths` tenths of a second, the clock ticking, then lets go.
+    func hold(_ t: TalkController, tenths: Int) {
+        t.press()
+        ticks(tenths, t)
+        t.release()
+    }
+
+    func testA3sHoldPausesAndCarriesOn() {
         let t = listening()
         t.press()
+        XCTAssertEqual(t.holdFill, 0)
+        ticks(15, t)
+        XCTAssertEqual(t.holdFill ?? 0, 0.5, accuracy: 0.01, "the button fills over the 3 s")
+        XCTAssertEqual(sink.messages, [.open(on: true)], "nothing yet")
+        XCTAssertEqual(told, [.chimeOpen], "no sound as it fills")
+        ticks(15, t)
+        XCTAssertEqual(sink.messages, [.open(on: true), .open(on: false)], "paused at 3 s, still held")
+        XCTAssertEqual(t.open.state, .paused)
+        XCTAssertNil(t.holdFill)
+        XCTAssertFalse(t.open.showing, "no band while paused")
+        XCTAssertEqual(told, [.chimeOpen, .showPaused], "Paused. Hold for 3 seconds to carry on")
+        XCTAssertFalse(capture.running)
         t.release()
+        XCTAssertEqual(told, [.chimeOpen, .showPaused], "letting go after does nothing more")
+        XCTAssertEqual(t.floor.state, .ready, "the hold never went to the Floor")
+        XCTAssertEqual(sounds, [])
+        hold(t, tenths: 30)
+        XCTAssertEqual(sink.messages, [.open(on: true), .open(on: false), .open(on: true)], "carried on")
+        XCTAssertTrue(t.open.showing)
+    }
+
+    func testLettingGoAt2_9sDoesNotPauseAndShowsTheHint() {
+        let t = listening()
+        hold(t, tenths: 29)
+        XCTAssertEqual(t.open.state, .listening)
+        XCTAssertEqual(sink.messages, [.open(on: true)])
+        XCTAssertEqual(told, [.chimeOpen, .hintOpen], "Just talk. Hold for 3 seconds to pause")
+        XCTAssertEqual(sounds, [], "no sound")
+        XCTAssertNil(t.holdFill)
+        after(1, t)
+        XCTAssertEqual(t.open.state, .listening, "the 3 s passing later does nothing")
+        XCTAssertTrue(capture.running)
+    }
+
+    func testATapWhilePausedShowsHowToCarryOnAndStartsNoTurn() {
+        let t = listening()
+        hold(t, tenths: 30)
+        t.press()
+        t.release()
+        XCTAssertEqual(told, [.chimeOpen, .showPaused, .hintPaused], "Paused. Hold for 3 seconds to carry on")
         XCTAssertEqual(sink.messages, [.open(on: true), .open(on: false)])
         XCTAssertEqual(t.open.state, .paused)
-        XCTAssertFalse(t.open.showing, "no band while paused")
-        XCTAssertEqual(told, [.chimeOpen, .showPaused], "Paused. Press to carry on")
-        XCTAssertFalse(capture.running)
-        XCTAssertEqual(t.floor.state, .ready, "the press never went to the Floor")
+        XCTAssertEqual(t.floor.state, .ready)
+    }
+
+    func testATapDuringAnOpenTurnEndsNothing() {
+        let t = listening()
+        quiet(5)
+        loud(10)
+        t.heard(.granted())
         t.press()
-        XCTAssertEqual(sink.messages, [.open(on: true), .open(on: false), .open(on: true)])
-        XCTAssertTrue(t.open.showing)
+        t.release()
+        XCTAssertEqual(t.open.state, .talking)
+        XCTAssertEqual(sink.messages, [.open(on: true), .floor])
+        XCTAssertEqual(told.last, .hintOpen)
+    }
+
+    func testLeavingTheScreenMidHoldShowsNoHint() {
+        let t = listening()
+        t.press()
+        after(1, t)
+        t.leftScreen()
+        XCTAssertEqual(told, [.chimeOpen, .chimeClosed])
+        XCTAssertEqual(sink.messages, [.open(on: true), .open(on: false)])
     }
 
     func testSwitchingBackToPushClosesIt() {
@@ -213,5 +285,6 @@ final class OpenTalkTests: XCTestCase {
         t.linkChanged(up: false)
         t.press()
         XCTAssertEqual(told.last, .noLink)
+        XCTAssertNil(t.holdFill, "no hold off the Channel")
     }
 }

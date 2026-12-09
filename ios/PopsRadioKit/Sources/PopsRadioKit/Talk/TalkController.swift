@@ -64,12 +64,15 @@ public final class TalkController {
 
     public private(set) var floor = Floor()
 
-    /// Open mode (RFC 0012, #661): while the switch is at OPEN the talk button pauses and carries
-    /// on, and speech takes open Turns. The Floor still hears the service's Floor messages.
+    /// Open mode (RFC 0012, #661): while the switch is at OPEN a 3 s hold of the talk button pauses
+    /// and carries on (RFC 0014, #730), and speech takes open Turns. The Floor still hears the service's Floor messages.
     public private(set) var open = OpenMode()
 
     /// The PUSH / OPEN switch is at OPEN.
     public var switchedOpen: Bool { open.switchOn }
+
+    /// How far a 3 s hold of the talk button has filled, 0 to 1, or nil with none under way.
+    public var holdFill: Double? { open.holdFill(at: nowMs) }
 
     /// The last press's microphone start-up: from button down to its first whole Frame.
     public private(set) var micStartup: TimeInterval?
@@ -104,8 +107,10 @@ public final class TalkController {
     public var onSound: ((RadioSound) -> Void)?
     /// What open mode asks the person be told or shown, one at a time: `.chimeOpen` ("Channel open
     /// to family. Everyone on this channel can hear you"), `.chimeClosed` ("Channel closed"),
-    /// `.showPaused` ("Paused. Press to carry on"), `.noReceipt` (it stayed closed, and the switch
-    /// is back at PUSH), and `.noLink` (the buzz). The band itself is `open.showing`.
+    /// `.showPaused` ("Paused. Hold for 3 seconds to carry on"), `.noReceipt` (it stayed closed, and
+    /// the switch is back at PUSH), `.noLink` (the buzz), and a tap's hints, shown with no sound:
+    /// `.hintOpen` ("Just talk. Hold for 3 seconds to pause") and `.hintPaused` ("Paused. Hold for 3
+    /// seconds to carry on"). The band itself is `open.showing`.
     public var onOpen: ((OpenMode.Actions) -> Void)?
 
     private let capture: AudioCapture
@@ -166,14 +171,18 @@ public final class TalkController {
         codec == .opus ? "codec 1 (Opus)" : "codec 0 (raw PCM)"
     }
 
-    /// The talk button went down. While the switch is at OPEN it pauses, or carries on.
+    /// The talk button went down. While the switch is at OPEN, held 3 s it pauses or carries on;
+    /// `tick()` keeps the time.
     public func press() {
-        if open.switchOn { return handleOpen(.button) }
+        if open.switchOn { return handleOpen(.buttonDown) }
         handle(.down)
     }
 
-    /// The talk button came up. Nothing, while open: a press there is a tap.
-    public func release() { handle(.up) }
+    /// The talk button came up. While open, before 3 s, that was a tap: it shows a hint.
+    public func release() {
+        if open.holdingSince != nil { return handleOpen(.buttonUp) }
+        handle(.up)
+    }
 
     /// The PUSH / OPEN switch (docs/client-behaviour.md, "Open mode"). At OPEN it shows the band,
     /// sends `open` on, and hears only after the receipt; at PUSH it ends any open Turn and sends
@@ -190,8 +199,8 @@ public final class TalkController {
     /// The app left the screen: OPEN closes, as if switched to PUSH, and doesn't reopen by
     /// itself (RFC 0012's decision 5). Call it before leaving the Channel, so `open` off goes.
     public func leftScreen() {
+        switchTo(open: false) // a hold under way goes with it, so no hint
         release()
-        switchTo(open: false)
     }
 
     /// The clock, for open mode: call it at least every 100 ms while the switch is at OPEN.

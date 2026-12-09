@@ -3,11 +3,14 @@ import SwiftUI
 
 /// The big orange HOLD TO TALK button (docs/client-behaviour.md): down while a finger is on it.
 /// A gesture the system cancels (a call, the app leaving the front) counts as coming up.
-/// With the switch at OPEN it reads PAUSE or CARRY ON, and a touch pauses or carries on (#661).
+/// With the switch at OPEN a 3 s hold pauses or carries on (#661, #730): from `holdStart` it fills
+/// from the left over the 3 s, with no sound, and empties if let go sooner.
 struct TalkButton: View {
     var title = "HOLD TO TALK"
-    /// Shorter at OPEN, where it is a touch to pause, not a hold.
+    /// Shorter at OPEN, where the band and the switch need the room.
     var height: CGFloat = 180
+    /// When a 3 s hold began, while it fills, or nil.
+    var holdStart: Date?
     var press: @MainActor () -> Void
     var release: @MainActor () -> Void
     @GestureState private var held = false
@@ -15,12 +18,15 @@ struct TalkButton: View {
     var body: some View {
         Text(title)
             .font(.title.bold())
+            .multilineTextAlignment(.center)
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity, minHeight: height)
             .background(
                 RoundedRectangle(cornerRadius: 32)
                     .fill(Color(hex: ScreenLook.talkButton))
                     .brightness(held ? -0.12 : 0)
+                    .overlay(alignment: .leading) { fill }
+                    .clipShape(RoundedRectangle(cornerRadius: 32))
             )
             .scaleEffect(held ? 0.97 : 1)
             .gesture(DragGesture(minimumDistance: 0).updating($held) { _, state, _ in state = true })
@@ -28,6 +34,22 @@ struct TalkButton: View {
             .accessibilityLabel(title.capitalized)
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("talk-button")
+    }
+
+    /// The hold filling over the 3 s, a lighter bar from the left.
+    @ViewBuilder private var fill: some View {
+        if let holdStart {
+            TimelineView(.animation) { context in
+                let done = min(1, max(0, context.date.timeIntervalSince(holdStart) / (Double(OpenMode.holdMs) / 1000)))
+                GeometryReader { box in
+                    Rectangle()
+                        .fill(Color.white.opacity(0.35))
+                        .frame(width: box.size.width * done)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("hold-fill")
+        }
     }
 }
 
