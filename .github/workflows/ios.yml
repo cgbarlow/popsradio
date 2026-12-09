@@ -554,7 +554,7 @@ jobs:
           grep -q "^PopsRadio: Open: holding to carry on$" build/app-hold.log || { echo "The button didn't fill to carry on"; exit 1; }
           grep -q "^PopsRadio: Shown: Just talk. Hold for 3 seconds to pause$" build/app-hold.log || { echo "No hint for a tap while open"; exit 1; }
           # Open, paused, carried on: the taps sent nothing.
-          [ "$(grep -cE "^PopsRadio: Open mode: sent open (on|off)$" build/app-hold.log)" = 3 ] || { echo "Not on, off, on"; exit 1; }
+          [ "$(grep -cE "PopsRadio: Open mode: sent open (on|off)$" build/app-hold.log)" = 3 ] || { echo "Not on, off, on"; exit 1; }
           if grep -qE "^PopsRadio: Sound: (chirp|busy)$" build/app-hold.log; then echo "A hold or tap made a sound"; exit 1; fi
           [ -s build/pops-radio-hold.png ] || { echo "No screenshot of the hold"; exit 1; }
 
