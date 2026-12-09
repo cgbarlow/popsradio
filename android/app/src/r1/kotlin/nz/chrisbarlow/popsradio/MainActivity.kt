@@ -5,7 +5,9 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
@@ -109,8 +111,9 @@ class MainActivity : Activity(), ChannelClient.Events {
     private var lastReason = ""
 
     // Open mode (#658, RFC 0012, docs/client-behaviour.md "Open mode"): a 2 s touch-hold on the
-    // state word goes open, and another closes. While at OPEN the side button pauses and resumes,
-    // the wheel is locked, and the voice detection on the capture thread ([ear]) takes the Turns.
+    // state word goes open, and another closes. While at OPEN the side button held 3 s pauses and
+    // carries on, and a tap shows a hint (#729, RFC 0014); the wheel is locked, and the voice
+    // detection on the capture thread ([ear]) takes the Turns.
     private val open: OpenSwitch = OpenSwitch(object : OpenSwitch.Does {
         override fun showOpen() = refresh()
         override fun sendOpen(on: Boolean) { client?.setOpen(on) }
@@ -128,6 +131,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         override fun announce(open: Boolean) = announceOpen(open)
         override fun resetEar() = ear.reset()
         override fun noLink() = cues.play(CuePlayer.Cue.BUZZ)
+        override fun hint(words: String) { Log.i(TAG, "Open: hint: $words"); openNote(words, OpenMode.HINT_MS.toLong()) }
         override fun hearing(on: Boolean) { ear.hearing = on }
     })
 
@@ -148,6 +152,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
             open.tick(quiet = playback?.quiet != false && !speaking && now >= chimeUntil, now)
+            showFill() // the side button's 3 s hold, filling (#729)
             if (open.atOpen) ticker.postDelayed(this, OpenSwitch.TICK_MS)
         }
     }
@@ -164,6 +169,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         refresh()
     }
 
+    /** The side button's 3 s hold at OPEN, filling the talk button from the left (#729). */
+    private lateinit var holdFill: ClipDrawable
     private lateinit var band: TextView // the red OPEN band, with the Channel's name, or PAUSED
     private var tts: TextToSpeech? = null
     private var ttsReady = false // the R1 has a voice installed
@@ -173,12 +180,12 @@ class MainActivity : Activity(), ChannelClient.Events {
     private var noteUntil = 0L
     private val noteOver = Runnable { refresh(wake = false) }
 
-    /** A line under the state word for a few seconds: what open mode just did. */
-    private fun openNote(line: String) {
+    /** A line under the state word for [ms] (5 s, or a tap's hint 3 s): what open mode just did. */
+    private fun openNote(line: String, ms: Long = OPEN_NOTE_MS) {
         noteLine = line
-        noteUntil = SystemClock.elapsedRealtime() + OPEN_NOTE_MS
+        noteUntil = SystemClock.elapsedRealtime() + ms
         ticker.removeCallbacks(noteOver)
-        ticker.postDelayed(noteOver, OPEN_NOTE_MS)
+        ticker.postDelayed(noteOver, ms)
         refresh()
     }
 
@@ -668,10 +675,15 @@ class MainActivity : Activity(), ChannelClient.Events {
             textSize = 22f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
+            // The button, and over it the side button's 3 s hold at OPEN, filling from the left (#729).
+            holdFill = ClipDrawable(GradientDrawable().apply {
+                cornerRadius = 24f
+                setColor(HOLD_FILL)
+            }, Gravity.START, ClipDrawable.HORIZONTAL).apply { level = 0 }
+            background = LayerDrawable(arrayOf(GradientDrawable().apply {
                 cornerRadius = 24f
                 setColor(RadioState.TALK_BUTTON)
-            }
+            }, holdFill))
             stateListAnimator = null // no Material lift and shadow over the orange
             setOnTouchListener { _, e ->
                 when (e.actionMasked) {
@@ -722,7 +734,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         show(RadioState.CONNECTING)
     }
 
-    // The side button sends F9 (tools/r1/magisk-module-ptt). Ignore key repeats.
+    // The side button sends F9 (tools/r1/magisk-module-ptt), and only F9 is the side button. Ignore key repeats.
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_F9) { if (event.repeatCount == 0) pressed(); return true }
         return super.onKeyDown(keyCode, event)
@@ -736,7 +748,11 @@ class MainActivity : Activity(), ChannelClient.Events {
         val dir = when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_DOWN -> +1
             KeyEvent.KEYCODE_DPAD_UP -> -1
-            else -> return super.dispatchKeyEvent(event)
+            else -> {
+                // Which keys reach the radio screen, for checking that only F9 is the side button (#729).
+                Log.d(TAG, "Key ${KeyEvent.keyCodeToString(event.keyCode)} ${if (event.action == KeyEvent.ACTION_DOWN) "down" else "up"}")
+                return super.dispatchKeyEvent(event)
+            }
         }
         if (event.action == KeyEvent.ACTION_DOWN) wheel.step(dir, event.eventTime)?.let { changeChannel(it) }
         return true
@@ -953,8 +969,9 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private fun pressed() {
         if (buttonDown) return
-        // At OPEN the button pauses and resumes, and never talks (#658).
-        if (open.button(SystemClock.elapsedRealtime())) { Log.i(TAG, "Button at OPEN: ${open.machine.state}"); return }
+        // At OPEN the button never talks (#658): held 3 s it pauses or carries on, and sooner it is
+        // a tap, which shows a hint (#729).
+        if (open.down(SystemClock.elapsedRealtime())) { Log.i(TAG, "Button down at OPEN: ${open.machine.state}"); showFill(); return }
         buttonDown = true
         val c = client
         // A press off the Channel: the low double buzz, and NOT CONNECTED while it's held (#114).
@@ -971,6 +988,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     private fun released() {
+        if (open.up(SystemClock.elapsedRealtime())) { Log.i(TAG, "Button up at OPEN: ${open.machine.state}"); showFill(); return }
         if (!buttonDown) return
         buttonDown = false
         waiting = false
@@ -1026,8 +1044,15 @@ class MainActivity : Activity(), ChannelClient.Events {
         band.visibility = if (b != null) View.VISIBLE else View.GONE
         band.setBackgroundColor(if (open.machine.showing) RadioState.TALKING.colour else RadioState.CONNECTING.colour)
         talk.text = open.buttonLabel() ?: "HOLD TO TALK"
+        showFill()
         if (open.machine.showing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /** The talk button fills from the left while the side button's 3 s hold at OPEN goes on (#729). */
+    private fun showFill() {
+        val level = (open.fill(SystemClock.elapsedRealtime()) * 10_000).toInt()
+        if (holdFill.level != level) holdFill.level = level
     }
 
     // ChannelClient.Events, all on the main thread.
@@ -1268,6 +1293,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         const val CHIME_MUTE_MS = 600L // the 330 ms chime, about 240 ms of R1 speaker latency (#90), and a margin
         /** How long open mode's lines stay under the state word (#658). */
         const val OPEN_NOTE_MS = 5_000L
+        /** The 3 s hold's fill over the talk button (#729): white, half see-through, as the phone's. */
+        val HOLD_FILL = 0x80FFFFFF.toInt()
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
 
         const val TAG = "PopsRadio"

@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The R1's OPEN switch (#658): a touch-hold, the side button, and open Turns through the client. */
+/** The R1's OPEN switch (#658, #729): a touch-hold, the side button, and open Turns through the client. */
 class OpenSwitchTest {
     private val did = mutableListOf<String>()
     private var hearing = false
@@ -24,6 +24,7 @@ class OpenSwitchTest {
         override fun announce(open: Boolean) { did += if (open) "chime open" else "chime closed" }
         override fun resetEar() { did += "resetEar" }
         override fun noLink() { did += "buzz" }
+        override fun hint(words: String) { did += "hint $words" }
         override fun hearing(on: Boolean) { hearing = on }
     })
 
@@ -102,7 +103,8 @@ class OpenSwitchTest {
         listening()
         open.speechStarted(10, now)
         took()
-        assertTrue(open.button(now + 10))
+        assertTrue(open.down(now + 10))
+        open.tick(quiet = true, now + 10 + OpenMode.HOLD_MS)
         assertEquals(listOf("stopCapture", "discard", "open false", "showPaused"), took())
         assertTrue(open.granted(now + 50))
         assertEquals(listOf("talkUp"), took()) // nothing kept: just `end`
@@ -121,17 +123,74 @@ class OpenSwitchTest {
         assertFalse(open.denied(now))
     }
 
-    @Test fun theSideButtonPausesAndResumesAndNeverTalks() {
-        assertFalse("at PUSH the button talks", open.button(now))
+    /** The side button held [ms] from [at], with the 100 ms clock running, then let go. */
+    private fun press(at: Long, ms: Long) {
+        assertTrue(open.down(at))
+        var t = at
+        while (t + OpenSwitch.TICK_MS <= at + ms) { t += OpenSwitch.TICK_MS; open.tick(quiet = true, t) }
+        assertTrue(open.up(at + ms))
+    }
+
+    @Test fun atPushTheSideButtonTalks() {
+        assertFalse(open.down(now))
+        assertFalse(open.up(now + 100))
+        assertNull(open.buttonLabel())
+    }
+
+    @Test fun theSideButtonHeld3sPausesAndAgainCarriesOn() {
         listening()
-        assertTrue(open.button(now))
+        assertEquals(OpenSwitch.HOLD_TO_PAUSE, open.buttonLabel())
+        assertTrue(open.down(now))
+        open.tick(quiet = true, now + 2_900)
+        assertEquals("nothing yet, at 2.9 s", emptyList<String>(), took())
+        assertEquals(2_900f / 3_000f, open.fill(now + 2_900), 0.001f)
+        open.tick(quiet = true, now + 3_000)
         assertEquals(listOf("open false", "showPaused"), took())
+        assertEquals(0f, open.fill(now + 3_000), 0f) // done: no more filling
+        assertTrue(open.up(now + 3_500))
+        assertEquals("letting go after the pause is not a tap", emptyList<String>(), took())
         assertEquals("PAUSED", open.band("family"))
-        assertEquals("Carry on", open.buttonLabel())
+        assertEquals(OpenSwitch.HOLD_TO_CARRY_ON, open.buttonLabel())
         assertFalse(hearing)
-        assertTrue(open.button(now + 1_000))
+
+        press(now + 5_000, 3_000)
         assertEquals(listOf("showOpen", "open true"), took())
-        assertEquals("Pause", open.buttonLabel())
+        assertEquals(OpenSwitch.HOLD_TO_PAUSE, open.buttonLabel())
+    }
+
+    @Test fun lettingGoSoonerPausesNothing() {
+        listening()
+        press(now, 2_900)
+        assertEquals(listOf("hint Just talk. Hold for 3 seconds to pause"), took())
+        assertEquals("OPEN · #family", open.band("family"))
+        assertFalse(open.held)
+        open.tick(quiet = true, now + 3_500)
+        assertEquals("the hold let go does nothing later", emptyList<String>(), took())
+    }
+
+    @Test fun aTapAtOpenShowsTheHintAndNeverLinesUp() {
+        listening()
+        open.otherTalking(now) // another Member talking: on the phone, a tap on a Line up Channel would line up
+        took()
+        press(now + 100, 200)
+        assertEquals(listOf("hint Just talk. Hold for 3 seconds to pause"), took())
+        assertFalse(open.machine.inLine)
+    }
+
+    @Test fun aTapWhilePausedShowsThePausedWords() {
+        listening()
+        press(now, 3_000)
+        took()
+        press(now + 4_000, 300)
+        assertEquals(listOf("hint Paused. Hold for 3 seconds to carry on"), took())
+        assertEquals("PAUSED", open.band("family"))
+    }
+
+    @Test fun aTouchOnTheStateWordNeverPauses() {
+        listening()
+        open.hold(now) // the 2 s touch-hold: it closes, it doesn't pause
+        assertFalse(open.atOpen)
+        assertEquals(listOf("open false", "showClosed", "chime closed"), took())
     }
 
     @Test fun anotherHoldClosesWithTheFallingChime() {
@@ -182,8 +241,9 @@ class OpenSwitchTest {
         listening()
         open.linkDown(now)
         took()
-        assertTrue(open.button(now))
+        assertTrue(open.down(now))
         assertEquals(listOf("buzz"), took())
+        assertFalse("a hold off the Channel counts for nothing", open.held)
     }
 
     @Test fun closeAtPushDoesNothing() {
@@ -194,5 +254,6 @@ class OpenSwitchTest {
     @Test fun theWords() {
         assertEquals("Channel open to family. Everyone on this channel can hear you", OpenSwitch.openLine("family"))
         assertEquals(2_000L, OpenSwitch.HOLD_MS)
+        assertEquals("Paused. Hold for 3 seconds to carry on", OpenSwitch.PAUSED_LINE)
     }
 }
