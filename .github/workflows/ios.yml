@@ -560,6 +560,87 @@ jobs:
           if grep -qE "^PopsRadio: Sound: (chirp|busy)$" build/app-hold.log; then echo "A hold or tap made a sound"; exit 1; fi
           [ -s build/pops-radio-hold.png ] || { echo "No screenshot of the hold"; exit 1; }
 
+      # Tap to line up, and your turn in 5 s (#698, RFC 0013 and 0014). The app joins; then
+      # #ios-299 is set to Line up through the admin API, as an Owner or Admin would in the Portal,
+      # and the app shows "Taking turns is now Line up". PUSH: the tone talker talks 12 s, and 6 s
+      # after joining the app taps (0.3 s): `floor` with `line:true`, no busy tone but the in-line
+      # tick, LISTENING with "You're next", and the button IN LINE with "Tap to leave" (screenshot).
+      # The Turn ends: no roger but two chirps, TALKING with "Your turn: hold to talk" and the
+      # seconds (screenshot); with no press, "Missed your turn", and the service ends it with
+      # `silence`, as Bob, a scripted Member watching the Line, sees. Then OPEN: a tap during the
+      # tone talker's Turn lines up, and its turn shows "Your turn: go ahead". The Channel goes back
+      # to Break in for the checks after.
+      - name: Tap to line up, and your turn in 5 s
+        shell: bash
+        run: |
+          admin() { curl -s -o build/admin.json -w '%{http_code}' -X "$1" -H 'Content-Type: application/json' \
+            --data "$3" "$POPSRADIO_LIVE_BASE/admin$2?token=$POPSRADIO_LIVE_TOKEN"; }
+          # Waits up to $3 s for a line in the app's log.
+          seen() { for i in $(seq 1 $((2 * $3))); do grep -qF "$2" "$1" && return 0; sleep 0.5; done; echo "Not seen in $1: $2"; return 1; }
+          tone() { BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
+            node ../service/test/tone-talker.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Tone --seconds "$1"; }
+          watch() { BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN node ci/watch-line.mjs "$POPSRADIO_LIVE_CHANNEL" Bob Pop 1 60; }
+          launch() { # the log, then any more SIMCTL_CHILD_ settings as NAME=value
+            local log=$1; shift
+            xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+            env "$@" SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+              SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+              SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+              SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+              xcrun simctl launch --stderr="$PWD/$log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          }
+          turns() {
+            ref=$(curl -s "$POPSRADIO_LIVE_BASE/admin/channels?token=$POPSRADIO_LIVE_TOKEN" \
+              | jq -r --arg n "$POPSRADIO_LIVE_CHANNEL" '.list[] | select(.name == $n) | .ref')
+            status=$(admin PATCH "/channels/$ref" "{\"turns\":\"$1\"}")
+            [ "$status" = 200 ] || { cat build/admin.json; echo "couldn't set #$POPSRADIO_LIVE_CHANNEL to $1: HTTP $status"; return 1; }
+          }
+          show() { echo "--- $1"; grep -E "PopsRadio: (Line|Button|Sound|Screen|Taking|Countdown|test|Open)" "$1" || true; }
+
+          # PUSH.
+          watch > build/watch-line.log 2>&1 &
+          watcher=$!
+          launch build/app-line.log SIMCTL_CHILD_POPSRADIO_TEST_PRESSES=6:0.3
+          seen build/app-line.log "PopsRadio: test: a press 6.0 s after joining" 60
+          turns line-up
+          seen build/app-line.log "PopsRadio: Taking turns is now Line up" 5 || { show build/app-line.log; exit 1; }
+          tone 12 > build/tone-talker-line.log 2>&1 &
+          seen build/app-line.log "PopsRadio: Line: You're next" 20 || { show build/app-line.log; exit 1; }
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-in-line.png
+          seen build/app-line.log "PopsRadio: Line: Your turn: hold to talk" 30 || { show build/app-line.log; exit 1; }
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-your-turn.png
+          seen build/app-line.log "PopsRadio: Line: Missed your turn" 10 || { show build/app-line.log; exit 1; }
+          wait $watcher || true
+          show build/app-line.log
+          echo "--- Bob"; cat build/watch-line.log
+          app() { grep -qF "$1" build/app-line.log; }
+          app "PopsRadio: Button: IN LINE" || { echo "The talk button didn't read IN LINE"; exit 1; }
+          app "PopsRadio: Sound: in-line" || { echo "No in-line tick"; exit 1; }
+          app "PopsRadio: Sound: chirp-twice" || { echo "No two chirps for your turn"; exit 1; }
+          app "PopsRadio: Sound: busy" && { echo "The busy tone played in the Line"; exit 1; }
+          app "PopsRadio: Sound: roger" && { echo "The roger played before your turn"; exit 1; }
+          app "PopsRadio: Countdown: TALKING " || { echo "No seconds for your turn"; exit 1; }
+          grep -q "^Bob heard line: Pop$" build/watch-line.log || { echo "Bob didn't see Pop in the Line"; exit 1; }
+          grep -q "^Bob heard Pop end (silence)$" build/watch-line.log || { echo "Pop's missed turn didn't end with silence"; exit 1; }
+
+          # OPEN: the app goes open 2 s after joining, and taps 7 s after joining, during the tone.
+          watch > build/watch-line-open.log 2>&1 &
+          watcher=$!
+          launch build/app-line-open.log SIMCTL_CHILD_POPSRADIO_TEST_OPEN=2:0 SIMCTL_CHILD_POPSRADIO_TEST_PRESSES=7:0.3
+          seen build/app-line-open.log "PopsRadio: test: a press 7.0 s after joining" 60
+          tone 12 > build/tone-talker-line-open.log 2>&1 &
+          seen build/app-line-open.log "PopsRadio: Line: tapped in, open" 20 || { show build/app-line-open.log; exit 1; }
+          seen build/app-line-open.log "PopsRadio: Line: You're next" 10 || { show build/app-line-open.log; exit 1; }
+          seen build/app-line-open.log "PopsRadio: Line: Your turn: go ahead" 30 || { show build/app-line-open.log; exit 1; }
+          wait $watcher || true
+          show build/app-line-open.log
+          echo "--- Bob"; cat build/watch-line-open.log
+          grep -qF "PopsRadio: Sound: chirp-twice" build/app-line-open.log || { echo "No two chirps for an open Radio's turn"; exit 1; }
+          grep -q "^Bob heard line: Pop$" build/watch-line-open.log || { echo "Bob didn't see open Pop in the Line"; exit 1; }
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          turns break-in
+          [ -s build/pops-radio-in-line.png ] && [ -s build/pops-radio-your-turn.png ] || { echo "No screenshots of the Line"; exit 1; }
+
       # Every screen state (#302), each with RadioState's colour and word: the debug build's
       # POPSRADIO_TEST_STATE shows one in place of the real one, on the Channel with Nana on.
       # Then LISTENING again at the largest text size: the names follow Dynamic Type, and the
@@ -833,6 +914,14 @@ jobs:
             ios/build/app-hold.log
             ios/build/watch-open.log
             ios/build/watch-open-leave.log
+            ios/build/pops-radio-in-line.png
+            ios/build/pops-radio-your-turn.png
+            ios/build/app-line.log
+            ios/build/app-line-open.log
+            ios/build/watch-line.log
+            ios/build/watch-line-open.log
+            ios/build/tone-talker-line.log
+            ios/build/tone-talker-line-open.log
             ios/build/recorder-open.log
             ios/build/recordings-open/
             ios/build/app-note.log
