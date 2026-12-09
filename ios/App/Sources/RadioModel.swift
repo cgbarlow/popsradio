@@ -133,6 +133,7 @@ final class RadioModel: ObservableObject {
         route = loaded.isComplete ? .byName : .channels
         crowdOpen = testCrowd?.open ?? false
         pairing.onPaired = { [weak self] _ in self?.channelsController?.paired() }
+        if testCrowd != nil { refresh() } // shown from the start, in the front or not
     }
 
     /// The Channel's name to show.
@@ -198,14 +199,13 @@ final class RadioModel: ObservableObject {
 
     /// The PUSH / OPEN switch by the talk button (docs/client-behaviour.md, "Open mode").
     func setOpen(_ on: Bool) {
-        guard let talkController else {
-            if testCrowd != nil {
-                AppLog.line("Open: switch to \(on ? "OPEN" : "PUSH") (crowd)")
-                crowdOpen = on
-                refresh()
-            }
-            return
+        // The crowded screen's switch moves by itself: no service is there to answer `open`.
+        if testCrowd != nil {
+            AppLog.line("Open: switch to \(on ? "OPEN" : "PUSH") (crowd)")
+            crowdOpen = on
+            return refresh()
         }
+        guard let talkController else { return }
         if on && testTurn == nil { MicrophoneCapture.askForPermission() }
         AppLog.line("Open: switch to \(on ? "OPEN" : "PUSH")")
         talkController.switchTo(open: on)
@@ -537,8 +537,8 @@ final class RadioModel: ObservableObject {
         // This iPhone open (#661): the switch, the red band, PAUSED.
         let open = talkController?.open
         openSwitch = talkController?.switchedOpen ?? false
-        if testCrowd != nil, talkController == nil { openSwitch = crowdOpen }
-        let band = open?.showing ?? (testCrowd != nil && crowdOpen)
+        var band = open?.showing ?? false
+        if testCrowd != nil { openSwitch = crowdOpen; band = crowdOpen }
         if band != openBand { AppLog.line(band ? "Open: band OPEN #\(channel)" : "Open: band gone") }
         openBand = band
         openPaused = open?.state == .paused

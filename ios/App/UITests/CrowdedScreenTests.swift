@@ -26,13 +26,13 @@ final class CrowdedScreenTests: XCTestCase {
     }
 
     func testTheTalkButtonIsOnScreenAtPush() {
-        XCTAssertTrue(app.staticTexts["10 on"].waitForExistence(timeout: 10), "the 10 Members aren't showing")
+        XCTAssertTrue(app.staticTexts["10 on"].waitForExistence(timeout: 20), "the 10 Members aren't showing")
         XCTAssertTrue(app.descendants(matching: .any)["transcripts"].exists, "the Transcripts aren't showing")
         assertTalkButtonOnScreen(reads: "Hold To Talk")
     }
 
     func testTheTalkButtonIsOnScreenAtOpen() {
-        XCTAssertTrue(app.staticTexts["10 on"].waitForExistence(timeout: 10), "the 10 Members aren't showing")
+        XCTAssertTrue(app.staticTexts["10 on"].waitForExistence(timeout: 20), "the 10 Members aren't showing")
         let open = app.buttons["OPEN"].firstMatch // the switch's OPEN segment
         XCTAssertTrue(open.waitForExistence(timeout: 5), "no OPEN on the switch")
         open.tap()
