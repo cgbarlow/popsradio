@@ -49,6 +49,25 @@ final class PlaybackSoundsTests: XCTestCase {
         XCTAssertEqual(played, [.kerchunk, .roger])
     }
 
+    /// First in the Line, your turn's two chirps follow the `end`: that Turn has no roger (#698).
+    func testNoRogerForTheTurnBeforeYourTurn() throws {
+        try playback.start()
+        for seq: UInt16 in 0..<3 { playback.heard(frame(seq: seq, sample: 100)) }
+        playback.heard(.end(who: 1, reason: .end), skipRoger: true)
+        let heard = output.pull(steps: 30)
+        XCTAssertEqual(played, [.kerchunk], "no roger")
+        XCTAssertTrue(heard.suffix(20 * step).allSatisfy { $0 == 0 }, "and no tail")
+        // The next Turn has its roger again.
+        playback.heard(.talking(who: 1))
+        for seq: UInt16 in 0..<3 {
+            playback.heard(Frame(header: FrameHeader(codec: .pcm16, sender: 1, spurt: 1, seq: seq),
+                                 payload: frame(seq: seq, sample: 100).payload))
+        }
+        playback.heard(.end(who: 1, reason: .end))
+        _ = output.pull(steps: 30)
+        XCTAssertEqual(played, [.kerchunk, .kerchunk, .roger])
+    }
+
     func testNoRogerUntilTheTurnHasPlayedOut() throws {
         try playback.start()
         for seq: UInt16 in 0..<5 { playback.heard(frame(seq: seq, sample: 100)) }

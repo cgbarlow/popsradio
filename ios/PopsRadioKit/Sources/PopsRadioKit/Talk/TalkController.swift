@@ -61,6 +61,8 @@ public final class TalkController {
     /// the chirp isn't sent in the Turn: its 60 ms, and the loudspeaker's latency after (the R1
     /// measured 240 ms, #90). To be measured on an iPhone.
     public static let chirpMuteSamples = RadioSound.rate * 340 / 1000
+    /// The same for your turn's two chirps: the second ends 180 ms later than one would.
+    public static let chirpTwiceMuteSamples = chirpMuteSamples + RadioSound.rate * 180 / 1000
 
     public private(set) var floor = Floor()
 
@@ -68,8 +70,49 @@ public final class TalkController {
     /// and carries on (RFC 0014, #730), and speech takes open Turns. The Floor still hears the service's Floor messages.
     public private(set) var open = OpenMode()
 
+    /// The Channel's Taking turns and its Line, and your turn from it (RFC 0013 and 0014, #698).
+    public private(set) var line = TheLine()
+
     /// The PUSH / OPEN switch is at OPEN.
     public var switchedOpen: Bool { open.switchOn }
+
+    /// Waiting in the Line, PUSH or open: the talk button reads IN LINE, with "Tap to leave".
+    public var inLine: Bool { floor.state == .inLine || open.inLine }
+
+    /// First in the Line: skip the roger of the Turn that ends, so your turn's chirps are heard
+    /// clearly. Ask it as the `end` comes in, after `heard(_:)` has had it.
+    public var skipsRoger: Bool { (floor.state == .inLine && floor.next) || open.next }
+
+    /// Granted from the Line and not yet talking: the window is open.
+    public var awaitingYourTurn: Bool { floor.state == .yourTurn || open.yourTurn }
+
+    /// The seconds left in the your-turn window, for the figures beside TALKING, or nil.
+    public var yourTurnSeconds: Int? {
+        guard awaitingYourTurn else { return nil }
+        let left = line.windowSeconds(at: now())
+        return left > 0 ? left : nil
+    }
+
+    /// The Line's line on the screen now (docs/client-behaviour.md, "Taking turns"), naming Members
+    /// by `name`: your turn's "Your turn: hold to talk" (PUSH) or "Your turn: go ahead" (OPEN);
+    /// "Missed your turn" for 5 s; a waiter's "You're next" or "You're 2nd in line"; the Talker's
+    /// "Bob is waiting"; or anyone else's "Next: Bob, Cat". Nil with nothing to say.
+    public func lineShown(name: (UInt16) -> String?) -> String? {
+        if floor.state == .yourTurn { return TheLine.yourTurnPush }
+        if open.yourTurn { return TheLine.yourTurnOpen }
+        if let missed = line.missedLine(at: now()) { return missed }
+        if inLine { return line.placeLine }
+        if screen == .talking { return line.waitingLine(name: name) }
+        return line.nextLine(name: name)
+    }
+
+    /// "Taking turns is now Line up" (or "Break in") for 5 s after the setting changed, or nil.
+    public var turnsNotice: String? { line.noticeLine(at: now()) }
+
+    /// Something on the screen goes by itself, or open mode keeps time: call `tick()` every 100 ms.
+    public var needsTick: Bool {
+        open.switchOn || open.state != .closed || floor.state == .yourTurn || line.timed(at: now())
+    }
 
     /// How far a 3 s hold of the talk button has filled, 0 to 1, or nil with none under way.
     public var holdFill: Double? { open.holdFill(at: nowMs) }
@@ -80,13 +123,14 @@ public final class TalkController {
     /// The Floor's screen, or nil for the Channel's own (READY, CONNECTING and the rest). An open
     /// Turn shows TALKING in red, as a pressed one does.
     public var screen: TalkScreen? {
-        if open.state == .talking { return .talking }
+        // Granted from the Line, open, and not yet talking: TALKING with "Your turn: go ahead".
+        if open.state == .talking || open.yourTurn { return .talking }
         switch floor.state {
         case .requesting: return .waiting
-        case .talking: return .talking
+        case .talking, .yourTurn: return .talking // your turn: TALKING, "Your turn: hold to talk"
         case .wait: return .wait
         case .noLink: return floor.held ? .notConnected : nil
-        case .ready, .listening: return nil
+        case .ready, .listening, .inLine: return nil // in the Line: LISTENING, with its place
         }
     }
 
@@ -203,8 +247,13 @@ public final class TalkController {
         release()
     }
 
-    /// The clock, for open mode: call it at least every 100 ms while the switch is at OPEN.
+    /// The clock, for open mode and your turn's window: call it at least every 100 ms while
+    /// `needsTick`. The window passing sends nothing: the service's `end` is the rule.
     public func tick() {
+        if awaitingYourTurn && line.windowSeconds(at: now()) == 0 {
+            if floor.state == .yourTurn { handle(.windowPassed) }
+            if open.yourTurn { handleOpen(.windowPassed) }
+        }
         if open.switchOn || open.state != .closed { handleOpen(.tick) }
     }
 
@@ -214,13 +263,22 @@ public final class TalkController {
 
     /// On the Channel, or off it.
     public func linkChanged(up: Bool) {
-        if !up { forgetTurn() }
+        if !up {
+            forgetTurn()
+            line.linkDown()
+        }
         handle(up ? .linkUp : .linkDown)
         handleOpen(up ? .linkUp : .linkDown)
     }
 
     /// A message from the service (`ChannelSession.onMessage`).
     public func heard(_ message: ServiceMessage) {
+        let changed = line.heard(message, at: now())
+        if changed.contains(.mode) {
+            floor.setLineUp(line.turns == .lineUp)
+            open.setLineUp(line.turns == .lineUp)
+        }
+        if changed.contains(.notice) { onLog?("Taking turns: \(line.turns.words)") }
         switch message {
         case .joined(let j):
             onLog?("Sending \(Self.describe(sendCodec))")
@@ -230,9 +288,15 @@ public final class TalkController {
                 handle(.otherTalking)
                 handleOpen(.otherTalking)
             }
+            placeInLine()
         case .granted:
-            handle(.granted)
-            handleOpen(.granted)
+            // With `within`, a Turn from the Line: your turn.
+            let yours = line.grantIsYourTurn
+            handle(yours ? .yourTurn : .granted)
+            handleOpen(yours ? .yourTurn : .granted)
+        case .line, .turns:
+            if changed.contains(.line) { placeInLine() }
+            onChange?()
         case .denied:
             handle(.denied)
             handleOpen(.denied)
@@ -250,9 +314,16 @@ public final class TalkController {
         }
     }
 
+    /// This Radio's place in the Line, after a `line` or `joined`, to the button's machines.
+    private func placeInLine() {
+        handle(line.floorEvent)
+        handleOpen(line.openEvent)
+    }
+
     // MARK: - A Turn's own steps, pressed or open
 
-    private func beginTurn() {
+    /// Sends `floor`: with `line:true` for a press or tap that may wait in the Line.
+    private func beginTurn(line: Bool = false) {
         spurt = FrameHeader.spurt(after: spurt)
         seq = 0
         sent = 0
@@ -261,7 +332,7 @@ public final class TalkController {
         forgetTurn()
         startEncoder()
         onTurnStarted?()
-        sink.send(.floor)
+        sink.send(line ? .floorLine : .floor)
     }
 
     private func flushPreRoll() {
@@ -291,6 +362,8 @@ public final class TalkController {
         let before = open
         let acts = open.handle(event, at: nowMs)
         var backToPush = false
+        if open.inLine && !before.inLine { onLog?("Line: tapped in, open") }
+        if before.inLine && !open.inLine && acts.contains(.sendEnd) { onLog?("Line: leaving, open") }
         for action in acts.inOrder {
             switch action {
             case .sendOpenOn:
@@ -299,8 +372,14 @@ public final class TalkController {
             case .sendOpenOff:
                 sink.send(.open(on: false))
                 onLog?("Open mode: sent open off")
-            case .sendFloor: beginTurn()
+            case .sendFloor: beginTurn(line: acts.contains(.floorLine))
+            case .floorLine: break // with `sendFloor`
+            case .inLineTone: onSound?(.inLine)
+            case .chirpTwice: onSound?(.chirpTwice) // half duplex: it hears nothing until `played()`
+            case .busy: onSound?(.busy)
+            case .missedTurn: missedTurn()
             case .startCapture:
+                if encoder == nil { startEncoder() } // a Turn from the Line starts afresh
                 openCapturing = true
                 // The Frames from before the speech was sure, this one the last of them.
                 for pcm in ring.suffix(startedPreRoll) { takeOpen(pcm) }
@@ -381,12 +460,26 @@ public final class TalkController {
         }
     }
 
+    /// Your turn passed with no start: "Missed your turn" for 5 s, with no sound.
+    private func missedTurn() {
+        line.missed(at: now())
+        onLog?("Line: \(TheLine.missedWords)")
+    }
+
     private func handle(_ event: Floor.Event) {
         if event == .down { pressedAt = now() }
-        for action in floor.handle(event).inOrder {
+        let before = floor.state
+        let acts = floor.handle(event)
+        if floor.state == .inLine && before != .inLine { onLog?("Line: pressed in") }
+        if before == .inLine && event == .down { onLog?("Line: leaving") }
+        for action in acts.inOrder {
             switch action {
-            case .sendFloor: beginTurn()
-            case .startCapture: startCapture()
+            case .sendFloor: beginTurn(line: acts.contains(.floorLine))
+            case .floorLine: break // with `sendFloor`
+            case .missedTurn: missedTurn()
+            case .startCapture:
+                if encoder == nil { startEncoder() } // a Turn from the Line starts afresh
+                startCapture()
             case .stopCapture: stopCapture()
             case .flushPreRoll: flushPreRoll()
             case .discardPreRoll: discardPreRoll()
@@ -396,6 +489,7 @@ public final class TalkController {
                       let onSound else { break }
                 // A chirp that plays mustn't be heard in the Turn.
                 if sound == .chirp { muteLeft = Self.chirpMuteSamples }
+                if sound == .chirpTwice { muteLeft = Self.chirpTwiceMuteSamples }
                 onSound(sound)
             }
         }

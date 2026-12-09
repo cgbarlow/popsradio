@@ -39,6 +39,37 @@ public struct Member: Hashable, Sendable, Codable {
     }
 }
 
+/// A Channel's Taking turns (RFC 0013; docs/protocol.md, "Taking Turns"): how its Floor is shared
+/// when two want it. Only an Owner or Admin changes it, in the Portal; every Radio shows it read only.
+public enum TakingTurns: String, Hashable, Sendable {
+    /// The default: a pressed button ends an open Turn, and a press during any other Turn gets the busy tone.
+    case breakIn = "break-in"
+    /// A tap while someone else talks joins the Line.
+    case lineUp = "line-up"
+
+    /// `"line-up"` is Line up; any other value, or none, is Break in, as the spec says.
+    public init(wire: String?) {
+        self = wire == "line-up" ? .lineUp : .breakIn
+    }
+
+    /// "Break in" or "Line up", as people read it.
+    public var words: String {
+        switch self {
+        case .breakIn: return "Break in"
+        case .lineUp: return "Line up"
+        }
+    }
+
+    /// The settings' line (docs/client-behaviour.md, "Settings"): "Taking turns: Line up".
+    public var settingsLine: String { "Taking turns: \(words)" }
+
+    /// Under it: who changes it, and where.
+    public static let settingsNote = "An Owner or Admin can change this in the Portal"
+
+    /// For 5 s after a `turns` changes it, with no sound: "Taking turns is now Line up".
+    public var changedLine: String { "Taking turns is now \(words)" }
+}
+
 /// `joined`: sent straight after the Radio connects.
 public struct Joined: Hashable, Sendable {
     /// The connection's version, or nil if it wasn't an integer.
@@ -55,14 +86,21 @@ public struct Joined: Hashable, Sendable {
     public var limit: Int?
     /// The Channel's mode: true for Private, false for Transcribe.
     public var isPrivate: Bool
+    /// The Channel's Taking turns (RFC 0013): Break in when the service doesn't say.
+    public var turns: TakingTurns
+    /// The sender ids in the Line, first first, read only on a Line up Channel: empty otherwise.
+    public var line: [UInt16]
 
-    public init(v: Int?, you: UInt16?, members: [Member], talking: UInt16?, limit: Int? = nil, isPrivate: Bool) {
+    public init(v: Int?, you: UInt16?, members: [Member], talking: UInt16?, limit: Int? = nil, isPrivate: Bool,
+                turns: TakingTurns = .breakIn, line: [UInt16] = []) {
         self.v = v
         self.you = you
         self.members = members
         self.talking = talking
         self.limit = talking == nil ? nil : limit
         self.isPrivate = isPrivate
+        self.turns = turns
+        self.line = turns == .lineUp ? line : []
     }
 }
 
@@ -232,8 +270,9 @@ public enum ServiceMessage: Hashable, Sendable {
     /// A Member came on the Channel (`present`) or went off it.
     case member(Member, present: Bool)
     /// The Floor is this Radio's, until its Turn ends at its limit in `limit` ms, or nil from an
-    /// older service that doesn't say (docs/protocol.md, "The Countdown").
-    case granted(limit: Int? = nil)
+    /// older service that doesn't say (docs/protocol.md, "The Countdown"). `within`: a Turn from the
+    /// Line (RFC 0014), whose first Frame the service must get within that many ms, or nil.
+    case granted(limit: Int? = nil, within: Int? = nil)
     /// Someone else, `who`, holds the Floor.
     case denied(who: UInt16)
     /// A Turn has started: `who` is the Talker, until the Turn ends at its limit in `limit` ms,
@@ -260,6 +299,10 @@ public enum ServiceMessage: Hashable, Sendable {
     /// `who` went open (`on`) or stopped being open (RFC 0012). For this Radio's own sender id,
     /// it is the receipt for its own `open`.
     case open(who: UInt16, on: Bool)
+    /// The Channel's Taking turns changed (RFC 0013): an Owner or Admin changed it in the Portal.
+    case turns(TakingTurns)
+    /// The Line now, first first (RFC 0013): empty when it has emptied.
+    case line([UInt16])
     case pong
     /// Not a message this Radio acts on.
     case ignored(Ignored)
@@ -297,6 +340,8 @@ public enum ServiceMessage: Hashable, Sendable {
         case .replay: return "replay"
         case .elsewhere: return "elsewhere"
         case .open: return "open"
+        case .turns: return "turns"
+        case .line: return "line"
         case .pong: return "pong"
         case .ignored: return nil
         }
@@ -314,6 +359,9 @@ public enum ServiceMessage: Hashable, Sendable {
 public enum RadioMessage: Hashable, Sendable {
     /// The talk button went down.
     case floor
+    /// A press or tap that may wait in the Line (RFC 0013 and 0014; docs/protocol.md, "The Line"):
+    /// `{"t":"floor","line":true}`. Never for what an open Radio's microphone heard.
+    case floorLine
     /// The talk button came up, after the last audio Frame has been sent.
     case end
     /// The Member flipped the Channel's mode: `on` is Private, off is Transcribe.
@@ -331,6 +379,7 @@ public enum RadioMessage: Hashable, Sendable {
     public var text: String {
         switch self {
         case .floor: return #"{"t":"floor"}"#
+        case .floorLine: return #"{"t":"floor","line":true}"#
         case .end: return #"{"t":"end"}"#
         case .privateMode(let on): return #"{"t":"private","on":\#(on)}"#
         case .ping: return #"{"t":"ping"}"#
@@ -364,7 +413,7 @@ private struct TypeOnly: Decodable {
 
 private enum Key: String, CodingKey {
     case t, v, you, members, talking, `private`, id, name, present, who, reason, spurt, text, at, list, on, resumes,
-         frames, ended, ref, event, turn, quiet, note, limit
+         frames, ended, ref, event, turn, quiet, note, limit, within, turns, line, mode, order
 }
 
 /// The longest `limit` that is one: a day, as core/turns.h's PR_TURNS_LIMIT_MAX_MS. Anything
@@ -382,8 +431,14 @@ extension ServiceMessage: Codable {
         let c = try decoder.container(keyedBy: Key.self)
         let t = try c.decode(String.self, forKey: .t)
         func who() throws -> UInt16 { try c.decode(UInt16.self, forKey: .who) }
-        func limit() -> Int? {
-            (try? c.decode(Int.self, forKey: .limit)).flatMap { (0...limitMaxMilliseconds).contains($0) ? $0 : nil }
+        /// A whole number of milliseconds from 0 to a day, or nil: never makes the message unreadable.
+        func milliseconds(_ key: Key) -> Int? {
+            (try? c.decode(Int.self, forKey: key)).flatMap { (0...limitMaxMilliseconds).contains($0) ? $0 : nil }
+        }
+        func limit() -> Int? { milliseconds(.limit) }
+        /// Sender ids, in order: an entry that isn't one is skipped.
+        func ids(_ key: Key) throws -> [UInt16] {
+            try c.decode([Lossy<UInt16>].self, forKey: key).compactMap(\.value)
         }
         switch t {
         case "joined":
@@ -393,11 +448,13 @@ extension ServiceMessage: Codable {
                 members: (try? c.decode([Lossy<Member>].self, forKey: .members))?.compactMap(\.value) ?? [],
                 talking: try? c.decode(UInt16.self, forKey: .talking),
                 limit: limit(),
-                isPrivate: (try? c.decode(Bool.self, forKey: .private)) ?? false))
+                isPrivate: (try? c.decode(Bool.self, forKey: .private)) ?? false,
+                turns: TakingTurns(wire: try? c.decode(String.self, forKey: .turns)),
+                line: (try? ids(.line)) ?? []))
         case "member":
             self = .member(try Member(from: decoder), present: try c.decode(Bool.self, forKey: .present))
         case "granted":
-            self = .granted(limit: limit())
+            self = .granted(limit: limit(), within: milliseconds(.within))
         case "denied":
             self = .denied(who: try who())
         case "talking":
@@ -444,6 +501,12 @@ extension ServiceMessage: Codable {
                 quiet: try? c.decode(Bool.self, forKey: .quiet)))
         case "open":
             self = .open(who: try who(), on: try c.decode(Bool.self, forKey: .on))
+        case "turns":
+            // Any `mode` but "line-up", or none, is Break in.
+            self = .turns(TakingTurns(wire: try? c.decode(String.self, forKey: .mode)))
+        case "line":
+            // Needs `order` as an array.
+            self = .line(try ids(.order))
         case "pong":
             self = .pong
         default:
@@ -465,13 +528,16 @@ extension ServiceMessage: Codable {
             try c.encode(j.talking, forKey: .talking) // null for nobody, as the spec shows
             try c.encodeIfPresent(j.limit, forKey: .limit)
             try c.encode(j.isPrivate, forKey: .private)
+            try c.encode(j.turns.rawValue, forKey: .turns)
+            if j.turns == .lineUp { try c.encode(j.line, forKey: .line) }
         case .member(let m, let present):
             try m.encode(to: encoder)
             try c.encode(present, forKey: .present)
         case .denied(let who):
             try c.encode(who, forKey: .who)
-        case .granted(let limit):
+        case .granted(let limit, let within):
             try c.encodeIfPresent(limit, forKey: .limit)
+            try c.encodeIfPresent(within, forKey: .within)
         case .talking(let who, let limit):
             try c.encode(who, forKey: .who)
             try c.encodeIfPresent(limit, forKey: .limit)
@@ -512,6 +578,10 @@ extension ServiceMessage: Codable {
         case .open(let who, let on):
             try c.encode(who, forKey: .who)
             try c.encode(on, forKey: .on)
+        case .turns(let mode):
+            try c.encode(mode.rawValue, forKey: .mode)
+        case .line(let order):
+            try c.encode(order, forKey: .order)
         case .channels, .pong, .ignored:
             break
         }
@@ -523,7 +593,7 @@ extension RadioMessage: Decodable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
         switch try c.decode(String.self, forKey: .t) {
-        case "floor": self = .floor
+        case "floor": self = (try? c.decode(Bool.self, forKey: .line)) == true ? .floorLine : .floor
         case "end": self = .end
         case "private": self = .privateMode(on: try c.decode(Bool.self, forKey: .on))
         case "ping": self = .ping

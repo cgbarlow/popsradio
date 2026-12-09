@@ -46,6 +46,9 @@ public final class Playback {
     /// How much of the roger has gone out; all of it, when none is playing. Apart from `sound`,
     /// so the audio thread never lets go of an array, and a roger never cuts off a busy tone.
     private var rogerAt = Int.max
+    /// The Talker whose Turn ends with no roger: this Radio was first in the Line as it ended, and
+    /// its two chirps follow (RFC 0014, #698). Under the lock.
+    private var noRogerFor: UInt16?
     /// How much of the kerchunk has gone out; all of it, when none is playing.
     private var kerchunkAt = Int.max
     /// A Turn's first step, held back while its kerchunk plays.
@@ -88,10 +91,12 @@ public final class Playback {
         playout.onTurnFinished = { [unowned self] report in
             var r = report
             r.underruns = underrunCount - underrunsAtTurnStart
-            if turnSounds { rogerAt = 0 }
+            let beep = turnSounds && noRogerFor != report.sender
+            if noRogerFor == report.sender { noRogerFor = nil }
+            if beep { rogerAt = 0 }
             deliver { [weak self] in
                 self?.onTurnFinished?(r)
-                if turnSounds { self?.onSound?(.roger) }
+                if beep { self?.onSound?(.roger) }
             }
         }
     }
@@ -107,7 +112,7 @@ public final class Playback {
     public func stop() {
         output.stop()
         reset()
-        withLock { sound = []; soundAt = 0; rogerAt = Int.max }
+        withLock { sound = []; soundAt = 0; rogerAt = Int.max; noRogerFor = nil }
     }
 
     /// Plays one of the Radio's sounds from the next buffer, over any Turn playing, in place of
@@ -135,6 +140,7 @@ public final class Playback {
             kerchunkAt = Int.max
             holding = false
             turnStarting = false
+            noRogerFor = nil
         }
         setTalker(nil)
     }
@@ -150,14 +156,20 @@ public final class Playback {
 
     /// A message from the service, as `ChannelSession.onMessage` gives it. `end` ends its
     /// Talker's Turn; `joined` means the Radio is on the Channel again, and a Turn heard
-    /// before the drop won't get its `end`.
-    public func heard(_ message: ServiceMessage) {
+    /// before the drop won't get its `end`. `skipRoger` on an `end`: this Radio is first in the
+    /// Line (`TalkController.skipsRoger`), so that Turn plays out with no roger beep, and your
+    /// turn's two chirps are heard clearly.
+    public func heard(_ message: ServiceMessage, skipRoger: Bool = false) {
+        if skipRoger, case .end(let who, _) = message { withLock { noRogerFor = who } }
         switch message {
         case .joined:
             reset()
         case .talking(let who, _):
             heardFrames.talking(sender: who)
-            withLock { playout.talking(sender: who) }
+            withLock {
+                if noRogerFor == who { noRogerFor = nil } // the skipped Turn had no Frames to play out
+                playout.talking(sender: who)
+            }
         case .end(let who, _):
             withLock { playout.end(sender: who) }
             if talker == who { setTalker(nil) }

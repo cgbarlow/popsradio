@@ -47,8 +47,17 @@ final class RadioModel: ObservableObject {
     /// who is heard, in PopsRadioKit's one place for it.
     @Published private(set) var state: RadioState = .connecting
     /// The Turn's countdown from 10 s left (#697): the figures beside TALKING, or LISTENING's
-    /// "Pop · 8 s left". Never a sound.
+    /// "Pop · 8 s left". Never a sound. In your turn from the Line, the window's seconds (#698).
     @Published private(set) var countdown: Countdown.Shown?
+    /// The Line's line (#698): "You're next", "Next: Bob, Cat", "Bob is waiting", "Your turn: hold
+    /// to talk", "Missed your turn", or nil.
+    @Published private(set) var lineLine: String?
+    /// "Taking turns is now Line up" for 5 s after the setting changed, or nil.
+    @Published private(set) var turnsNotice: String?
+    /// Waiting in the Line: the talk button reads IN LINE, with "Tap to leave".
+    @Published private(set) var inLine = false
+    /// The Channel's Taking turns, for the settings, read only.
+    @Published private(set) var takingTurns: TakingTurns = .breakIn
     /// A paired iPhone's Channels in the Portal's order, and the one it's on (#308).
     @Published private(set) var channels: [ListedChannel] = []
     @Published private(set) var current: ListedChannel?
@@ -90,7 +99,7 @@ final class RadioModel: ObservableObject {
     private let speech = OpenSpeech()
     /// Counts what `openSaid` has shown, so only the latest is taken away.
     private var openSaidCount = 0
-    /// Open mode's clock, every 100 ms while the switch is at OPEN.
+    /// Open mode's and the Line's clock, every 100 ms while the switch is at OPEN or a line goes by itself.
     private var openTicker: Timer?
     private lazy var playback: Playback = makePlayback()
     private lazy var transcriptsController: TranscriptsController = makeTranscripts()
@@ -231,11 +240,16 @@ final class RadioModel: ObservableObject {
         }
     }
 
-    /// Ticks open mode's clock while the switch is at OPEN, and stops when it isn't.
+    /// Ticks open mode's clock while the switch is at OPEN, and the Line's while one of its lines
+    /// goes by itself (your turn's window, "Missed your turn", the setting's change), and stops when
+    /// neither is.
     private func keepOpenTicking(_ on: Bool) {
         if on, openTicker == nil {
             openTicker = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.talkController?.tick() }
+                MainActor.assumeIsolated {
+                    self?.talkController?.tick()
+                    self?.showLine()
+                }
             }
         } else if !on, let t = openTicker {
             t.invalidate()
@@ -322,8 +336,18 @@ final class RadioModel: ObservableObject {
         t.onLog = { NSLog("PopsRadio: %@", $0) }
         t.onOpen = { [weak self] action in MainActor.assumeIsolated { self?.openTold(action) } }
         // The chirp, the busy tone and the buzz (#302), mixed over whatever plays. Under Apple's
-        // Push to Talk (#310), `soundsUnderPushToTalk` will skip the chirp.
-        t.onSound = { [weak self] sound in MainActor.assumeIsolated { self?.playback.play(sound) } }
+        // Push to Talk (#310), `soundsUnderPushToTalk` will skip the chirp. The Line's tick and
+        // your turn's two chirps too (#698): once they have played, an open Radio hears again.
+        t.onSound = { [weak self] sound in
+            MainActor.assumeIsolated {
+                self?.playback.play(sound)
+                if sound == .chirpTwice {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        MainActor.assumeIsolated { self?.talkController?.played() }
+                    }
+                }
+            }
+        }
         // Transcripts for this Channel (#304): by reference, signed, on a paired iPhone;
         // TEMPORARY(hack day): by Channel name with the shared test token otherwise.
         let token = settings.token.isEmpty ? nil : settings.token
@@ -355,7 +379,8 @@ final class RadioModel: ObservableObject {
         s.onMessage = { [weak self, weak t] message in
             MainActor.assumeIsolated {
                 t?.heard(message)
-                self?.playback.heard(message)
+                // First in the Line as the Turn ends: no roger, so your turn's chirps are heard clearly.
+                self?.playback.heard(message, skipRoger: t?.skipsRoger ?? false)
                 self?.turnCountdown.heard(message, at: ProcessInfo.processInfo.systemUptime)
                 // Its own `note` is the receipt: off the outgoing ones, then into the list.
                 self?.noteSender.heard(message)
@@ -509,7 +534,7 @@ final class RadioModel: ObservableObject {
         } else if openHoldStart != nil {
             openHoldStart = nil
         }
-        keepOpenTicking(openSwitch || open.map { $0.state != .closed } ?? false)
+        keepOpenTicking(talkController?.needsTick ?? false)
         listeningTo = screen == .ready ? playback.talker.map(name(of:)) : nil
         let shown = testState ?? RadioState.of(channel: screen, talk: talk, listeningTo: listeningTo)
         if shown != state { AppLog.line("Screen: \(shown.look.word)\(testState == nil ? "" : " (test)")") }
@@ -538,6 +563,24 @@ final class RadioModel: ObservableObject {
         isPrivate = transcriptsController.isPrivate
         privateChip = transcriptsController.chip
         privateLine = transcriptsController.privateLine()
+        showLine()
+    }
+
+    /// The Line's lines (docs/client-behaviour.md, "Taking turns"), the talk button's IN LINE, and
+    /// the countdown, which shows your turn's window. CI follows them in the log.
+    private func showLine() {
+        let t = talkController
+        let line = t?.lineShown { [weak self] id in self?.session?.name(of: id) }
+        if line != lineLine { AppLog.line("Line: \(line ?? "none")") }
+        lineLine = line
+        let notice = t?.turnsNotice
+        if notice != turnsNotice, let notice { AppLog.line(notice) }
+        turnsNotice = notice
+        let waiting = t?.inLine ?? false
+        if waiting != inLine { AppLog.line("Button: \(waiting ? "IN LINE" : "back")") }
+        inLine = waiting
+        takingTurns = t?.line.turns ?? takingTurns
+        keepOpenTicking(t?.needsTick ?? false)
         showCountdown()
     }
 
@@ -552,6 +595,8 @@ final class RadioModel: ObservableObject {
             case .listening(let talker): shown = .line(Countdown.line(talker, seconds: seconds))
             default: shown = nil
             }
+        } else if let seconds = talkController?.yourTurnSeconds, state == .talking {
+            shown = .figures(seconds) // your turn from the Line: the window's seconds (#698)
         } else {
             shown = turnCountdown.shown(in: state, members: members, at: now)
         }

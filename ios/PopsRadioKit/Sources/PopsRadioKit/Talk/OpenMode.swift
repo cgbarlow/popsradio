@@ -5,8 +5,10 @@
 ///
 /// While the switch is at OPEN the talk button comes here, not to `Floor`; the caller still
 /// feeds `Floor` the Floor events, for its screen. Held 3 s, the button pauses, or carries on when
-/// paused; a tap only shows a hint (RFC 0014, #730). core/open.c gains the same in #724. The caller hears its microphone with
-/// `VoiceActivity` only while `hearing` is true, and tells this machine what it heard.
+/// paused (RFC 0014, #730). A tap on a Line up Channel while another talks joins the Line, and
+/// another leaves it; any other tap only shows a hint (#698, as core/open.c since #724). The caller
+/// hears its microphone with `VoiceActivity` only while `hearing` is true, and tells this machine
+/// what it heard.
 public struct OpenMode: Equatable, Sendable {
     /// No receipt in this long: stay closed and say so.
     public static let receiptMs: UInt32 = 5000
@@ -38,6 +40,8 @@ public struct OpenMode: Equatable, Sendable {
         case muted
         /// A 3 s hold of the talk button or 10 quiet minutes paused it: `open` off, shows PAUSED.
         case paused
+        /// Granted from the Line, its chirps played: speech starts the open Turn, with no `floor`.
+        case yourTurn
     }
 
     public enum Event: Equatable, Sendable {
@@ -65,6 +69,13 @@ public struct OpenMode: Equatable, Sendable {
         case buttonDown, buttonUp
         /// The clock: send it at least every 100 ms.
         case tick
+        /// This Radio's own place in the Line, after each `line` and `joined`
+        /// (`TheLine.floorEvent`): first, further back, or not in it.
+        case nextInLine, inLine, notInLine
+        /// `granted` with `within`: a Turn from the Line (`TheLine.grantIsYourTurn`).
+        case yourTurn
+        /// The your-turn window passed by this Radio's clock, with no speech.
+        case windowPassed
     }
 
     /// What to do. Carry them out in `inOrder`'s order: the bits are numbered so that ascending
@@ -107,10 +118,20 @@ public struct OpenMode: Equatable, Sendable {
         public static let hintOpen = Actions(rawValue: 1 << 16)
         /// A tap while paused: "Paused. Hold for 3 seconds to carry on", and no Turn.
         public static let hintPaused = Actions(rawValue: 1 << 17)
+        /// Only with `sendFloor`: it is `{"t":"floor","line":true}`, a tap's, never the voice's.
+        public static let floorLine = Actions(rawValue: 1 << 18)
+        /// The in-line tone, one soft tick.
+        public static let inLineTone = Actions(rawValue: 1 << 19)
+        /// Your turn: the squelch chirp twice, 120 ms apart.
+        public static let chirpTwice = Actions(rawValue: 1 << 20)
+        /// "Missed your turn" for 5 s, with no sound.
+        public static let missedTurn = Actions(rawValue: 1 << 21)
+        /// The tap's `floor` was `denied`: the busy tone.
+        public static let busy = Actions(rawValue: 1 << 22)
 
         /// Each action on its own, lowest bit first.
         public var inOrder: [Actions] {
-            (0..<18).map { Actions(rawValue: 1 << $0) }.filter { contains($0) }
+            (0..<23).map { Actions(rawValue: 1 << $0) }.filter { contains($0) }
         }
     }
 
@@ -131,11 +152,26 @@ public struct OpenMode: Equatable, Sendable {
     /// When the talk button went down, while it is held towards a pause or carrying on; nil once
     /// that happens, or the hold is cancelled, so letting go then does nothing.
     public private(set) var holdingSince: UInt32?
+    /// A tap may join the Line: the Channel is Line up (`setLineUp`).
+    public private(set) var lineUp = false
+    /// Tapped into the Line: its voice sends no `floor`.
+    public private(set) var inLine = false
+    /// In the Line, and a `line` has had this Radio's id in it.
+    public private(set) var lined = false
+    /// Lined, and first: the roger of the Turn that ends is skipped, since `granted` follows.
+    public private(set) var next = false
+    /// Granted from the Line, with no speech yet: muted for its chirps, then `.yourTurn`.
+    public private(set) var yourTurn = false
 
     public init() {}
 
-    /// True while the microphone goes into `VoiceActivity`: listening, asking and talking.
-    public var hearing: Bool { state == .listening || state == .asking || state == .talking }
+    /// Whether a tap may join the Line: on while the Channel is Line up. It changes no state.
+    public mutating func setLineUp(_ on: Bool) {
+        lineUp = on
+    }
+
+    /// True while the microphone goes into `VoiceActivity`: listening, asking, talking, and your turn.
+    public var hearing: Bool { state == .listening || state == .asking || state == .talking || state == .yourTurn }
 
     /// True while the Radio shows that it is open: waiting to talking, never paused.
     public var showing: Bool { state != .closed && state != .paused }
@@ -163,14 +199,51 @@ public struct OpenMode: Equatable, Sendable {
         return [.showOpen, .sendOpenOn]
     }
 
-    /// What stopping a Turn of its own takes, asking or talking. With `send`, talking also sends
-    /// `end`; without, the link is gone or the service ended it.
-    private func stopTurn(send: Bool) -> Actions {
+    /// Out of the Line, and out of a turn from it not yet started. Nothing is sent.
+    private mutating func unline() {
+        inLine = false
+        lined = false
+        next = false
+        yourTurn = false
+        if state == .yourTurn { state = .listening }
+    }
+
+    /// What stopping a Turn of its own takes, asking or talking, or in the Line, or granted from it
+    /// with no speech yet. With `send`, talking, the Line and the turn from it send `end`; without,
+    /// the link is gone or the service ended it.
+    private mutating func stopTurn(send: Bool) -> Actions {
+        var acts: Actions = send && (inLine || yourTurn) ? .sendEnd : []
+        unline()
         switch state {
-        case .asking: return speechEnded ? [.discardPreRoll] : [.stopCapture, .discardPreRoll]
-        case .talking: return send ? [.stopCapture, .sendEnd] : [.stopCapture]
-        default: return []
+        case .asking: acts.formUnion(speechEnded ? [.discardPreRoll] : [.stopCapture, .discardPreRoll])
+        case .talking: acts.formUnion(send ? [.stopCapture, .sendEnd] : [.stopCapture])
+        default: break
         }
+        return acts
+    }
+
+    /// Your turn passed with no speech: out of the Line, and nothing sent.
+    private mutating func missed() -> Actions {
+        unline()
+        return .missedTurn
+    }
+
+    /// The talk button let go before 3 s, on the Channel with the switch at OPEN.
+    private mutating func tap() -> Actions {
+        switch state {
+        case .paused: return .hintPaused
+        case .closed: return []
+        default: break
+        }
+        if inLine || yourTurn {
+            unline() // leave the Line, or give up the turn from it
+            return .sendEnd
+        }
+        if lineUp && otherTalking && (state == .listening || state == .muted) {
+            inLine = true
+            return [.sendFloor, .floorLine]
+        }
+        return .hintOpen
     }
 
     /// Its own open Turn is over, for any reason: no `floor` for 2 s.
@@ -225,7 +298,7 @@ public struct OpenMode: Equatable, Sendable {
             if awaitingPlayed && Self.reached(now, playedBy) { played(now) }
             if !Self.reached(now, lastTurn &+ Self.quietMs) {
                 if awaitingPlayed || !Self.reached(now, deafUntil) { return [] }
-                state = .listening
+                state = yourTurn ? .yourTurn : .listening
                 return [.resetVoiceActivity]
             }
             return pause()
@@ -282,7 +355,14 @@ public struct OpenMode: Equatable, Sendable {
             return acts.union(.showClosed)
 
         case .speechStarted:
-            guard s == .listening else { return [] }
+            if s == .yourTurn {
+                // The Floor is its own already: the ring, then live. 30 s from `granted`, as any.
+                state = .talking
+                yourTurn = false
+                lastTurn = now
+                return [.startCapture, .flushPreRoll]
+            }
+            guard s == .listening, !inLine else { return [] } // in the Line, its voice asks nothing
             state = .asking
             speechEnded = false
             return [.sendFloor, .startCapture]
@@ -297,6 +377,11 @@ public struct OpenMode: Equatable, Sendable {
             return [.stopCapture, .sendEnd]
 
         case .granted:
+            if inLine {
+                // From the Line with no `within`: that service waits only 1.5 s. Give it up at once.
+                unline()
+                return [.sendEnd, .missedTurn]
+            }
             guard s == .asking else { return [] }
             if speechEnded {
                 afterOwnTurn(now)
@@ -307,7 +392,40 @@ public struct OpenMode: Equatable, Sendable {
             lastTurn = now
             return [.flushPreRoll]
 
+        case .yourTurn:
+            guard inLine else { return [] }
+            // Two chirps, then deaf while they play and 300 ms after; then speech starts the Turn.
+            unline()
+            yourTurn = true
+            otherTalking = false
+            state = .muted
+            endBy = now &+ Self.turnEndMs
+            lastTurn = now
+            deafUntil = now
+            awaitPlayed(now)
+            return .chirpTwice
+
+        case .windowPassed:
+            return yourTurn ? missed() : []
+
+        case .nextInLine, .inLine:
+            guard inLine else { return [] }
+            let acts: Actions = lined ? [] : .inLineTone
+            lined = true
+            next = event == .nextInLine
+            return acts
+
+        case .notInLine:
+            // Before its own `floor` reached the service, a `line` without it means nothing.
+            if inLine && lined { unline() }
+            return []
+
         case .denied:
+            if inLine {
+                // The Line is full, the service predates open Members in it, or it became Break in.
+                unline()
+                return .busy
+            }
             guard s == .asking else { return [] }
             let acts = stopTurn(send: false)
             state = otherTalking ? .muted : .listening
@@ -328,6 +446,7 @@ public struct OpenMode: Equatable, Sendable {
             return []
 
         case .endMine:
+            if yourTurn { return missed() } // `silence`: no speech in the window
             guard s == .talking else { return [] }
             afterOwnTurn(now)
             return [.stopCapture]
@@ -347,11 +466,7 @@ public struct OpenMode: Equatable, Sendable {
             let hold = held(now) // a hold the clock hadn't reached yet
             if !hold.isEmpty { return hold }
             holdingSince = nil
-            switch s {
-            case .paused: return [.hintPaused]
-            case .closed: return []
-            default: return [.hintOpen]
-            }
+            return tap()
 
         case .tick:
             return []
