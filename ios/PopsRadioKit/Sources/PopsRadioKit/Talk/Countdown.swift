@@ -43,7 +43,7 @@ public struct Countdown: Equatable, Sendable {
             self = Countdown()
             you = j.you
             if let talker = j.talking { start(talker: talker, mine: talker == j.you, limit: j.limit, at: now) }
-        case .granted(let limit):
+        case .granted(let limit, _):
             start(talker: you, mine: true, limit: limit, at: now)
         case .talking(let who, let limit):
             start(talker: who, mine: false, limit: limit, at: now)

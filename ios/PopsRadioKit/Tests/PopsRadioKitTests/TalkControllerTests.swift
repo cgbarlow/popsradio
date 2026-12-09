@@ -41,7 +41,7 @@ final class FakeSink: TalkSink {
 
     func send(_ message: RadioMessage) -> Bool {
         messages.append(message)
-        wire.append(message == .floor ? "floor" : message == .end ? "end" : "other")
+        wire.append(message == .floor ? "floor" : message == .floorLine ? "floor-line" : message == .end ? "end" : "other")
         return true
     }
 

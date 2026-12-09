@@ -41,31 +41,15 @@ final class ControlMessageTests: XCTestCase {
         return RepoSources.matches(#"^\| `(\{"t":[^`]*\})` \|"#, in: radio).map { $0[0] }
     }
 
-    /// RFC 0013's Line, folded into the spec by #685: a Radio sends `line:true` only once it
-    /// shows the Line. Drop it when the Swift does.
-    static let notYetSent: Set<String> = [#"{"t":"floor","line":true}"#]
-
-    /// RFC 0013's messages and fields, folded into the spec by #685, that the Swift doesn't read
-    /// yet: `turns` and `line`, and `turns` and `line` on `joined`. The round trips leave them out
-    /// by name. Drop each as the Swift reads it. (`limit` it reads since #697.)
-    static let notYetReadTypes: Set<String> = ["turns", "line"]
-    /// RFC 0014's `within` on `granted`, folded into the spec by #721, likewise.
-    static let notYetReadFields: [String: Set<String>] = [
-        "joined": ["turns", "line"],
-        "granted": ["within"],
-    ]
-
-    /// The spec's example as JSON, without the fields the Swift doesn't read yet.
+    /// The spec's example as JSON. The Swift reads every message and field in them: `limit` since
+    /// #697, and RFC 0013's `turns` and `line` and RFC 0014's `within` since #698.
     func specJSON(_ e: Example) throws -> JSON {
-        let json = try JSON(Data(e.json.utf8))
-        guard case .object(var fields) = json, case .string(let type)? = fields["t"] else { return json }
-        for name in Self.notYetReadFields[type] ?? [] { fields[name] = nil }
-        return .object(fields)
+        try JSON(Data(e.json.utf8))
     }
 
-    /// The service examples of the messages the Swift reads.
+    /// The service examples: every one, now that the Swift reads them all.
     func readExamples() throws -> [Example] {
-        try serviceExamples().filter { !Self.notYetReadTypes.contains($0.heading.components(separatedBy: " ")[0]) }
+        try serviceExamples()
     }
 
     // MARK: - From the service, round trips through the spec's own examples
@@ -100,9 +84,10 @@ final class ControlMessageTests: XCTestCase {
                            talking: nil, isPrivate: false)),
             .joined(Joined(v: 1, you: 3, members: [Member(id: 1, name: "Alice"), Member(id: 3, name: "Bob"),
                                                    Member(id: 5, name: "Cat")],
-                           talking: 1, limit: 21400, isPrivate: false)),
+                           talking: 1, limit: 21400, isPrivate: false, turns: .lineUp, line: [5])),
             .member(Member(id: 3, name: "Bob"), present: true),
             .granted(limit: 60000),
+            .granted(limit: 60000, within: 5000),
             .denied(who: 1),
             .talking(who: 1, limit: 30000),
             .end(who: 1, reason: .end),
@@ -122,6 +107,8 @@ final class ControlMessageTests: XCTestCase {
                                  turn: "9b2e4c1d7a3f5e60", name: "Pat", at: 1764792000000,
                                  text: "Dinner's ready", quiet: true)),
             .open(who: 3, on: true),
+            .turns(.lineUp),
+            .line([5, 2]),
             .pong,
         ]
         XCTAssertEqual(Set(decoded.values), want)
@@ -136,13 +123,14 @@ final class ControlMessageTests: XCTestCase {
     func testEveryRadioExampleEncodesTheSame() throws {
         let want: [String: RadioMessage] = [
             #"{"t":"floor"}"#: .floor,
+            #"{"t":"floor","line":true}"#: .floorLine,
             #"{"t":"end"}"#: .end,
             #"{"t":"private","on":true}"#: .privateMode(on: true),
             #"{"t":"ping"}"#: .ping,
             #"{"t":"note","text":"On my way"}"#: .note(text: "On my way"),
             #"{"t":"open","on":true}"#: .open(on: true),
         ]
-        for json in try radioExamples() where !Self.notYetSent.contains(json) {
+        for json in try radioExamples() {
             let message = try XCTUnwrap(want[json], "a Radio message the Swift doesn't send: \(json)")
             XCTAssertEqual(try JSON(Data(message.text.utf8)), try JSON(Data(json.utf8)), json)
             XCTAssertEqual(RadioMessage.decode(json), message, json)
@@ -178,6 +166,57 @@ final class ControlMessageTests: XCTestCase {
     func testAnUnknownTypeIsIgnored() {
         XCTAssertEqual(ServiceMessage.decode(#"{"t":"later","who":1}"#), .ignored(.unknownType("later")))
         XCTAssertEqual(RadioMessage.decode(#"{"t":"granted"}"#), nil)
+    }
+
+    // MARK: - Taking turns and the Line (#698; RFC 0013 and 0014)
+
+    func testTurnsAndLineAreReadOnJoined() {
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"joined","v":1,"you":3,"members":[],"talking":null,"private":false,"turns":"line-up","line":[5,3]}"#),
+                       .joined(Joined(v: 1, you: 3, members: [], talking: nil, isPrivate: false, turns: .lineUp, line: [5, 3])))
+        // No `turns`, from an older service, or one this Radio doesn't know: Break in.
+        for turns in ["", #","turns":"later""#, #","turns":7"#] {
+            XCTAssertEqual(ServiceMessage.decode(#"{"t":"joined","v":1,"you":3,"members":[],"talking":null,"private":false\#(turns)}"#),
+                           .joined(Joined(v: 1, you: 3, members: [], talking: nil, isPrivate: false)), turns)
+        }
+        // The Line is read only on a Line up Channel.
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"joined","v":1,"you":3,"members":[],"talking":null,"private":false,"turns":"break-in","line":[5]}"#),
+                       .joined(Joined(v: 1, you: 3, members: [], talking: nil, isPrivate: false)))
+        // A `line` that isn't one is an empty Line, and the `joined` still counts.
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"joined","v":1,"you":3,"members":[],"talking":null,"private":false,"turns":"line-up","line":"5"}"#),
+                       .joined(Joined(v: 1, you: 3, members: [], talking: nil, isPrivate: false, turns: .lineUp)))
+    }
+
+    func testTurnsAndLineMessages() {
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"turns","mode":"line-up"}"#), .turns(.lineUp))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"turns","mode":"break-in"}"#), .turns(.breakIn))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"turns","mode":"later"}"#), .turns(.breakIn))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"line","order":[]}"#), .line([]))
+        // An entry that isn't a sender id is skipped; the rest keep their order.
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"line","order":[5,"x",-1,70000,2]}"#), .line([5, 2]))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"line"}"#), .ignored(.malformed("line")))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"line","order":5}"#), .ignored(.malformed("line")))
+    }
+
+    func testWithinIsReadOnGranted() {
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"granted","limit":60000,"within":5000}"#), .granted(limit: 60000, within: 5000))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"granted","limit":60000}"#), .granted(limit: 60000, within: nil))
+        for bad in ["null", #""5000""#, "-1", "5000.5", "86400001"] {
+            XCTAssertEqual(ServiceMessage.decode(#"{"t":"granted","limit":60000,"within":\#(bad)}"#), .granted(limit: 60000), bad)
+        }
+    }
+
+    func testFloorWithLineIsItsOwnMessage() {
+        XCTAssertEqual(RadioMessage.floorLine.text, #"{"t":"floor","line":true}"#)
+        XCTAssertEqual(RadioMessage.decode(#"{"t":"floor","line":true}"#), .floorLine)
+        XCTAssertEqual(RadioMessage.decode(#"{"t":"floor","line":false}"#), .floor)
+    }
+
+    func testTakingTurnsWords() {
+        XCTAssertEqual(TakingTurns.lineUp.settingsLine, "Taking turns: Line up")
+        XCTAssertEqual(TakingTurns.breakIn.settingsLine, "Taking turns: Break in")
+        XCTAssertEqual(TakingTurns.settingsNote, "An Owner or Admin can change this in the Portal")
+        XCTAssertEqual(TakingTurns.lineUp.changedLine, "Taking turns is now Line up")
+        XCTAssertEqual(TakingTurns.breakIn.changedLine, "Taking turns is now Break in")
     }
 
     // MARK: - The Turn's limit (#697)

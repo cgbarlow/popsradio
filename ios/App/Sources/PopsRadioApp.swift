@@ -87,6 +87,13 @@ struct RadioView: View {
                         .multilineTextAlignment(.center)
                         .accessibilityIdentifier("open-line")
                 }
+                // The Channel's Taking turns changed, for 5 s, with no sound (#698).
+                if let notice = radio.turnsNotice {
+                    Text(notice)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("turns-notice")
+                }
                 if paired && radio.channels.count > 1 {
                     ChannelDots(channels: radio.channels, current: radio.current)
                 }
@@ -99,7 +106,8 @@ struct RadioView: View {
                 if canTalk {
                     NoteField(radio: radio)
                     OpenSwitch(open: radio.openSwitch) { radio.setOpen($0) }
-                    TalkButton(title: talkTitle, height: radio.openSwitch ? 90 : 180, holdStart: radio.openHoldStart,
+                    TalkButton(title: talkTitle, subtitle: radio.inLine ? "Tap to leave" : nil,
+                               height: radio.openSwitch ? 90 : 180, holdStart: radio.openHoldStart,
                                press: { radio.press() }, release: { radio.release() })
                 }
             }
@@ -109,7 +117,7 @@ struct RadioView: View {
             .padding()
         }
         .sheet(isPresented: $showingSettings) {
-            SettingsView(settings: radio.settings) { radio.update($0) }
+            SettingsView(settings: radio.settings, turns: radio.takingTurns) { radio.update($0) }
         }
         .sheet(isPresented: $showingChannels) {
             ChannelListView(channels: radio.channels, current: radio.current?.ref) { radio.choose($0) }
@@ -153,6 +161,11 @@ struct RadioView: View {
             } else if let talker = radio.state.talkerLine {
                 Text(talker).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
             }
+            // The Line (#698): "You're next", "Next: Bob, Cat", "Bob is waiting", your turn, or missed.
+            if let line = radio.lineLine {
+                Text(line).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("line-line")
+            }
             // READY's line while another Member is open (RFC 0012).
             if radio.state == .ready, let open = radio.openReadyLine {
                 Text(open).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
@@ -188,8 +201,10 @@ struct RadioView: View {
         radio.channel.isEmpty ? Radio.name : "#\(radio.channel)"
     }
 
-    /// HOLD TO TALK at PUSH; at OPEN, how to pause while open, or to carry on while not.
+    /// HOLD TO TALK at PUSH; at OPEN, how to pause while open, or to carry on while not. IN LINE
+    /// while waiting in the Line, PUSH or OPEN (#698).
     private var talkTitle: String {
+        if radio.inLine { return "IN LINE" }
         guard radio.openSwitch else { return "HOLD TO TALK" }
         // At OPEN a tap only shows a hint: the button says how long to hold (RFC 0014, #730).
         return radio.openBand ? "HOLD 3 S TO PAUSE" : "HOLD 3 S TO CARRY ON"
@@ -318,9 +333,12 @@ struct ChannelListView: View {
     }
 }
 
-/// The settings sheet: the Member name, the Channel name and the token.
+/// The settings sheet: the Member name, the Channel name and the token, and the Channel's Taking
+/// turns, read only (docs/client-behaviour.md, "Settings").
 struct SettingsView: View {
     @State var settings: RadioSettings
+    /// The Channel's Taking turns: only an Owner or Admin changes it, in the Portal.
+    var turns: TakingTurns = .breakIn
     var save: (RadioSettings) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -344,6 +362,14 @@ struct SettingsView: View {
                 } footer: {
                     // TEMPORARY(hack day): joining by name goes with #289.
                     Text("For the hack day: with a name, a Channel and the token, this iPhone joins that Channel by name instead of the Channels an Admin gave it.")
+                }
+                Section {
+                    Text(turns.settingsLine)
+                        .accessibilityIdentifier("taking-turns")
+                } header: {
+                    Text("Taking turns")
+                } footer: {
+                    Text(TakingTurns.settingsNote)
                 }
                 Section {
                     SecureField("Token", text: $settings.token)

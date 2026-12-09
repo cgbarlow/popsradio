@@ -15,8 +15,14 @@ import Foundation
 /// | kerchunk | before the first Frame of a heard Turn | `Playback`, in line with the speech |
 /// | roger | after a heard Turn has played out; never for the Talker's own | `Playback`, in line with the speech |
 /// | notice | another Member's Note, while READY (#609) | the app, from `TranscriptsController.onNote` |
+/// | inLine | joining the Line, in place of the busy tone (#698) | `TalkController.onSound` |
+/// | chirpTwice | your turn from the Line: `granted` with `within` (#698) | `TalkController.onSound` |
+///
+/// The Line's two are not core/sounds.c's yet: they are talk.html's, as Android has them (#725,
+/// #727). The in-line tone is one soft tick, 20 ms at 1400 Hz at a third of the chirp's level; your
+/// turn is the squelch chirp twice, 120 ms apart.
 public enum RadioSound: CaseIterable, Hashable, Sendable {
-    case chirp, kerchunk, busy, noLink, roger, notice
+    case chirp, kerchunk, busy, noLink, roger, notice, inLine, chirpTwice
 
     public static let rate = 16_000
     /// The peak of every sound, as a part of full scale (PR_SOUND_GAIN).
@@ -27,6 +33,10 @@ public enum RadioSound: CaseIterable, Hashable, Sendable {
     public static let noiseQ: Float = 1.5
     /// The notice tone's level, on top of `gain`: a chime, not a signal (PR_NOTICE_LEVEL).
     public static let noticeLevel: Float = 0.5
+    /// The in-line tone's level, on top of `gain`: soft, as talk.html's tick is a third of its chirp.
+    public static let inLineLevel: Float = 1.0 / 3
+    /// Between your turn's two chirps.
+    public static let chirpTwiceGapMs = 120
 
     /// The name for the log, as core/tools/wavs.c names its files.
     public var name: String {
@@ -37,6 +47,8 @@ public enum RadioSound: CaseIterable, Hashable, Sendable {
         case .noLink: return "no-link"
         case .roger: return "roger"
         case .notice: return "notice"
+        case .inLine: return "in-line"
+        case .chirpTwice: return "chirp-twice"
         }
     }
 
@@ -53,6 +65,8 @@ public enum RadioSound: CaseIterable, Hashable, Sendable {
     public static func forFloor(_ action: Floor.Actions, underPushToTalk: Bool) -> RadioSound? {
         switch action {
         case .chirp: return underPushToTalk ? nil : .chirp
+        case .chirpTwice: return underPushToTalk ? nil : .chirpTwice
+        case .inLineTone: return .inLine
         case .busy: return .busy
         case .noLink: return .noLink
         default: return nil
@@ -92,6 +106,11 @@ public enum RadioSound: CaseIterable, Hashable, Sendable {
         case .notice: // two soft notes rising a fourth, 40 ms apart
             return Self.tone(ms(90), hz: 784, level: Self.noticeLevel) + [Int16](repeating: 0, count: ms(40))
                 + Self.tone(ms(90), hz: 1047, level: Self.noticeLevel)
+        case .inLine: // one soft tick
+            return Self.tone(ms(20), hz: 1400, level: Self.inLineLevel)
+        case .chirpTwice: // the squelch chirp, a gap, and the chirp again
+            let chirp = Self.tone(ms(60), hz: 1000)
+            return chirp + [Int16](repeating: 0, count: ms(Self.chirpTwiceGapMs)) + chirp
         }
     }
 
