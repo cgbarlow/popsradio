@@ -86,6 +86,33 @@ final class TestTurn {
         #endif
     }
 
+    /// A crowded screen, for the UI test and screenshot that the talk button stays on it (#744):
+    /// POPSRADIO_TEST_CROWD=<transcripts>:<members>, or <transcripts>:<members>:open to start at
+    /// OPEN, shows that many made-up Transcripts and Members on READY, in place of the Channel's,
+    /// and the PUSH / OPEN switch moves with no Channel service behind it.
+    struct Crowd {
+        let transcripts: [TranscriptRow]
+        let members: [Member]
+        let open: Bool
+    }
+
+    nonisolated static func crowdFromEnvironment() -> Crowd? {
+        #if DEBUG
+        let p = (ProcessInfo.processInfo.environment["POPSRADIO_TEST_CROWD"] ?? "").split(separator: ":")
+        guard p.count >= 2, let t = Int(p[0]), let m = Int(p[1]), t >= 0, m >= 0 else { return nil }
+        let names = ["Nana", "Bob", "Cat", "Dan", "Eve", "Fay", "Gus", "Hal", "Ivy", "Jo"]
+        let name = { (i: Int) in names[i % names.count] + (i < names.count ? "" : " \(i / names.count + 1)") }
+        let transcripts = (0..<t).map { i in
+            TranscriptRow(id: "crowd-\(i)", name: name(i), time: String(format: "7:%02d", 59 - i % 60),
+                          text: "Dinner's at six, and bring the big chairs from the shed", isNote: false)
+        }
+        let members = (0..<m).map { i in Member(id: UInt16(i + 1), name: name(i)) }
+        return Crowd(transcripts: transcripts, members: members, open: p.count > 2 && p[2] == "open")
+        #else
+        return nil
+        #endif
+    }
+
     /// The countdown's seconds to show on the test state, 1 to 10, for its screenshot (#697).
     nonisolated static func countdownFromEnvironment() -> Int? {
         #if DEBUG

@@ -112,6 +112,10 @@ final class RadioModel: ObservableObject {
     private let testState = TestTurn.stateFromEnvironment()
     /// Debug builds in CI: the countdown's seconds shown on the test state, for its screenshot.
     private let testCountdown = TestTurn.countdownFromEnvironment()
+    /// Debug builds in CI: made-up Transcripts and Members on READY, for the crowded screen (#744).
+    private let testCrowd = TestTurn.crowdFromEnvironment()
+    /// The crowded screen's switch at OPEN, with no Channel service behind it.
+    private var crowdOpen = false
     /// The Turn's `limit`, counted by this iPhone's own clock.
     private var turnCountdown = Countdown()
     /// Ticks the countdown while a Turn with a `limit` has time left.
@@ -127,7 +131,9 @@ final class RadioModel: ObservableObject {
         self.signer = signer
         pairing = PairingModel(signer: signer, service: service)
         route = loaded.isComplete ? .byName : .channels
+        crowdOpen = testCrowd?.open ?? false
         pairing.onPaired = { [weak self] _ in self?.channelsController?.paired() }
+        if testCrowd != nil { refresh() } // shown from the start, in the front or not
     }
 
     /// The Channel's name to show.
@@ -193,6 +199,12 @@ final class RadioModel: ObservableObject {
 
     /// The PUSH / OPEN switch by the talk button (docs/client-behaviour.md, "Open mode").
     func setOpen(_ on: Bool) {
+        // The crowded screen's switch moves by itself: no service is there to answer `open`.
+        if testCrowd != nil {
+            AppLog.line("Open: switch to \(on ? "OPEN" : "PUSH") (crowd)")
+            crowdOpen = on
+            return refresh()
+        }
         guard let talkController else { return }
         if on && testTurn == nil { MicrophoneCapture.askForPermission() }
         AppLog.line("Open: switch to \(on ? "OPEN" : "PUSH")")
@@ -510,6 +522,10 @@ final class RadioModel: ObservableObject {
         let accountClosed = route == .channels && channelsController?.state == .closed
         screen = accountClosed ? .closed(.accountClosed) : session?.screen ?? .connecting
         members = session?.members ?? []
+        if let crowd = testCrowd {
+            screen = .ready
+            members = crowd.members
+        }
         // Another Member open (docs/client-behaviour.md, "Open mode"); CI follows it in the log.
         let ready = OpenMembers.readyLine(members, you: session?.you)
         if ready != openReadyLine { AppLog.line("Open: \(ready ?? "nobody")") }
@@ -521,7 +537,8 @@ final class RadioModel: ObservableObject {
         // This iPhone open (#661): the switch, the red band, PAUSED.
         let open = talkController?.open
         openSwitch = talkController?.switchedOpen ?? false
-        let band = open?.showing ?? false
+        var band = open?.showing ?? false
+        if testCrowd != nil { openSwitch = crowdOpen; band = crowdOpen }
         if band != openBand { AppLog.line(band ? "Open: band OPEN #\(channel)" : "Open: band gone") }
         openBand = band
         openPaused = open?.state == .paused
@@ -550,7 +567,7 @@ final class RadioModel: ObservableObject {
             let id = t.at.map { "\($0)" } ?? "\(t.who)-\(t.spurt.map(String.init) ?? "note")-\(t.text.hashValue)"
             return TranscriptRow(id: id, name: t.name ?? name(of: t.who), time: transcriptsController.said(t),
                                  text: t.text.isEmpty && !t.isNote ? "(nothing heard)" : t.text, isNote: t.isNote)
-        }
+        } + (testCrowd?.transcripts ?? [])
         let canWrite = session?.state == .onChannel && shown != .closed
         if canWrite != canWriteNote { AppLog.line("Note field: \(canWrite ? "on" : "off")") }
         canWriteNote = canWrite

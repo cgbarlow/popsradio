@@ -103,12 +103,19 @@ struct RadioView: View {
                     TranscriptsView(radio: radio)
                         .frame(maxHeight: radio.openSwitch ? 100 : 260) // room for the band and the switch at OPEN
                 }
+                // The talk button and what sits by it are laid out first, so a crowded screen
+                // (#744) never pushes them off the bottom: the state area and the Transcripts
+                // above them scroll in what's left.
                 if canTalk {
-                    NoteField(radio: radio)
-                    OpenSwitch(open: radio.openSwitch) { radio.setOpen($0) }
-                    TalkButton(title: talkTitle, subtitle: radio.inLine ? "Tap to leave" : nil,
-                               height: radio.openSwitch ? 90 : 180, holdStart: radio.openHoldStart,
-                               press: { radio.press() }, release: { radio.release() })
+                    VStack(spacing: 24) {
+                        NoteField(radio: radio)
+                        OpenSwitch(open: radio.openSwitch) { radio.setOpen($0) }
+                        TalkButton(title: talkTitle, subtitle: radio.inLine ? "Tap to leave" : nil,
+                                   height: radio.openSwitch ? 90 : 180, holdStart: radio.openHoldStart,
+                                   press: { radio.press() }, release: { radio.release() })
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                 }
             }
             .foregroundStyle(textColour)
@@ -131,9 +138,32 @@ struct RadioView: View {
     }
 
     /// The state, the Talker and who's on: swiped left for the next Channel, right for the one before.
+    /// Centred in its room while it fits; scrolled, from its top, when the Members are too many (#744).
     private var stateArea: some View {
+        ViewThatFits(in: .vertical) {
+            stateLines
+            ScrollView { stateLines }
+                .scrollIndicators(.visible)
+                .accessibilityIdentifier("state-area-scroll")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        // Alongside, not in place of, the scroll's own drag, so a crowded list still scrolls.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 30)
+                .onEnded { drag in
+                    guard paired, abs(drag.translation.width) > max(60, abs(drag.translation.height)) else { return }
+                    radio.swipe(by: drag.translation.width < 0 ? 1 : -1)
+                }
+        )
+        .accessibilityAction(named: "Next Channel") { radio.swipe(by: 1) }
+        .accessibilityAction(named: "Channel before") { radio.swipe(by: -1) }
+    }
+
+    /// The state area's lines, with room above and below while there's room.
+    private var stateLines: some View {
         VStack(spacing: 24) {
-            Spacer()
+            Spacer(minLength: 0)
             // The state word stays big whatever the text size, and on one line: NOT CONNECTED
             // shrinks to fit a narrow iPhone, as it does on the R1. The names follow Dynamic Type.
             HStack(alignment: .firstTextBaseline, spacing: 16) {
@@ -182,19 +212,9 @@ struct RadioView: View {
                     }
                 }
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 30)
-                .onEnded { drag in
-                    guard paired, abs(drag.translation.width) > max(60, abs(drag.translation.height)) else { return }
-                    radio.swipe(by: drag.translation.width < 0 ? 1 : -1)
-                }
-        )
-        .accessibilityAction(named: "Next Channel") { radio.swipe(by: 1) }
-        .accessibilityAction(named: "Channel before") { radio.swipe(by: -1) }
+        .frame(maxWidth: .infinity)
     }
 
     private var title: String {
