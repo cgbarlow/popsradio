@@ -4,7 +4,7 @@
 // the Radio counts it on its own clock, and shows the seconds left, rounded up, only from 10
 // down to 1. Screen only: no sound. The service's deadline ends the Turn, never this count.
 
-import { named } from "./talk-names.js?v=725";
+import { named } from "./talk-names.js?v=726";
 
 /** The countdown shows from this many seconds left. */
 export const COUNTDOWN_FROM_S = 10;

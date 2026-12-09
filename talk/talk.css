@@ -77,6 +77,13 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 #talk.down { background: #b94f0f; transform: scale(0.98); }
+/* The 3 s hold at OPEN (#726, RFC 0014): a white bar fills along the button's foot over the 3 s,
+   --fill being how far (0 to 1, set by talk.js from the hold), with no sound. */
+#talk { position: relative; overflow: hidden; }
+#talk.holding::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 0.7rem; background: #fff;
+  transform-origin: left; transform: scaleX(var(--fill, 0));
+}
 /* In the Line (#725): "Tap to leave" beneath IN LINE. */
 #talk small { display: block; font-size: 1rem; font-weight: 600; opacity: 0.9; }
 /* The PUSH / OPEN switch (#653): two words, the one it's at lit; OPEN lit red. */

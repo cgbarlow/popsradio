@@ -6,7 +6,7 @@
 //   const key = await radioKey(store);      // { privateKey, pub }: made the first time
 //   const fresh = await newRadioKey(store); // after 410 removed: forget the old, make a new one
 
-import { b64url } from "./talk-sign.js?v=725";
+import { b64url } from "./talk-sign.js?v=726";
 
 async function make() {
   const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);

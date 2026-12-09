@@ -6,7 +6,9 @@
 // with "Your turn: hold to talk" and 5 s; it holds the space bar within them and talks, "Bob is
 // waiting", its Frames from seq 0. It lets go and Bob is granted, the Floor passing in order. The
 // page taps in during Bob's Turn and taps again to leave; then taps in, lets its turn pass when Bob
-// ends, and shows "Missed your turn" as the service ends it with `silence`.
+// ends, and shows "Missed your turn" as the service ends it with `silence`. Then, open (#726): the
+// page hears speech.wav as its microphone, taps into the Line while Pop talks, and its turn, "Your
+// turn: go ahead" after two chirps, starts by its voice, with no `floor` of its own.
 //
 // Needs the Channel service with the Line (#688, #722) under `wrangler dev`, the site served, and Chrome
 // or Chromium:
@@ -17,13 +19,16 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { makeChannel, radio, sleep, frame, readFrame, TOKEN, BASE } from "../service/test/radio.mjs";
 import { pageTools } from "./e2e-page.mjs";
 
 const SHOTS = process.env.SHOTS ?? tmpdir();
 const CDP_PORT = Number(process.env.CDP_PORT ?? 9337);
 const SITE = `http://127.0.0.1:${process.env.SITE_PORT ?? 8091}`;
+// The microphone (#726): speech.wav, looped, for the open part's Turn by voice. At PUSH nothing hears it.
+const WAV = join(dirname(fileURLToPath(import.meta.url)), "..", "core", "vectors", "vad", "speech.wav");
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 const fail = (why) => { throw new Error(why); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -53,7 +58,7 @@ const bob = await member("Bob");
 const profile = mkdtempSync(join(tmpdir(), "talk-line-e2e-"));
 const chrome = spawn(process.env.CHROME ?? "chromium", [
   "--headless=new", `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${profile}`, "--no-first-run",
-  "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--mute-audio", "--autoplay-policy=no-user-gesture-required",
+  "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${WAV}`, "--mute-audio", "--autoplay-policy=no-user-gesture-required",
   "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "about:blank",
 ], { stdio: "ignore" });
 process.on("exit", () => chrome.kill());
@@ -71,7 +76,9 @@ ws.onmessage = (e) => {
   const m = JSON.parse(e.data);
   if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); }
   if (m.method === "Runtime.consoleAPICalled") lines.push(m.params.args.map((a) => a.value ?? a.description).join(" "));
+  if (m.method === "Page.screencastFrame") onFrame?.(m.params);
 };
+let onFrame = null; // a screencast's frames: a screenshot can come too late for a screen that lasts a second
 const send = (method, params = {}, sessionId) => new Promise((r) => { const n = ++id; waiting.set(n, r); ws.send(JSON.stringify({ id: n, method, params, sessionId })); });
 const { result: { targetId } } = await send("Target.createTarget", { url: "about:blank" });
 const { result: { sessionId } } = await send("Target.attachToTarget", { targetId, flatten: true });
@@ -221,6 +228,64 @@ if (pop.frames.slice(framesBefore).map((b) => readFrame(new Uint8Array(b))).some
 await shot("talk-line-missed.png");
 await until(`(() => { const s = ${seen}; return s.detail !== "Missed your turn" && s; })()`, 7000);
 log("   5 s on, it has gone");
+
+// 10. Open (#726, RFC 0014): the page switches to OPEN, hearing speech.wav as its microphone. Pop
+// talks; the page taps the space bar and is in the Line, on the release, IN LINE. Pop ends: two
+// chirps, TALKING, "Your turn: go ahead", and its voice starts the Turn, with no `floor` of its own:
+// Pop hears `talking` and the page's Frames from seq 0, its speech in them, then `end`.
+pop.got.length = 0;
+pop.send({ t: "floor" });
+if (!(await pop.waitFor((m) => m.t === "granted"))) fail("Pop wasn't granted, for the open part");
+popStops = talking(pop);
+await until(`(() => { const s = ${seen}; return s.word === "LISTENING" && s.who.startsWith("Pop") && s; })()`);
+await evaluate(`document.getElementById("open-switch").click(), true`);
+if (!(await pop.waitFor((m) => m.t === "open" && m.who === nanaId && m.on === true, 5000))) fail("Pop never saw the page open");
+await until(`(() => { const s = ${seen}; return s.button === "HOLD 3 S TO PAUSE" && s; })()`);
+await sleep(1500); // the words said on going open
+await evaluate(`document.activeElement?.blur(), true`);
+pop.got.length = 0;
+await space("keyDown");
+await sleep(300);
+if (pop.got.some((m) => m.t === "line")) fail("an open Radio lined up on the press, not the release");
+await space("keyUp");
+if (!(await pop.waitFor((m) => m.t === "line" && same(m.order, [nanaId])))) fail("the open tap didn't join the Line");
+const openNext = await until(`(() => { const s = ${seen}; return s.detail === "You're next" && s.button === "IN LINE" && s; })()`);
+log("10. open, tapped into the Line:", JSON.stringify(openNext));
+if (openNext.word !== "LISTENING" || openNext.small !== "Tap to leave" || !openNext.who.startsWith("Pop")) fail(`open, in the Line: ${JSON.stringify(openNext)}`);
+await shot("talk-line-open-next.png");
+
+pop.got.length = 0;
+const openChirps = lines.length;
+const openFrom = pop.frames.length;
+let lastFrame = null;
+onFrame = (f) => { lastFrame = f.data; cdp("Page.screencastFrameAck", { sessionId: f.sessionId }); };
+await cdp("Page.startScreencast", { format: "png", everyNthFrame: 1 });
+popStops();
+pop.send({ t: "end" });
+const goAhead = await until(`(() => { const s = ${seen}; return s.detail === "Your turn: go ahead" && s; })()`);
+await sleep(150); // a frame of it
+const yourTurnFrame = lastFrame;
+await cdp("Page.stopScreencast");
+onFrame = null;
+log("    Pop ended; the page:", JSON.stringify(goAhead));
+if (goAhead.word !== "TALKING" || !["5", "4"].includes(goAhead.count)) fail(`open, your turn: ${JSON.stringify(goAhead)}`);
+if (!lines.slice(openChirps).includes("talk: tone chirp-twice")) fail(`open, no two chirps: ${JSON.stringify(lines.slice(openChirps))}`);
+if (yourTurnFrame) writeFileSync(join(SHOTS, "talk-line-open-your-turn.png"), Buffer.from(yourTurnFrame, "base64"));
+if (!(await pop.waitFor((m) => m.t === "talking" && m.who === nanaId))) fail("Pop didn't hear the page's turn");
+const fromPage = () => pop.frames.slice(openFrom).map((b) => readFrame(new Uint8Array(b))).filter((f) => f.sender === nanaId);
+for (const end = Date.now() + 6000; Date.now() < end && fromPage().length < 25; await sleep(100));
+const spoke = fromPage();
+log(`    its voice: Pop heard ${spoke.length} Frames, first seq ${spoke[0]?.seq}; then:`, JSON.stringify(pop.got.filter((m) => m.who === nanaId)));
+if (spoke.length < 25 || spoke[0].seq !== 0) fail("the page's voice didn't start its turn from seq 0");
+if (!spoke.some((f) => f.samples.some((x) => Math.abs(x) > 1000))) fail("its turn was silent");
+if (pop.got.some((m) => m.t === "end" && m.who === nanaId && m.reason === "silence")) fail("its turn was missed");
+const openTalking = await until(`(() => { const s = ${seen}; return s.word === "TALKING" && s.detail !== "Your turn: go ahead" && s; })()`);
+log("    the page, talking:", JSON.stringify(openTalking));
+await shot("talk-line-open-talking.png");
+const openEnd = await pop.waitFor((m) => m.t === "end" && m.who === nanaId, 35000) ?? fail("its open Turn never ended");
+log("    its open Turn ended:", JSON.stringify(openEnd));
+if (openEnd.reason !== "end") fail(`ended with ${openEnd.reason}`);
+await evaluate(`document.getElementById("open-switch").click(), true`); // back to PUSH
 
 await pop.close();
 await bob.close();

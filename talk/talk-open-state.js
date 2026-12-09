@@ -1,5 +1,6 @@
-// The state machine of an open Radio (#652; RFC 0012; docs/protocol.md "Open Turns" and "Open
-// Mode"; docs/client-behaviour.md "Open mode"): core/open.c in JS, the same rules and the same
+// The state machine of an open Radio (#652; RFC 0012 and 0014, #726; docs/protocol.md "Open
+// Turns", "Open Mode" and "The Line"; docs/client-behaviour.md "Open mode" and "Taking turns"):
+// core/open.c in JS (#724's hold 3 s to pause and tap to line up included), the same rules and the same
 // values, so talk.html goes open exactly as the R1, the puck and the iPhone do. core/README.md,
 // "Open mode", has the table. Events in, actions out: no audio, no DOM, no clock of its own. Every
 // event carries the time in whole milliseconds from any start; it is kept as core's uint32_t, so
@@ -14,6 +15,13 @@ export const OPEN_RETAKE_MS = 2000; /* after its own open Turn, no `floor` for t
 export const OPEN_AFTER_PLAY_MS = 300; /* nothing heard for this long after the speaker goes quiet */
 export const OPEN_PLAYED_MAX_MS = 8000; /* no PLAYED this long after a Turn ends or the receipt */
 export const OPEN_QUIET_MS = 600000; /* 10 minutes with no Turn, anyone's: pause */
+export const OPEN_HOLD_MS = 3000; /* the talk button held this long pauses, or carries on (RFC 0014) */
+export const OPEN_HINT_MS = 3000; /* how long a tap's hint stays up */
+
+/* The words (core/open.h's), for the page to show. */
+export const OPEN_PAUSED_WORDS = "Paused. Hold for 3 seconds to carry on";
+export const OPEN_TAP_HINT_WORDS = "Just talk. Hold for 3 seconds to pause";
+export const OPEN_YOUR_TURN_WORDS = "Your turn: go ahead";
 
 export const OPEN_STATE = Object.freeze({
   CLOSED: "closed", /* not open: the switch is at PUSH, the link is down, or no receipt came */
@@ -22,7 +30,8 @@ export const OPEN_STATE = Object.freeze({
   ASKING: "asking", /* sent `floor`, capturing into the Pre-roll, waiting for the answer */
   TALKING: "talking", /* an open Turn: sending Frames */
   MUTED: "muted", /* open but hearing nothing: playing, 300 ms after, or 2 s after its own Turn */
-  PAUSED: "paused", /* the talk button or 10 quiet minutes paused it: `open` off, shows PAUSED */
+  PAUSED: "paused", /* a 3 s hold or 10 quiet minutes paused it: `open` off, shows PAUSED */
+  YOUR_TURN: "your-turn", /* granted from the Line, its chirps played: speech starts the open Turn */
 });
 
 export const OPEN_EV = Object.freeze({
@@ -39,8 +48,15 @@ export const OPEN_EV = Object.freeze({
   OTHER_END: "other-end", /* `end` for another Member's Turn */
   END_MINE: "end-mine", /* `end` for this Radio's own Turn, any reason, `yield` included */
   PLAYED: "played", /* the speaker went quiet: playout drained, roger tail and chimes done */
-  BUTTON: "button", /* the talk button pressed (down), while the switch is at OPEN */
+  BUTTON_DOWN: "button-down", /* the talk button pressed, while the switch is at OPEN */
+  BUTTON_UP: "button-up", /* and let go: before 3 s it is a tap */
   TICK: "tick", /* the clock: at least every 100 ms */
+  /* The Line, after every `line` and `joined`: the place, as core/turns.h's pr_turns_ptt_event. */
+  NEXT_IN_LINE: "next-in-line",
+  IN_LINE: "in-line",
+  NOT_IN_LINE: "not-in-line",
+  YOUR_TURN: "your-turn", /* `granted` with `within`, for a tap into the Line */
+  WINDOW_PASSED: "window-passed", /* the window's seconds ran out here, with it still open */
 });
 
 /**
@@ -58,13 +74,20 @@ export const OPEN_ACT = Object.freeze({
   DISCARD_PREROLL: 1 << 6, /* quietly */
   SEND_END: 1 << 7,
   SEND_OPEN_OFF: 1 << 8, /* {"t":"open","on":false} */
-  SHOW_PAUSED: 1 << 9, /* PAUSED, "Paused. Press to carry on" */
+  SHOW_PAUSED: 1 << 9, /* PAUSED, OPEN_PAUSED_WORDS */
   SHOW_CLOSED: 1 << 10, /* the band gone */
   NO_RECEIPT: 1 << 11, /* say it stayed closed: the service didn't answer */
   CHIME_OPEN: 1 << 12, /* "Channel open to family. Everyone on this channel can hear you" */
   CHIME_CLOSED: 1 << 13, /* "Channel closed" */
   RESET_VAD: 1 << 14, /* Vad.reset(): it starts hearing again, fresh */
   NO_LINK: 1 << 15, /* the button went nowhere: the no-connection buzz */
+  FLOOR_LINE: 1 << 16, /* only with SEND_FLOOR: it is {"t":"floor","line":true} */
+  IN_LINE_TONE: 1 << 17, /* the in-line tone, one soft tick */
+  CHIRP_TWICE: 1 << 18, /* your turn: the squelch chirp twice, 120 ms apart */
+  MISSED_TURN: 1 << 19, /* "Missed your turn" for 5 s, no sound */
+  TAP_HINT: 1 << 20, /* OPEN_TAP_HINT_WORDS for 3 s, no sound */
+  PAUSED_HINT: 1 << 21, /* OPEN_PAUSED_WORDS for 3 s, no sound */
+  BUSY: 1 << 22, /* the tap's `floor` was `denied`: WAIT */
 });
 
 const ACT_NAMES = Object.entries(OPEN_ACT).sort((a, b) => a[1] - b[1]);
@@ -94,11 +117,31 @@ export class OpenMachine {
     this.deafUntil = 0; /* hearing nothing before this: 300 ms after playing, 2 s after its Turn */
     this.endBy = 0; /* TALKING: when to send `end` */
     this.lastTurn = 0; /* the last Turn, anyone's, or going open: for the quiet pause */
+    this.held = false; /* the talk button is down */
+    this.holdDone = false; /* and it has paused or carried on: its release is not a tap */
+    this.downAt = 0; /* when it went down */
+    this.lineUpOn = false; /* a tap may join the Line: lineUp() */
+    this.inLine = false; /* tapped into the Line: no `floor` for speech */
+    this.lined = false; /* inLine, and a `line` has had this Radio's id in it */
+    this.next = false; /* lined, and first */
+    this.yourTurn = false; /* granted from the Line, no speech yet: MUTED for the chirps, or YOUR_TURN */
   }
 
-  /** True while the microphone goes into talk-vad.js: LISTENING, ASKING and TALKING. */
+  /** Whether a tap may join the Line: on while the Channel is Line up. Changes no state. */
+  lineUp(on) {
+    this.lineUpOn = on;
+  }
+
+  /** How long the talk button has been held, up to OPEN_HOLD_MS, for the fill; 0 when not, or once done. */
+  holdMs(nowMs) {
+    if (!this.held || this.holdDone) return 0;
+    const held = ((nowMs >>> 0) - this.downAt) >>> 0;
+    return held < OPEN_HOLD_MS ? held : OPEN_HOLD_MS;
+  }
+
+  /** True while the microphone goes into talk-vad.js: LISTENING, ASKING, TALKING and YOUR_TURN. */
   hearing() {
-    return this.state === S.LISTENING || this.state === S.ASKING || this.state === S.TALKING;
+    return this.state === S.LISTENING || this.state === S.ASKING || this.state === S.TALKING || this.state === S.YOUR_TURN;
   }
 
   /** True while the page shows that it is open (the red band): WAITING to TALKING, never PAUSED. */
@@ -119,11 +162,24 @@ export class OpenMachine {
     return A.SHOW_OPEN | A.SEND_OPEN_ON;
   }
 
-  /** What stopping a Turn of its own takes: ASKING or TALKING. Without send, TALKING sends no `end`. */
+  /** Out of the Line, and out of a turn from it not yet started. Nothing is sent. */
+  #unline() {
+    this.inLine = this.lined = this.next = false;
+    this.yourTurn = false;
+    if (this.state === S.YOUR_TURN) this.state = S.LISTENING;
+  }
+
+  /**
+   * What stopping a Turn of its own takes: ASKING or TALKING, or in the Line, or granted from it
+   * with no speech yet. With send, TALKING, the Line and the turn from it send `end`.
+   */
   #stopTurn(send) {
-    if (this.state === S.ASKING) return (this.speechEnded ? 0 : A.STOP_CAPTURE) | A.DISCARD_PREROLL;
-    if (this.state === S.TALKING) return A.STOP_CAPTURE | (send ? A.SEND_END : 0);
-    return 0;
+    let acts = 0;
+    if (send && (this.inLine || this.yourTurn)) acts |= A.SEND_END;
+    this.#unline();
+    if (this.state === S.ASKING) return acts | (this.speechEnded ? 0 : A.STOP_CAPTURE) | A.DISCARD_PREROLL;
+    if (this.state === S.TALKING) return acts | A.STOP_CAPTURE | (send ? A.SEND_END : 0);
+    return acts;
   }
 
   /** Its own open Turn is over, for any reason: no `floor` for 2 s. */
@@ -152,8 +208,35 @@ export class OpenMachine {
     return acts;
   }
 
-  /** The clock, after every event: the receipt, the 30 s, the end of muting, the quiet pause. */
+  /** Your turn passed with no speech: out of the Line, and nothing sent. */
+  #missed() {
+    this.#unline();
+    return A.MISSED_TURN;
+  }
+
+  /** The talk button let go before 3 s, on the Channel with the switch at OPEN. */
+  #tap(now) {
+    const s = this.state;
+    if (s === S.CLOSED) return this.#goOpen(now); /* no receipt came: try again */
+    if (s === S.PAUSED) return A.PAUSED_HINT;
+    if (this.inLine || this.yourTurn) {
+      this.#unline(); /* leave the Line, or give up the turn from it */
+      return A.SEND_END;
+    }
+    if (this.lineUpOn && this.otherTalking && (s === S.LISTENING || s === S.MUTED)) {
+      this.inLine = true;
+      return A.SEND_FLOOR | A.FLOOR_LINE;
+    }
+    return A.TAP_HINT;
+  }
+
+  /** The clock, after every event: the 3 s hold, the receipt, the 30 s, the end of muting, the quiet pause. */
   #settle(now) {
+    if (this.held && !this.holdDone && reached(now, plus(this.downAt, OPEN_HOLD_MS))) {
+      this.holdDone = true;
+      const acts = this.state === S.CLOSED || this.state === S.PAUSED ? this.#goOpen(now) : this.#pause();
+      return acts | this.#settle(now);
+    }
     switch (this.state) {
       case S.WAITING:
         if (!reached(now, this.receiptBy)) return 0;
@@ -168,7 +251,7 @@ export class OpenMachine {
         if (this.awaitingPlayed && reached(now, this.playedBy)) this.#played(now);
         if (!reached(now, plus(this.lastTurn, OPEN_QUIET_MS))) {
           if (this.awaitingPlayed || !reached(now, this.deafUntil)) return 0;
-          this.state = S.LISTENING;
+          this.state = this.yourTurn ? S.YOUR_TURN : S.LISTENING;
           return A.RESET_VAD;
         }
         return this.#pause();
@@ -191,6 +274,7 @@ export class OpenMachine {
       case E.SWITCH_OFF:
         if (!this.switchOn) return 0;
         this.switchOn = false;
+        this.held = false; /* the button is the push-to-talk Radio's again */
         acts = this.#stopTurn(true);
         this.state = S.CLOSED;
         if (s === S.CLOSED) return 0;
@@ -216,13 +300,21 @@ export class OpenMachine {
         if (!this.link) return 0;
         this.link = false;
         this.otherTalking = false;
+        this.held = false; /* a hold cut short does nothing */
         if (s === S.CLOSED || s === S.PAUSED) return 0;
         acts = this.#stopTurn(false);
         this.state = S.CLOSED;
         return acts | A.SHOW_CLOSED;
 
       case E.SPEECH_STARTED:
-        if (s !== S.LISTENING) return 0;
+        if (s === S.YOUR_TURN) {
+          /* The Floor is its own already: the ring, then live. 30 s from `granted`, as any. */
+          this.state = S.TALKING;
+          this.yourTurn = false;
+          this.lastTurn = now;
+          return A.START_CAPTURE | A.FLUSH_PREROLL;
+        }
+        if (s !== S.LISTENING || this.inLine) return 0; /* in the Line, its voice asks nothing */
         this.state = S.ASKING;
         this.speechEnded = false;
         return A.SEND_FLOOR | A.START_CAPTURE;
@@ -237,6 +329,11 @@ export class OpenMachine {
         return A.STOP_CAPTURE | A.SEND_END;
 
       case E.GRANTED:
+        if (this.inLine) {
+          /* From the Line with no `within`: that service waits only 1.5 s. Give it up at once. */
+          this.#unline();
+          return A.SEND_END | A.MISSED_TURN;
+        }
         if (s !== S.ASKING) return 0;
         if (this.speechEnded) {
           this.#afterOwnTurn(now);
@@ -247,11 +344,45 @@ export class OpenMachine {
         this.lastTurn = now;
         return A.FLUSH_PREROLL;
 
+      case E.YOUR_TURN:
+        if (!this.inLine) return 0;
+        /* Two chirps, then deaf while they play and 300 ms after; then speech starts the Turn. */
+        this.#unline();
+        this.yourTurn = true;
+        this.otherTalking = false;
+        this.state = S.MUTED;
+        this.endBy = plus(now, OPEN_TURN_END_MS);
+        this.lastTurn = now;
+        this.deafUntil = now;
+        this.#awaitPlayed(now);
+        return A.CHIRP_TWICE;
+
+      case E.WINDOW_PASSED:
+        return this.yourTurn ? this.#missed() : 0;
+
       case E.DENIED:
+        if (this.inLine) {
+          /* The Line is full, the service predates open Members in it, or it became Break in. */
+          this.#unline();
+          return A.BUSY;
+        }
         if (s !== S.ASKING) return 0;
         acts = this.#stopTurn(false);
         this.state = this.otherTalking ? S.MUTED : S.LISTENING;
         return acts;
+
+      case E.NEXT_IN_LINE:
+      case E.IN_LINE:
+        if (!this.inLine) return 0;
+        acts = this.lined ? 0 : A.IN_LINE_TONE;
+        this.lined = true;
+        this.next = ev === E.NEXT_IN_LINE;
+        return acts;
+
+      case E.NOT_IN_LINE:
+        /* Before its own `floor` reached the service, a `line` without it means nothing. */
+        if (this.inLine && this.lined) this.#unline();
+        return 0;
 
       case E.OTHER_TALKING:
         if (!this.link) return 0;
@@ -268,6 +399,7 @@ export class OpenMachine {
         return 0;
 
       case E.END_MINE:
+        if (this.yourTurn) return this.#missed(); /* `silence`: no speech in the window */
         if (s !== S.TALKING) return 0;
         this.#afterOwnTurn(now);
         return A.STOP_CAPTURE;
@@ -276,11 +408,18 @@ export class OpenMachine {
         if (this.awaitingPlayed && !this.otherTalking) this.#played(now);
         return 0;
 
-      case E.BUTTON:
+      case E.BUTTON_DOWN:
         if (!this.switchOn) return 0;
         if (!this.link) return A.NO_LINK;
-        if (s === S.CLOSED || s === S.PAUSED) return this.#goOpen(now);
-        return this.#pause();
+        this.held = true;
+        this.holdDone = false;
+        this.downAt = now;
+        return 0;
+
+      case E.BUTTON_UP:
+        if (!this.held) return 0;
+        this.held = false;
+        return this.holdDone ? 0 : this.#tap(now);
 
       case E.TICK:
         return 0;
