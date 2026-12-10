@@ -7,8 +7,9 @@ import PopsRadioKit
 /// What an iPhone that isn't on a Channel shows (#307, docs/client-behaviour.md, RFC 0003):
 /// the Pairing code in large type as two groups of three, its QR code (the Portal's add
 /// link), and "Ask an Admin to add this Radio". Once an Admin has added it, its name and
-/// "Added", until the Channel list arrives (#308). Settings still hold the hack day path:
-/// a name, a Channel name and the token.
+/// "Added", until the Channel list arrives (#308). Beneath the code is the second way in: Sign in,
+/// if an Admin has added you (#325). Settings still hold the hack day path: a name, a Channel
+/// name and the token.
 struct PairingView: View {
     @ObservedObject var pairing: PairingModel
     @ObservedObject var radio: RadioModel
@@ -40,7 +41,7 @@ struct PairingView: View {
             .padding()
         }
         .sheet(isPresented: $showingSettings) {
-            SettingsView(settings: radio.settings) { radio.update($0) }
+            SettingsView(settings: radio.settings, radio: radio) { radio.update($0) }
         }
         .onAppear {
             pairing.appActive(scenePhase == .active)
@@ -71,7 +72,7 @@ struct PairingView: View {
                 Color.white.opacity(0.08)
             }
         }
-        .frame(width: 240, height: 240)
+        .frame(width: 200, height: 200)
         Text("Ask an Admin to add this Radio")
             .font(.title3.bold())
             .multilineTextAlignment(.center)
@@ -79,6 +80,8 @@ struct PairingView: View {
             .font(.footnote)
             .foregroundStyle(.white.opacity(0.7))
             .multilineTextAlignment(.center)
+        // The second way in, beneath the code (#325).
+        SignInSection(signIn: radio.signIn)
     }
 
     @ViewBuilder

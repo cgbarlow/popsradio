@@ -12,6 +12,9 @@ struct PopsRadioApp: App {
             // (#307). TEMPORARY(hack day): one set up with a name, a Channel and the token joins by name.
             if radio.route == .pairing {
                 PairingView(pairing: radio.pairing, radio: radio)
+            } else if radio.route == .empty {
+                // Signed in, with no Channels yet (#325): never a Pairing code.
+                SignedInEmptyView(radio: radio)
             } else {
                 RadioView(radio: radio)
             }
@@ -124,10 +127,13 @@ struct RadioView: View {
             .padding()
         }
         .sheet(isPresented: $showingSettings) {
-            SettingsView(settings: radio.settings, turns: radio.takingTurns) { radio.update($0) }
+            SettingsView(settings: radio.settings, radio: radio, turns: radio.takingTurns) { radio.update($0) }
         }
         .sheet(isPresented: $showingChannels) {
             ChannelListView(channels: radio.channels, current: radio.current?.ref) { radio.choose($0) }
+        }
+        .onChange(of: radio.testSignOutStep) { _, step in
+            if step == 1 { showingSettings = true } // CI's sign-out (#325)
         }
         .onChange(of: radio.channels.count, initial: true) { _, count in
             if radio.openListOnce && count > 1 {
@@ -353,10 +359,11 @@ struct ChannelListView: View {
     }
 }
 
-/// The settings sheet: the Member name, the Channel name and the token, and the Channel's Taking
-/// turns, read only (docs/client-behaviour.md, "Settings").
+/// The settings sheet: who is signed in, with Sign out (#325); the Member name, the Channel name
+/// and the token, and the Channel's Taking turns, read only (docs/client-behaviour.md, "Settings").
 struct SettingsView: View {
     @State var settings: RadioSettings
+    let radio: RadioModel
     /// The Channel's Taking turns: only an Owner or Admin changes it, in the Portal.
     var turns: TakingTurns = .breakIn
     var save: (RadioSettings) -> Void
@@ -365,6 +372,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                SignedInSettingsSection(radio: radio)
                 Section {
                     TextField("Your name", text: $settings.name)
                         .textContentType(.name)

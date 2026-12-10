@@ -15,6 +15,8 @@ final class PairingModel: ObservableObject {
     private let controller: PairingController
     private var onScreen = false
     private var active = false
+    /// A sign-in is going on (#325): the key is about to be bound another way.
+    private var paused = false
 
     /// `service` is the Channel service, as `ChannelAddress.service(override:)` gives it. The
     /// signer is the one the Channel list and the joins use, so they share the key and the clock.
@@ -36,6 +38,12 @@ final class PairingModel: ObservableObject {
         update()
     }
 
+    /// Stop asking while a sign-in goes on (#325), and start again after.
+    func pause(_ pause: Bool) {
+        paused = pause
+        update()
+    }
+
     /// No Channels after all (#308): the pairing screen from the start, asking again if it's up.
     func unpaired() {
         controller.unpaired()
@@ -43,7 +51,7 @@ final class PairingModel: ObservableObject {
     }
 
     private func update() {
-        controller.setVisible(onScreen && active)
+        controller.setVisible(onScreen && active && !paused)
     }
 
     private func refresh() {

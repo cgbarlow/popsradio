@@ -6,7 +6,8 @@ name: iOS
 
 # PopsRadioKit's tests read the spec's examples and core's Frame vectors (#298), core's sound
 # values and client-behaviour.md's screen colours (#302), core's voice activity vectors (#660), and the
-# macOS job joins a local Channel service (#299), so a change to any of them runs them too.
+# macOS job joins a local Channel service (#299) and signs in through a played Access (#325), so a
+# change to any of them runs them too.
 on:
   pull_request:
     paths:
@@ -22,6 +23,8 @@ on:
       - "service/test/tone-talker.mjs"
       - "service/test/opus-talker.mjs"
       - "service/test/recorder.mjs"
+      - "android/ci/play-access.mjs"
+      - "talk/fake-access.mjs"
   push:
     branches: [main]
     paths:
@@ -37,6 +40,8 @@ on:
       - "service/test/tone-talker.mjs"
       - "service/test/opus-talker.mjs"
       - "service/test/recorder.mjs"
+      - "android/ci/play-access.mjs"
+      - "talk/fake-access.mjs"
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -62,7 +67,7 @@ jobs:
   app:
     name: App on the iOS simulator
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: ios
@@ -94,7 +99,8 @@ jobs:
           echo "TEST_TOKEN=$token" > .dev.vars
           echo "POPSRADIO_LIVE_TOKEN=$token" >> "$GITHUB_ENV"
           # No Workers AI under --local: FAKE_TRANSCRIPT is every Turn's words (#304).
-          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on > wrangler-dev.log 2>&1 &
+          # ACCESS_CERTS_URL: android/ci/play-access.mjs plays Access, with Managed OAuth, for the sign-in (#325).
+          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on --var ACCESS_CERTS_URL:http://127.0.0.1:8798/certs > wrangler-dev.log 2>&1 &
           for i in $(seq 1 90); do
             if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/)" = "200" ]; then
               echo "wrangler dev is up after ${i} s"; break
@@ -896,6 +902,13 @@ jobs:
           echo "--- on the Channel, suspended"; grep -E "PopsRadio: (Screen|CLOSED|CHANNELS)" build/app-archive.log | tail -6
           echo "--- started while suspended, then restored"; grep -E "PopsRadio: (Screen|CLOSED|CHANNELS)" build/app-closed.log
 
+      # Sign in beside the pairing screen (#325): a new iPhone signs in through Access, played with
+      # Managed OAuth, is given a Channel, takes a Turn that a scripted Member hears, and signs
+      # out, back to the pairing screen with a new key. ci/sign-in.sh says how.
+      - name: Sign in, a Channel, a Turn, and sign out
+        run: |
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN OUT=build/sign-in bash ci/sign-in.sh
+
       - name: wrangler dev log
         if: always()
         run: cat ../service/wrangler-dev.log || true
@@ -969,5 +982,6 @@ jobs:
             ios/build/app-sounds.log
             ios/build/tone-talker-sounds.log
             ios/build/sounds-as-played.wav
+            ios/build/sign-in/
             ios/swift-test-macos.log
           if-no-files-found: warn

@@ -481,4 +481,72 @@ final class ChannelsControllerTests: XCTestCase {
         c.pressed()
         XCTAssertEqual(http.sent.count, 4, "open: a press is just a press")
     }
+
+    // MARK: - Signed in for a Person (#325)
+
+    func testSignedInAnEmptyListAsksForChannelsAndLooksAgainEvery15s() async {
+        let http = FakeHTTP([listed([]), listed([]), listed([kitchen], etag: #""2""#)])
+        let c = controller(http)
+        c.signedIn = true
+        var unpaired = 0
+        c.onUnpaired = { unpaired += 1 }
+        c.start()
+        await settle("signed in with no Channels") { c.state == .empty && self.sleep.sleepers == 1 }
+        XCTAssertEqual(sleep.requests, [15])
+        XCTAssertEqual(unpaired, 0, "never the pairing screen")
+        XCTAssertEqual(connector.sockets.count, 0)
+        sleep.wake()
+        await settle("looked again") { http.sent.count == 2 && self.sleep.sleepers == 1 }
+        XCTAssertEqual(c.state, .empty)
+        // An Admin gives the Person a Channel: on it, by reference.
+        sleep.wake()
+        await settle("on the Channel") { c.state == .channels }
+        XCTAssertEqual(c.current, kitchen)
+        XCTAssertTrue(connector.last.url.absoluteString.contains("/ref/kitchen0ref/ws?"))
+    }
+
+    func testSignedInAChannelTakenAwayLeavesItForTheEmptyScreen() async {
+        let http = FakeHTTP([listed([kitchen]), listed([], etag: #""2""#)])
+        let c = controller(http)
+        c.signedIn = true
+        c.start()
+        await settle("on the Channel") { c.state == .channels && self.sleep.sleepers == 1 }
+        let old = connector.last
+        old.open()
+        old.join()
+        old.say(#"{"t":"channels"}"#)
+        await settle("no Channels") { c.state == .empty }
+        XCTAssertNotNil(old.closedWith)
+        XCTAssertNil(c.session)
+        XCTAssertNil(c.current)
+        XCTAssertTrue(c.signedIn)
+    }
+
+    func testSignedInRemovedGoesToThePairingScreenNoLongerSignedIn() async {
+        let c = controller(FakeHTTP([error(410, "Removed")]))
+        c.signedIn = true
+        var unpaired = 0
+        c.onUnpaired = { unpaired += 1 }
+        c.start()
+        await settle("the pairing screen") { c.state == .pairing }
+        XCTAssertEqual(unpaired, 1)
+        XCTAssertFalse(c.signedIn)
+    }
+
+    func testUnpairLeavesTheChannelForThePairingScreen() async {
+        let c = await started(FakeHTTP([listed([kitchen])]))
+        c.signedIn = true
+        let old = connector.last
+        old.open()
+        old.join()
+        var unpaired = 0
+        c.onUnpaired = { unpaired += 1 }
+        c.unpair()
+        XCTAssertEqual(c.state, .pairing)
+        XCTAssertNotNil(old.closedWith)
+        XCTAssertNil(c.current)
+        XCTAssertFalse(c.signedIn)
+        XCTAssertEqual(unpaired, 1)
+        await settle("no more asking") { !c.isAsking }
+    }
 }

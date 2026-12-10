@@ -17,6 +17,9 @@ import Foundation
 ///   `closed`, #450): CLOSED, keeping its key, list and Channel, off the Channel, and fetches
 ///   its list again every `Retry-After` (60 s after a close), once on `start()`, and on a press
 ///   at most once a minute, never sooner. A 200 list takes it back to its Channel; 403 to pairing.
+/// - **signed in for a Person** (`signedIn`, #325, docs/protocol.md "Following a Person"): an
+///   empty list is `.empty`, never the pairing screen, and it fetches again every 15 s while
+///   running. `Not paired` or `Removed` still go to the pairing screen, no longer signed in.
 ///
 /// `start()` and `stop()` are the foreground's controls, as ChannelSession's are, so Apple's
 /// Push to Talk framework can drive them later (#310). `swipe(by:)` and `choose(_:)` change
@@ -32,6 +35,8 @@ public final class ChannelsController {
         case channels
         /// The Account is closed: CLOSED, off the Channel, with `list` and `current` kept.
         case closed
+        /// Signed in, and the Person has no Channels yet: "Ask an Admin to give you Channels".
+        case empty
     }
 
     /// Fetch the list at least this often while running, in seconds.
@@ -49,6 +54,9 @@ public final class ChannelsController {
     public private(set) var session: ChannelSession?
     /// Why the last fetch failed, in sentence case for the screen; nil after a good answer.
     public private(set) var problem: String?
+    /// The Radio is signed in for a Person (#325): an empty list waits for Channels. Set false
+    /// again whenever it goes to the pairing screen.
+    public var signedIn = false
 
     /// Called on every change to the above.
     public var onChange: (() -> Void)?
@@ -123,7 +131,12 @@ public final class ChannelsController {
         session?.stop()
     }
 
-    /// The pairing screen says an Admin has added this Radio: fetch the list and join.
+    /// Back to the pairing screen at once, as after `Removed`: signing out (#325).
+    public func unpair() {
+        toPairing()
+    }
+
+    /// The pairing screen says an Admin has added this Radio, or the Radio signed in: fetch the list and join.
     public func paired() {
         guard state == .pairing else { return }
         state = .starting
@@ -218,8 +231,17 @@ public final class ChannelsController {
         problem = nil
         list = got
         guard let next = got.whereNext(on: current?.ref ?? remembered) else {
-            toPairing()
-            return nil
+            guard signedIn else {
+                toPairing()
+                return nil
+            }
+            // Signed in with no Channels: never a Pairing code; look again every 15 s.
+            leaveSession()
+            session = nil
+            current = nil
+            state = .empty
+            changed()
+            return SignIn.emptyEvery
         }
         let reopened = state == .closed
         state = .channels
@@ -308,6 +330,7 @@ public final class ChannelsController {
         retry = 0
         problem = nil
         state = .pairing
+        signedIn = false
         onUnpaired?()
         changed()
     }
