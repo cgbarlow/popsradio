@@ -300,27 +300,26 @@ The relay already knows every device, so a small admin layer beside it can manag
 
 ## Open channel mode
 
-A toggle switch on the unit chooses between PUSH (hold the button to talk) and OPEN (hands-free). This section is a design proposal, not sourced research, and nothing here is tested.
+A toggle switch on the unit chooses between PUSH (hold the button to talk) and OPEN (hands-free). What OPEN does on every Radio was decided in [RFC 0012](rfcs/0012-open-mode.md), with the 3-second hold to pause from [RFC 0014](rfcs/0014-tap-to-line-up.md). The wire and Floor rules are in [Overline's Open Mode](protocol.md#open-mode) and [Open Turns](protocol.md#open-turns), and the light, words, sounds and voice-activity values are in [client behaviour](client-behaviour.md#open-mode). It is built on the R1, the phone apps and the browser. On this radio it is still to build: the switch waits on the radio's input drivers (#664), and OPEN on the puck is #663. So the hardware notes below are untested.
 
 **What OPEN is.** A hands-free walkie, not a phone call. The unit sends when it hears speech and stops when it goes quiet, and still only one person talks at a time. While the other person is talking, the local microphone is muted, so the speaker cannot feed back and no echo cancelling is needed. A true two-way call would need Espressif's echo-cancelling front end (820 KB and a third of a core) and probably a codec board that supplies an echo reference, such as the ES8311. That is a later step.
 
 **Why a physical switch.** You can see and feel which way it is set. Nothing can switch it on from anywhere else. A latching toggle cannot be moved by software, so the timeout pauses the mode instead of leaving it.
 
-**Rules.**
+**What was decided, in short.** The specs above are the source; this is what matters for the hardware.
 
-- The microphone hears only while the talk button is held, or while the person with the Radio has switched it to OPEN, with the red light on and every other Radio on the Channel showing it. Nothing can switch it on from anywhere else.
-- The red light is on, and the screen says OPEN, whenever the microphone can hear.
-- The unit says which channel is open, such as "Channel open to family. Everyone on this channel can hear you", and "Channel closed" when it stops. Every other unit on the channel shows that it is open.
-- OPEN works on whichever channel the knob is on, group channels included. Everyone on that channel hears what the microphone picks up. The knob is locked while the channel is open, so an open microphone cannot be turned onto another channel by accident.
-- On a group channel it is still one talker at a time: the relay gives the floor to whoever starts speaking first, and the others hear them. A pressed button beats an open microphone, an open Turn lasts at most 30 seconds, and an open unit waits 2 seconds between its Turns.
-- After ten minutes with no speech the unit pauses and says so. A press of the big button resumes; a press at any time pauses.
+- The red light is on whenever the microphone can hear without the button, and off while paused. Every other Radio on the Channel shows that this one is open.
+- Going open, the unit names the Channel ("Channel open to family. Everyone on this channel can hear you") and plays a rising chime; closing, "Channel closed" and a falling chime. Until spoken Channel names come (#452), the radio shows the words and plays the chime.
+- The knobs are locked while open, so an open microphone cannot be turned onto another Channel by accident. OPEN works on group Channels too.
+- One talker at a time. On a Break in Channel, the default, a pressed button beats an open microphone, and the open Turn gives way. An open Turn lasts at most 30 seconds, and an open unit waits 2 seconds after its own Turn before it can take the Floor again.
+- Holding the orange button for 3 seconds pauses and resumes; a tap shows "Just talk. Hold for 3 seconds to pause", or on a Line up Channel while someone talks, joins the Line. After ten minutes with no Turn the unit pauses itself and says so.
 - Pop decides whether to use it, and the printed card explains the red light.
 
-**Cost.** One SPDT toggle switch and one GPIO pin. The relay's Floor rule for open Turns, and the `open` message that tells every unit, are in [Overline](protocol.md#open-mode) (RFC 0012).
+**Cost.** One SPDT toggle switch and one GPIO pin. `core/controls.c` already reads it, and `core/` has the voice-activity detection and the open state machine that the R1, phone and browser ports follow.
 
 **Power and data.** The radio cannot use light sleep while open. At about 22 mA awake and 180 mA while sending, a 1000 mAh cell gives roughly a day and a half if mostly quiet and about 4 hours of solid talk (my arithmetic, 80% usable). So OPEN is for the dock. Data stays at about 21 MB per hour of actual talk, provided silence is not sent.
 
-**Open questions.** Whether voice-activated sending clips first words (pre-roll should cover it), a reliable voice-activity threshold in a room with a television on, whether ten minutes is the right pause, and which switch suits an older thumb.
+**Open questions,** for the week with Pop (#665): whether voice-activated sending clips first words (the 300 ms pre-roll should cover it), a reliable voice-activity threshold in a room with a television on, whether ten minutes is the right pause, whether 30 seconds and giving way to a press feel right, the battery and data it really uses, and which switch suits an older thumb.
 
 ## Risks and open questions
 
