@@ -29,45 +29,49 @@ The case comes two ways, and other shapes we looked at:
 
 ## Where it's at
 
-This is a family project. The design is decided, in [Design Decisions](docs/Design%20Decisions.md). The radio itself isn't built yet, but its service, its protocol and three stand-in Radios are, and they talk to each other.
+This is a family project. The design is decided, in [Design Decisions](docs/Design%20Decisions.md). The radio itself isn't built yet, but its service, its protocol and several stand-in Radios are, and they talk to each other: two Rabbit R1s, a web browser, an ESP32 puck, an Android phone app and an iPhone app.
 
 **What works today:**
 
-- **Hold to talk between Radios** on a shared Channel, one Talker at a time, with the chirp, busy tone and roger beep. A Radio today is a reflashed Rabbit R1 running our app, a browser on [talk.html](https://popsradio.chrisbarlow.nz/talk.html), or an ESP32 puck with a round touch screen. On the 4 December [hack day](docs/Hack%20Day%20Action%20Plan.md) the two R1s talked from different rooms and over a phone hotspot ([the film](https://youtu.be/PsA2vVSTCCk)).
+- **Hold to talk between Radios** on a shared Channel, one Talker at a time, with the chirp, busy tone and roger beep. A Radio today is a reflashed Rabbit R1 running our app, a browser on [talk.html](https://popsradio.chrisbarlow.nz/talk.html), an ESP32 puck with a round touch screen, or an Android or iPhone app. On the 4 December [hack day](docs/Hack%20Day%20Action%20Plan.md) the two R1s talked from different rooms and over a phone hotspot ([the film](https://youtu.be/PsA2vVSTCCk)).
+- **The phone apps.** The Android app is a signed download from GitHub Releases. The iPhone app is built and tested on every change, but isn't signed or on TestFlight yet ([#295](https://github.com/cgbarlow/popsradio/issues/295), [#309](https://github.com/cgbarlow/popsradio/issues/309)).
+- **Accounts and the Portal.** A family's Account holds its Channels, its people and its Radios. In the Portal, an Owner or Admin invites people, chooses each Channel's region, and adds a Radio by the Pairing code it shows. Each Radio then has its own key ([RFC 0003](docs/rfcs/0003-radio-keys-and-pairing.md)). People sign in with a code sent by email, in the Portal, the browser Radio and the Android app.
+- **OPEN, hands-free,** on the R1, the phone apps and the browser ([RFC 0012](docs/rfcs/0012-open-mode.md)). The Radio takes Turns by voice, and every other Radio on the Channel shows that it is open. Holding the talk button for 3 seconds pauses it, and it pauses itself after 10 minutes with nobody talking ([RFC 0014](docs/rfcs/0014-tap-to-line-up.md)).
+- **Taking turns.** Each Channel is Break in or Line up, set in the Portal. On a Line up Channel, a tap while someone talks joins the Line, and two chirps say it's your turn. Every Turn shows its last 10 seconds counting down ([RFC 0013](docs/rfcs/0013-taking-turns.md)).
+- **Transcripts and Notes.** Each Turn's words appear on every Radio on the Channel, and a Radio coming on gets the last 20. Typed Notes sit among them ([RFC 0011](docs/rfcs/0011-typed-messages.md)). Any Member can turn the Channel Private, which stops both being kept.
 - **The Channel service** is live at `pops-api.chrisbarlow.nz`.
-- **Transcripts.** Each Turn's words appear on every Radio on the Channel, and a Radio coming on gets the last 20. Any Member can turn the Channel Private, which stops them.
-- **[Overline](docs/protocol.md),** the protocol every Radio speaks, is written up as an Internet-Draft, and changes to it go through [RFCs](docs/rfcs/README.md).
+- **[Overline](docs/protocol.md),** the protocol every Radio speaks, is written up as an Internet-Draft, and changes to it go through [RFCs](docs/rfcs/README.md). Fourteen have been accepted.
 
 **Not as designed yet:**
 
-- **Sign-in.** Every Radio uses one shared test token, so we can't let other people on yet. Pairing a Radio to a family's Account comes next.
+- **Sign-in.** Radios have their own keys and people sign in, but every Radio still sends one shared test token as well, a hack-day shortcut until proper sign-in is decided ([#153](https://github.com/cgbarlow/popsradio/issues/153)). The iPhone app has no sign-in yet.
+- **Notifications.** The R1 shows a line when someone talks on another of its Channels. The service and the browser can send and show notifications, but none go out until the push keys are set ([#478](https://github.com/cgbarlow/popsradio/issues/478)). The phone apps' are still to build ([#483](https://github.com/cgbarlow/popsradio/issues/483), [#484](https://github.com/cgbarlow/popsradio/issues/484)).
 - **Encryption.** The design seals messages on the radio so the server can't open them. Today they are protected on the way to the service and no further, and the service reads each Turn to write its Transcript unless the Channel is Private.
-- **Audio.** Radios send uncompressed audio unless switched to Opus, which is new.
+- **Audio.** Most Radios send uncompressed audio unless switched to Opus. The iPhone app sends Opus.
 - **Delay.** Nobody has measured it yet ([#47](https://github.com/cgbarlow/popsradio/issues/47)). By ear it's about half a second.
+- **Pop.** He hasn't had his week with it yet, so OPEN hasn't been tried with him ([#665](https://github.com/cgbarlow/popsradio/issues/665)).
 
 What happened when is in the [changelog](CHANGELOG.md). Each day's changes, with pictures, are in the [changes view](https://popsradio.chrisbarlow.nz/tools/changes.html).
 
 | Stage | What | Status |
 | --- | --- | --- |
-| 1a | Get two Rabbit R1s ready: reflashed, rooted, the side button as push-to-talk, and Zello as a fallback. Plus the protocol spec v0.1 draft | Done, 28 November |
-| 1b | Before the hack day: the channel service built, deployed and checked, and our app on both R1s, talking R1 to R1 through it (side button included, no audio yet) | Done, 29 November |
-| 1c | [Hack day](docs/Hack%20Day%20Action%20Plan.md): real audio. Capture, playback and sounds in our app, so the two R1s talk through it | Done, 4 December. The delay is still to be measured ([#47](https://github.com/cgbarlow/popsradio/issues/47)) |
-| 2a | Build the radio from modules: three knobs, a 2.4 inch screen, FM and the mesh radio, about NZ$61 in parts | Next |
-| 2b | Put it on one custom board that opens up for plug-in cards: 10 boards, then 100 base kits at about NZ$44 each to make | After 2a |
-| 3 | A family app for iOS and Android, to talk to Pop's radio from a phone | Later |
-| 4 | A direct path between homes, only if the trials show it's needed | If needed |
-| Later | Certify it, then built radios and a batch of 1,000 base kits at about NZ$33 each to make | After the first 100 |
+| 1 | Prove it on stand-ins: two Rabbit R1s, a browser, an ESP32 puck and the phone apps, all on our own Channel service. Then a week with Pop | Nearly done. The R1s were ready on 28 November, the service on 29 November, real audio on the 4 December hack day, Accounts and the phone apps on 5 and 6 December, and OPEN and taking turns on 8 and 9 December. Still to do: the week with Pop, and measuring the delay |
+| 2 | Build the radio from modules: three knobs, a 2.4 inch screen, FM and the mesh radio, about NZ$61 in parts | Started. The firmware builds for it and draws its screen. The modules are still to buy and wire ([#453](https://github.com/cgbarlow/popsradio/issues/453)) |
+| 3 | A beta: more families try it, on the phone apps and the browser first, and tell us what to fix. We're also looking at crowdfunding to help pay for the first boards | Planned |
+| 4 | Put it on one custom board that opens up for plug-in cards: 10 boards, then 100 base kits at about NZ$44 each to make | After 2 |
+| 5 | Certify it, then built radios and a batch of 1,000 base kits at about NZ$33 each to make | After the first 100 |
+| If needed | A direct path between homes, only if the trials show it's needed | If needed |
 | Later | A kids' mini phone: a smaller, cheaper radio that only reaches the people parents approve | Idea |
 | Later | Approved apps from other people, on the [platform](docs/Pop's%20Radio%20as%20a%20Platform.md) | Idea |
 
-Every stage uses the same serverless service, the same code core and the same sounds, so R1s, ESP32 radios and phones can share a channel. The design is locked in the [service design](docs/Walkie-Talkie%20Service%20Design.md).
+Stages 2 and 4 are 2a and 2b in [Design Decisions](docs/Design%20Decisions.md#the-order-of-work). Every stage uses the same serverless service, the same code core and the same sounds, so R1s, ESP32 radios, phones and browsers can share a channel. The design is locked in the [service design](docs/Walkie-Talkie%20Service%20Design.md).
 
 ### Making the R1 work count
 
-The R1 is a temporary client. Most of what Stage 1 builds is used again in Stage 2:
+The R1 is a stand-in. Most of what Stage 1 builds is used again in Stage 2:
 
-- **Used again as is:** the serverless service, the update system, the protocol, the sounds and screen states, and everything learned from the week with Pop.
-- **Written once for all:** a small C library holding the protocol, encryption, jitter buffer, turn-taking and speech shaping (making voices clearer for older ears). The R1 app calls it, the ESP32 firmware compiles the same files, and the iOS and Android family app will use it too. The R1 app itself becomes the start of the Android family app.
+- **Used again as is:** the serverless service, the protocol, the Portal, the sounds and screen states, and everything learned from the week with Pop.
+- **Written once, followed everywhere:** a small C library, `core/`, holds the protocol's Frames, turn-taking, open mode, the playout buffer and the sounds, with their test cases. The ESP32 firmware compiles it, and the R1, phone and browser apps carry ports of it in their own languages. The R1 app's code is now the Android phone app's too.
 - **Built first:** a written protocol spec and a laptop test client, so the server can be tested without either device and the two devices can be checked against each other.
 - **R1 only, kept small:** reflashing, the button remap and locking the R1 to one app.
 
@@ -78,7 +82,7 @@ Afterwards the R1s can stay on the same channels as the ESP32 radios. The detail
 - **Hold to talk.** One talker at a time, like a real radio. A chirp says it's ready, a roger beep says the message ended.
 - **A knob picks who.** The right-hand knob says each name out loud. A channel can be one person or a group, such as the whole family.
 - **More than talk.** The left-hand knob picks what the radio is doing: Talk, FM radio, internet radio, or games and a chess clock. The family chooses which appear. Holding the orange button always talks.
-- **PUSH / OPEN switch.** Flip to OPEN to talk hands-free, taking turns. It works on group channels too, and the radio says out loud who can hear. The red light stays on whenever the microphone can hear, and every other Radio on the Channel shows that it is open. Only the switch on the radio itself turns it on. This part is a design proposal and hasn't been tested.
+- **PUSH / OPEN switch.** Flip to OPEN to talk hands-free, taking turns. It works on group channels too, and the radio says out loud who can hear. The red light stays on whenever the microphone can hear, and every other Radio on the Channel shows that it is open. Only the switch on the radio itself turns it on. It works today on the R1, the phone apps and the browser, switched on from the screen. The radio's real switch is still to come, and Pop hasn't tried it yet.
 - **Opens up.** Take the back off and there are sockets for plug-in cards and sensors, with no soldering. It is the radio Pop's younger self would have opened. For licensed hams, a planned card makes it a 2 m radio, radio to radio. See the [tinkerer's page](https://popsradio.chrisbarlow.nz/tinker.html).
 - **A mesh that is always on.** Every built radio carries a small Meshtastic radio that needs no internet. Radios in range pass short text messages along, so a message can cross a suburb in a power cut. It is connectivity, not a mode: there is nothing for Pop to do. Text only, and best efforts.
 - **Up and about.** If Pop agrees, his radio tells the family when it has first been used each day, and theirs tell him. It never listens, and it is not an alarm.
