@@ -99,7 +99,8 @@ shot sign-in-1-pairing
 
 # 2. Sign in, through the Custom Tab. The name: the phone's model to start with; this run's own,
 #    so runs don't share it.
-nameBounds=$(ui | grep -oE 'class="android.widget.EditText"[^>]*bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | head -1)
+# Found by its description: the radio screen's Note field is an EditText too, beneath the pairing screen.
+nameBounds=$(ui | grep -oE 'class="android.widget.EditText"[^>]*content-desc="Name for this Radio"[^>]*bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | head -1)
 [ -n "$nameBounds" ] || fail "no name field"
 read -r x1 y1 x2 y2 <<< "$(echo "$nameBounds" | tr -c '0-9' ' ')"
 adb shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))

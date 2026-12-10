@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Radio, STATES } from "./talk-radio.js";
 import { readFrame, safeBase, PCM_BYTES } from "./talk-wire.js";
+import { plain } from "./talk-names.js";
 
 const pcm = (n) => new Uint8Array(PCM_BYTES).fill(n);
 
@@ -307,14 +308,14 @@ test("the talking note and the LISTENING name use the last-seen name after a Mem
   r.press();
   ws.from({ t: "denied", who: 2 });
   assert.equal(r.view().state, STATES.WAIT);
-  assert.equal(r.view().note, "Nana is talking");
+  assert.equal(plain(r.view().note), "Nana is talking");
   r.release();
   ws.from({ t: "end", who: 2, reason: "end" });
   ws.from({ t: "talking", who: 7 }); // never seen
   assert.equal(r.view().talkerName, "Someone");
   r.press();
   ws.from({ t: "denied", who: 7 });
-  assert.equal(r.view().note, "Someone is talking");
+  assert.equal(plain(r.view().note), "Someone is talking");
   r.stop();
 });
 

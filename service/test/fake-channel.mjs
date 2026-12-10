@@ -23,6 +23,13 @@ globalThis.Response = new Proxy(globalThis.Response, {
 });
 const { Channel } = await import("../src/channel.ts");
 
+/**
+ * Ends RFC 0010's re-take hold-off on the Channel `ch` (#585), as if its last Talker pressed
+ * again more than 500 ms after their Turn: for tests of something else that take the Floor
+ * again at once. test/frame-limits.test.mjs tests the hold-off itself, with its own clock.
+ */
+export const pastHoldOff = (ch) => void (ch.holds = []);
+
 function socket() {
   return {
     readyState: 1,
@@ -46,10 +53,10 @@ function socket() {
 /**
  * A Channel instance over `stored`, with nobody on it yet. `env`: the service's, for a
  * Channel that reaches its Account (#312's pushes); none by default. `settle()` waits for
- * what it handed to waitUntil, such as a Turn's pushes.
+ * what it handed to waitUntil, such as a Turn's pushes. `sockets`: the connections it wakes
+ * with, for an instance made fresh over another's storage, as after hibernation.
  */
-export async function channel(stored, env = {}) {
-  const sockets = [];
+export async function channel(stored, env = {}, sockets = []) {
   const pending = [];
   const ctx = {
     storage: {
@@ -80,5 +87,20 @@ export async function channel(stored, env = {}) {
   const settle = async () => {
     while (pending.length) await Promise.allSettled(pending.splice(0));
   };
-  return { ch, connect, sockets, settle, join: async (name, more) => (await connect(name, {}, more), sockets.at(-1)) };
+  /**
+   * `ws`'s Member takes a Turn of `spurt`: the Floor, one Frame and `end`, so /transcribe can
+   * then give its words. Past any re-take hold-off, as a person pressing again a moment later.
+   */
+  const talk = async (ws, spurt) => {
+    const f = new Uint8Array(8 + 40);
+    const v = new DataView(f.buffer);
+    v.setUint8(0, 1);
+    v.setUint16(2, ws.attachment.id);
+    v.setUint16(4, spurt);
+    pastHoldOff(ch);
+    await ch.webSocketMessage(ws, '{"t":"floor"}');
+    await ch.webSocketMessage(ws, f.buffer);
+    await ch.webSocketMessage(ws, '{"t":"end"}');
+  };
+  return { ch, connect, sockets, settle, talk, pastHoldOff: () => pastHoldOff(ch), join: async (name, more) => (await connect(name, {}, more), sockets.at(-1)) };
 }

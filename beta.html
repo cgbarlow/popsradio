@@ -31,7 +31,8 @@
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,800;1,9..144,600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
 <!-- The beta page (#331). It posts to the Channel service (pops-api), which checks
      Turnstile and keeps the Application. ?base=http://127.0.0.1:8787 sends it to a local
-     `wrangler dev` instead. ?v=: bump when beta.css or the scripts change. -->
+     `wrangler dev` instead. ?v=: bump when beta.css or the scripts change; every module imports
+     the next with this ?v= (#625): node talk/module-versions.mjs beta.html <new>. -->
 <link rel="stylesheet" href="site.css">
 <link rel="stylesheet" href="beta/beta.css?v=332-review">
 <script type="module" src="beta/page.js?v=332-review"></script>

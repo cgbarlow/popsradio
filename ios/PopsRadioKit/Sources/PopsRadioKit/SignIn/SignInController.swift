@@ -18,6 +18,8 @@ public struct WebAuthCancelled: Error, Equatable {
 public protocol OAuthClientStore: AnyObject {
     func clientId(for authorize: String) -> String?
     func keep(_ clientId: String, for authorize: String)
+    /// A kept client the provider may no longer know: the next sign-in registers again.
+    func forget(for authorize: String)
 }
 
 /// The Sign in beside the pairing screen (#325, RFC 0006): the whole sign-in, from the button
@@ -149,14 +151,24 @@ public final class SignInController {
     private func provider() async throws -> (String, ManagedOAuth.Server, String) {
         log("Sign in: to the provider for \(signInURL)")
         let server = try await oauth.discover(signInURL)
-        let clientId: String
         if let kept = clients.clientId(for: server.authorize) {
-            clientId = kept
-        } else {
-            clientId = try await oauth.register(server)
-            clients.keep(clientId, for: server.authorize)
-            log("Sign in: registered the app")
+            do {
+                return try await authorize(server, clientId: kept)
+            } catch {
+                // Access may have dropped the registration, and then shows its error in the
+                // sheet, which the person closes: register again next time rather than for ever.
+                clients.forget(for: server.authorize)
+                throw error
+            }
         }
+        let clientId = try await oauth.register(server)
+        clients.keep(clientId, for: server.authorize)
+        log("Sign in: registered the app")
+        return try await authorize(server, clientId: clientId)
+    }
+
+    /// The browser sheet with PKCE S256 and a new `state`, and the code swapped for a token.
+    private func authorize(_ server: ManagedOAuth.Server, clientId: String) async throws -> (String, ManagedOAuth.Server, String) {
         let verifier = PKCE.verifier(), state = PKCE.state()
         let url = ManagedOAuth.authorizeURL(server, clientId: clientId, challenge: PKCE.challenge(verifier), state: state)
         guard let open = URL(string: url) else { throw SignInFailure("a bad authorization URL") }

@@ -236,6 +236,7 @@ final class SignInTests: XCTestCase {
         var kept: [String: String] = [:]
         func clientId(for authorize: String) -> String? { kept[authorize] }
         func keep(_ clientId: String, for authorize: String) { kept[authorize] = clientId }
+        func forget(for authorize: String) { kept[authorize] = nil }
     }
 
     var token: HTTPAnswer { json(#"{"access_token":"oauth:t0ken","token_type":"Bearer"}"#) }
@@ -286,6 +287,35 @@ final class SignInTests: XCTestCase {
         XCTAssertEqual(c.state, .signedIn(pat))
         XCTAssertFalse(oauth.sent.contains { $0.url == OAuth.server.register })
         XCTAssertTrue(web.opened.first?.absoluteString.contains("client_id=kept1d") ?? false)
+    }
+
+    /// A kept client that Access no longer knows (its registration gone) mustn't stop every
+    /// sign-in after it: a sign-in that fails with it forgets it, and the next registers again.
+    func testAKeptClientThatFailsIsForgottenAndTheNextSignInRegistersAgain() async {
+        let clients = Clients()
+        clients.keep("st4le", for: OAuth.server.authorize)
+        let refused = FakeWeb()
+        refused.answer = { q in "nz.chrisbarlow.popsradio:/oauth/callback?error=invalid_client&state=\(q["state"] ?? "")" }
+        let first = controller(oauth: FakeHTTP(provider), service: FakeHTTP([]), web: refused, clients: clients)
+        await first.signIn(name: nil)
+        XCTAssertEqual(first.state, .problem("Can't sign in: the provider said invalid_client"))
+        XCTAssertEqual(clients.kept, [:])
+
+        // Access's error page in the sheet, closed by the person: forgotten too.
+        clients.keep("st4le", for: OAuth.server.authorize)
+        let closed = FakeWeb()
+        closed.answer = { _ in throw WebAuthCancelled() }
+        let second = controller(oauth: FakeHTTP(provider), service: FakeHTTP([]), web: closed, clients: clients)
+        await second.signIn(name: nil)
+        XCTAssertEqual(second.state, .idle)
+        XCTAssertEqual(clients.kept, [:])
+
+        let oauth = FakeHTTP(provider + [registered, token, HTTPAnswer(status: 200)])
+        let third = controller(oauth: oauth, service: FakeHTTP([signedIn]), web: FakeWeb(), clients: clients)
+        await third.signIn(name: nil)
+        XCTAssertEqual(third.state, .signedIn(pat))
+        XCTAssertTrue(oauth.sent.contains { $0.url == OAuth.server.register })
+        XCTAssertEqual(clients.kept, [OAuth.server.authorize: "c1ient"])
     }
 
     func testChooseHoldsTheTokenForTheChosenAccount() async throws {

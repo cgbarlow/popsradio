@@ -87,6 +87,25 @@ test("a body that breaks the rules is 400 Bad push, and keeps nothing", async ()
   assert.deepEqual(w.register(FIRST).pushTokens(), []);
 });
 
+test("a Web Push endpoint with a user or password in it is 400 Bad push; the push services' own are 200 (#571)", async () => {
+  const { w, kitchen: k, radio } = await kitchen();
+  const b64url = (bytes) => Buffer.from(bytes).toString("base64url");
+  const keys = { p256dh: b64url([4, ...new Array(64).fill(7)]), auth: b64url(new Array(16).fill(9)) };
+  const webpush = (endpoint) => ({ kind: "webpush", token: { endpoint, keys }, refs: [k.ref] });
+  for (const endpoint of [
+    "https://user@fcm.googleapis.com/fcm/send/abc",
+    "https://user:pw@fcm.googleapis.com/fcm/send/abc",
+    "https://:pw@updates.push.services.mozilla.com/wpush/v2/abc",
+    "https://user@wns2-par02p.notify.windows.com/w/?token=abc",
+  ]) assert.equal(await answer(await register(radio, webpush(endpoint))), '400 {"error":"Bad push"}', endpoint);
+  assert.deepEqual(w.register(FIRST).pushTokens(), []);
+  for (const endpoint of [
+    "https://fcm.googleapis.com/fcm/send/abc",
+    "https://updates.push.services.mozilla.com/wpush/v2/abc",
+    "https://wns2-par02p.notify.windows.com/w/?token=abc",
+  ]) assert.equal(await answer(await register(radio, webpush(endpoint))), '200 {"state":"registered"}', endpoint);
+});
+
 test("a ref not on the Radio's list is 404 No such Channel: another Account's, an unknown one, or one it isn't on", async () => {
   const { w, radio } = await kitchen();
   const garden = await w.make("garden"); // in the Account, not on the Radio
@@ -105,7 +124,8 @@ test("only a paired Radio's own key registers: unsigned, a Person, and a removed
   assert.equal((await w.call("/radio/push", { method: "POST", rawBody: body, as: OWNER })).status, 401);
   assert.equal((await w.call(`/portal/api/radios/${radio.ref}`, { method: "DELETE", as: OWNER })).status, 204);
   assert.equal(await answer(await register(radio, ptt(k.ref))), '410 {"error":"Removed"}');
-  assert.equal((await w.call("/radio/push", { token: TOKEN })).status, 405);
+  assert.equal((await w.call("/radio/push", { token: TOKEN })).status, 400, "GET needs the Radio's signature too (#479)");
+  assert.equal((await w.call("/radio/push", { method: "PUT", token: TOKEN })).status, 405);
 });
 
 test("more than 10 a minute from one key is 429 Too many, with Retry-After", async () => {
@@ -135,12 +155,15 @@ test("a Turn's start pushes once to each registered Radio off the Channel, and t
   assert.equal((await hallway.call(`/ref/${k.ref}/ws`, { headers: WS })).status, 101);
 
   const pop = await turn(w);
-  assert.deepEqual(pop.sent.at(-1), { t: "granted" });
+  assert.deepEqual(pop.sent.at(-1), { t: "granted", limit: 60000 });
+  // RFC 0009 adds the event and the Turn's id to the wake push's payload; never `quiet`.
+  const id = apns.sent[0]?.payload.turn;
+  assert.match(id ?? "", /^[0-9a-f]{16}$/, "the Turn's id: 16 lowercase hex");
   assert.deepEqual(
     apns.sent.map((p) => [p.token, p.env, p.payload]).sort(),
     [
-      [TOKEN_A, "production", { ref: k.ref }],
-      [TOKEN_B, "sandbox", { ref: k.ref }],
+      [TOKEN_A, "production", { ref: k.ref, event: "turn", turn: id }],
+      [TOKEN_B, "sandbox", { ref: k.ref, event: "turn", turn: id }],
     ],
   );
 
@@ -151,6 +174,7 @@ test("a Turn's start pushes once to each registered Radio off the Channel, and t
 
   // The next Turn pushes again.
   await w.object("kitchen").ch.webSocketMessage(pop, JSON.stringify({ t: "end" }));
+  w.object("kitchen").pastHoldOff();
   await w.object("kitchen").ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
   await w.object("kitchen").settle();
   assert.equal(apns.sent.length, 4);
@@ -179,7 +203,7 @@ test("granted is never held up by the push", async () => {
   const ch = w.object("kitchen");
   const pop = ch.sockets.at(-1);
   await ch.ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
-  assert.deepEqual(pop.sent.at(-1), { t: "granted" }, "granted is out while APNs hasn't answered");
+  assert.deepEqual(pop.sent.at(-1), { t: "granted", limit: 60000 }, "granted is out while APNs hasn't answered");
 });
 
 test("a removed Radio's token is gone", async () => {
@@ -262,6 +286,7 @@ test("no more than 20 pushes a minute to one Radio; past that they are dropped",
   const ch = w.object("kitchen");
   for (let i = 0; i < 24; i++) {
     await ch.ch.webSocketMessage(pop, JSON.stringify({ t: "end" }));
+    ch.pastHoldOff();
     await ch.ch.webSocketMessage(pop, JSON.stringify({ t: "floor" }));
   }
   await ch.settle();
@@ -278,7 +303,7 @@ test("with no APNs key set, pushes are skipped with one log line, and the Turn g
   console.log = console.error = (...a) => logged.push(a.join(" "));
   try {
     const pop = await turn(w);
-    assert.deepEqual(pop.sent.at(-1), { t: "granted" });
+    assert.deepEqual(pop.sent.at(-1), { t: "granted", limit: 60000 });
   } finally {
     [console.log, console.error] = [log, error];
   }

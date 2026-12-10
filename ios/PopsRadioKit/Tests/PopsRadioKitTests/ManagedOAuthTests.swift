@@ -73,6 +73,70 @@ final class ManagedOAuthTests: XCTestCase {
         } catch { XCTFail("\(error)") }
     }
 
+    /// Discovery's refusal for these answers, or nil if it was taken.
+    func refusal(_ answers: [HTTPAnswer], signIn: String = signIn) async -> String? {
+        do {
+            _ = try await ManagedOAuth(http: FakeHTTP(answers)).discover(signIn)
+            return nil
+        } catch let f as SignInFailure {
+            return f.why
+        } catch { return "\(error)" }
+    }
+
+    func testDiscoveryFollowsOnlyHTTPS() async {
+        let plainDoc = "http://popsradio.chrisbarlow.nz/.well-known/cloudflare-access-protected-resource/radio/sign-in"
+        let refusedDoc = await refusal([Self.challenge(plainDoc), Self.resource, Self.metadata()])
+        XCTAssertEqual(refusedDoc, "the sign-in's resource metadata isn't https")
+        let plainServer = Self.json(#"{"resource":"\#(Self.signIn)","authorization_servers":["http://cgbarlow.cloudflareaccess.com"]}"#)
+        let refusedServer = await refusal([Self.challenge(), plainServer, Self.metadata()])
+        XCTAssertEqual(refusedServer, "the authorization server isn't https")
+        let plainToken = Self.json(#"""
+        {"issuer":"\#(Self.team)","authorization_endpoint":"\#(Self.team)/cdn-cgi/access/oauth/authorization",
+         "token_endpoint":"http://elsewhere.example/token","code_challenge_methods_supported":["S256"]}
+        """#)
+        let refusedToken = await refusal([Self.challenge(), Self.resource, plainToken])
+        XCTAssertEqual(refusedToken, "the token_endpoint isn't https")
+    }
+
+    func testDiscoveryNeedsTheMetadataToNameItsOwnIssuer() async {
+        let other = Self.json(#"""
+        {"issuer":"https://elsewhere.example","authorization_endpoint":"\#(Self.team)/cdn-cgi/access/oauth/authorization",
+         "token_endpoint":"\#(Self.team)/cdn-cgi/access/oauth/token","code_challenge_methods_supported":["S256"]}
+        """#)
+        let refused = await refusal([Self.challenge(), Self.resource, other])
+        XCTAssertEqual(refused, "the authorization server's metadata names another issuer")
+    }
+
+    /// A debug build's local stand-in for Access is plain http: discovery may stay on its host
+    /// and port, and nowhere else.
+    func testAPlainHTTPSignInURLKeepsDiscoveryOnItsOwnHostAndPort() async throws {
+        let local = "http://127.0.0.1:8843"
+        let signIn = local + "/radio/sign-in"
+        let doc = local + "/.well-known/cloudflare-access-protected-resource/radio/sign-in"
+        let resource = Self.json(#"{"resource":"\#(signIn)","authorization_servers":["\#(local)"]}"#)
+        let meta = Self.json(#"""
+        {"issuer":"\#(local)","authorization_endpoint":"\#(local)/authorize","token_endpoint":"\#(local)/token",
+         "code_challenge_methods_supported":["S256"]}
+        """#)
+        let server = try await ManagedOAuth(http: FakeHTTP([Self.challenge(doc), resource, meta])).discover(signIn)
+        XCTAssertEqual(server.token, local + "/token")
+        let elsewhere = Self.json(#"{"resource":"\#(signIn)","authorization_servers":["http://127.0.0.1:9999"]}"#)
+        let refused = await refusal([Self.challenge(doc), elsewhere, meta], signIn: signIn)
+        XCTAssertEqual(refused, "the authorization server isn't https")
+    }
+
+    func testOnlyHTTPSOrTheLocalSignInURLsOwnHostIsAllowed() {
+        let live = Self.signIn, local = "http://127.0.0.1:8843/radio/sign-in"
+        XCTAssertTrue(ManagedOAuth.allowed("https://cgbarlow.cloudflareaccess.com/x", signIn: live))
+        XCTAssertFalse(ManagedOAuth.allowed("http://cgbarlow.cloudflareaccess.com/x", signIn: live))
+        XCTAssertFalse(ManagedOAuth.allowed("https://user@cgbarlow.cloudflareaccess.com/x", signIn: live))
+        XCTAssertFalse(ManagedOAuth.allowed("https:///x", signIn: live))
+        XCTAssertFalse(ManagedOAuth.allowed("ftp://cgbarlow.cloudflareaccess.com/x", signIn: live))
+        XCTAssertTrue(ManagedOAuth.allowed("http://127.0.0.1:8843/token", signIn: local))
+        XCTAssertFalse(ManagedOAuth.allowed("http://127.0.0.1:8844/token", signIn: local))
+        XCTAssertFalse(ManagedOAuth.allowed("http://localhost:8843/token", signIn: local))
+    }
+
     func testDiscoveryNeedsTheChallenge() async {
         let http = FakeHTTP([HTTPAnswer(status: 404, body: Data("Not found".utf8))])
         do {

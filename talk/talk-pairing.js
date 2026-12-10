@@ -15,17 +15,20 @@
 //   await service.signIn({ account, name });  // { state: "signed-in", radio, person, account: { id, name } }
 //                              // | { state: "choose", accounts } | { state: "provider" } (sign in there first)
 //                              // | { state: "refused", error } | { state: "busy", retryAfter } | { state: "error", why }
-//   await service.signOut();   // { state: "signed-out" } (a new key is made) | { state: "error", why }
+//   await service.signOut();   // { state: "signed-out" } (a new key is made) | { state: "not-signed-in" }
+//                              // (paired by code: only an Admin removes it) | { state: "error", why }
+//   await service.logOut();    // signs out, or for a Radio paired by code forgets the key here only (#595):
+//                              // { state: "signed-out" } | { state: "forgotten" } (a new key either way) | { state: "error", why }
 //   await service.joinUrl(ref, token);  // wss://…/ref/<ref>/ws?token=…&key=…&ts=…&nonce=…&sig=…
 
-import { signUrl, q } from "./talk-sign.js";
-import { radioKey, newRadioKey } from "./talk-key.js";
-import { REFUSALS } from "./talk-sign-in.js";
+import { signUrl, q } from "./talk-sign.js?v=743";
+import { radioKey, newRadioKey } from "./talk-key.js?v=743";
+import { REFUSALS } from "./talk-sign-in.js?v=743";
 
 /** How often the pairing screen asks whether an Admin has added it (RFC 0003). */
 export const POLL_MS = 5000;
 
-/** What this Radio is, shown to the Admin in the Portal. */
+/** What this Radio is, shown to the Admin in the Portal, when the page gives no better (talk-model.js, #595). */
 export const MODEL = "browser";
 
 /** A Pairing code as a Radio shows it: two groups of three, "K7P 2XM". */
@@ -42,13 +45,23 @@ export function whereNext(list, onRef, linkName = null) {
   return (linkName && list.find((c) => c.name === linkName)?.ref) || list[0].ref;
 }
 
+/**
+ * The Channel a ?channel= link names, if this Radio is a Member of it (#521): then the page
+ * is on that Channel at once, with no Join tap. null when the link names no Channel, or one
+ * this Radio isn't a Member of, which keeps the picker.
+ */
+export function linkChannel(list, linkName) {
+  return (linkName && list.find((c) => c.name === linkName)) || null;
+}
+
 export class RadioService {
   /**
    * `base`: the service host. `signInUrl`: where POST /radio/sign-in goes, which the sign-in
-   * provider stands in front of: on the site, the page's own origin (RFC 0006).
+   * provider stands in front of: on the site, the page's own origin (RFC 0006). `model`: what
+   * it says it is when it pairs or signs in, such as "Chrome on Android" (talk-model.js).
    */
-  constructor({ base, signInUrl = `${base.replace(/\/+$/, "")}/radio/sign-in`, store, fetchImpl = (...a) => globalThis.fetch(...a), now = () => Date.now() }) {
-    Object.assign(this, { base: base.replace(/\/+$/, ""), signInUrl, store, fetchImpl, now });
+  constructor({ base, signInUrl = `${base.replace(/\/+$/, "")}/radio/sign-in`, store, fetchImpl = (...a) => globalThis.fetch(...a), now = () => Date.now(), model = MODEL }) {
+    Object.assign(this, { base: base.replace(/\/+$/, ""), signInUrl, store, fetchImpl, now, model });
     this.offset = 0; // the service's clock minus ours, from the last Date we could read (RFC 0003, "Clocks")
     this.kept = null;
   }
@@ -108,7 +121,7 @@ export class RadioService {
   }
 
   async pair() {
-    const a = await this.#request("POST", "/radio/pair", { alg: "Ed25519", model: MODEL });
+    const a = await this.#request("POST", "/radio/pair", { alg: "Ed25519", model: this.model });
     if (a.status === 200 && a.body?.state === "waiting" && typeof a.body.code === "string") {
       const { code, expires, qr } = a.body;
       return { state: "waiting", code, expires, qr };
@@ -138,7 +151,7 @@ export class RadioService {
    */
   async signIn({ account, name } = {}) {
     const asked = name?.trim();
-    const body = { alg: "Ed25519", model: MODEL, ...(asked && { name: asked }), ...(account && { account }) };
+    const body = { alg: "Ed25519", model: this.model,...(asked && { name: asked }), ...(account && { account }) };
     for (let attempt = 0; ; attempt++) {
       const a = await this.#request("POST", this.signInUrl, body, { redirect: "manual", credentials: "same-origin" });
       if (a.status === 0 && !a.theirs) return problem(a);
@@ -165,7 +178,60 @@ export class RadioService {
       }
       return { state: "signed-out" };
     }
+    if (a.status === 409 && a.body?.error === "Not signed in") return { state: "not-signed-in" };
     return problem(a);
+  }
+
+  /**
+   * Logs out of this Radio (#595): signs out (RFC 0006), which removes it from the Account; or,
+   * for a Radio paired by code, which only an Admin can remove, forgets its key in this browser
+   * and makes a new one. That Radio stays in the Account until an Admin removes it in the Portal.
+   */
+  async logOut() {
+    const out = await this.signOut();
+    if (out.state !== "not-signed-in") return out;
+    try {
+      await this.#renew();
+    } catch (e) {
+      return { state: "error", why: e.message || String(e) };
+    }
+    return { state: "forgotten" };
+  }
+
+  /**
+   * GET /radio/push (RFC 0009): the kinds the service sends to, and its VAPID key when it
+   * sends Web Push. { state: "kinds", kinds, vapid } | { state: "removed" } | a problem.
+   * A service that predates it (404, 405) sends none of ours: kinds is empty.
+   */
+  async pushKinds() {
+    const a = await this.#request("GET", "/radio/push");
+    if (a.status === 200 && Array.isArray(a.body?.kinds)) return { state: "kinds", kinds: a.body.kinds, vapid: typeof a.body.vapid === "string" ? a.body.vapid : null };
+    if (a.status === 404 || a.status === 405) return { state: "kinds", kinds: [], vapid: null };
+    if (a.status === 410) return { state: "removed" };
+    return problem(a);
+  }
+
+  /**
+   * POST /radio/push (RFC 0009): registers a notify token, or clears it with `token: null`.
+   * { state: "registered" | "cleared" } | { state: "no-channel" } (404: a ref isn't on the
+   * list) | { state: "removed" } | a problem.
+   */
+  async registerPush(body) {
+    const a = await this.#request("POST", "/radio/push", body);
+    if (a.status === 200 && (a.body?.state === "registered" || a.body?.state === "cleared")) return { state: a.body.state };
+    if (a.status === 404 && !a.theirs) return { state: "no-channel" };
+    if (a.status === 410) return { state: "removed" };
+    return problem(a);
+  }
+
+  /**
+   * Looks a Turn up (protocol, "Looking Up a Turn"): signed GET /transcripts?ref=&turn=. The
+   * Turn ({ name, state, at?, text? }) or null as { turn }, or null when the lookup failed.
+   */
+  async lookupTurn(ref, turn) {
+    const a = await this.#request("GET", `/transcripts?ref=${q(ref)}&turn=${q(turn)}`);
+    if (a.status === 200 && a.body && "turn" in a.body && (a.body.turn === null || typeof a.body.turn?.name === "string")) return { turn: a.body.turn };
+    return null;
   }
 
   /** The WebSocket join by reference (RFC 0004): signed, with the token while it lasts, and no name. */

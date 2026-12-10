@@ -7,7 +7,7 @@
 // recorded.
 //
 // Needs the Channel service under `wrangler dev` with ADMIN_PLACEHOLDER on and this
-// script's Access key, and chromium:
+// script's Access key, and chromium ($CHROME, or chromium on the PATH):
 //   (cd service && npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on --var ACCESS_CERTS_URL:http://127.0.0.1:8798/certs)
 //   node talk/talk-sign-in-e2e.mjs      (BASE, CERTS_PORT, SITE_PORT and DEBUG_PORT for other ports)
 // It serves the site itself on SITE_PORT (8094), with Access in front of /radio/sign-in
@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { radio, makeChannel, pcmFrame, sleep, TOKEN, BASE } from "../service/test/radio.mjs";
 import { playAccess } from "./fake-access.mjs";
+import { pageTools } from "./e2e-page.mjs";
 
 const SHOTS = process.env.SHOTS ?? tmpdir();
 const SITE_PORT = Number(process.env.SITE_PORT ?? 8094);
@@ -64,7 +65,7 @@ const started = await portal(PAT, "/invites/accept", "POST", { token: new URL(in
 log("0. Pat added to the first Account with no Channels:", added.status, "| and started", JSON.stringify(started.body?.name), started.status, "| Channel", name);
 
 const profile = mkdtempSync(join(tmpdir(), "talk-sign-in-e2e-"));
-const chrome = spawn("chromium", [
+const chrome = spawn(process.env.CHROME ?? "chromium", [
   "--headless=new", `--remote-debugging-port=${DEBUG_PORT}`, `--user-data-dir=${profile}`, "--no-first-run",
   "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--mute-audio",
   "--autoplay-policy=no-user-gesture-required", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "about:blank",
@@ -88,12 +89,7 @@ ws.onmessage = (e) => {
   if (m.method === "Page.javascriptDialogOpening") { consoleLines.push(`DIALOG ${m.params.message}`); cdp("Page.handleJavaScriptDialog", { accept: true }); }
 };
 const cdp = (method, params = {}) => new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
-const evaluate = async (expr) => (await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
-async function until(expr, ms = 15000) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) { const v = await evaluate(expr).catch(() => null); if (v) return v; }
-  const where = await evaluate(`location.href + "\\n" + document.body.innerText.slice(0, 600)`).catch(() => "?");
-  throw new Error(`timed out waiting for ${expr}\nat ${where}\n${consoleLines.join("\n")}`);
-}
+const { evaluate, until, slowDown } = pageTools(cdp, consoleLines);
 const keyPub = () => evaluate(`new Promise((ok) => { const q = indexedDB.open("popsradio-talk", 1); q.onsuccess = () => { const g = q.result.transaction("keys").objectStore("keys").get("radio"); g.onsuccess = () => ok(g.result?.pub ?? null); }; })`);
 const text = (id) => evaluate(`document.getElementById(${JSON.stringify(id)}).textContent`);
 const shot = (file) => cdp("Page.captureScreenshot", { format: "png" }).then((r) => writeFileSync(join(SHOTS, file), Buffer.from(r.result.data, "base64")));
@@ -101,6 +97,7 @@ const showing = (id) => `!document.getElementById(${JSON.stringify(id)}).hidden`
 
 await cdp("Runtime.enable");
 await cdp("Page.enable");
+await slowDown(log);
 await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
 await cdp("Emulation.setDeviceMetricsOverride", { width: 400, height: 900, deviceScaleFactor: 2, mobile: false });
 await cdp("Page.navigate", { url: PAGE });
@@ -136,11 +133,12 @@ await shot("talk-sign-in-4-no-channels.png");
 // 5. The Owner gives Pat the Channel: within the 15 s look, the page offers it.
 const given = await portal(access.OWNER, `/people/${encodeURIComponent(PAT)}/channels`, "PUT", { channels: [ref] });
 const options = await until(`${showing("setup")} && [...document.getElementById("pick").options].map((o) => o.text + "=" + o.value).join(",")`, 25000);
-log("5. Owner gives Pat", name, given.status, "→ offered:", options, "|", await text("intro"), "|", await text("signed-in-line"));
+log("5. Owner gives Pat", name, given.status, "→ offered:", options, "|", await text("intro"));
 await shot("talk-sign-in-5-channels.png");
 
-// 6. Join by reference, send a Turn, play one.
-await evaluate(`document.getElementById("token").value = ${JSON.stringify(TOKEN)}; document.getElementById("setup").requestSubmit(); true`);
+// 6. Join by reference, with no test token (#503), send a Turn, play one.
+if (!(await evaluate(`document.getElementById("token-label").hidden`))) throw new Error("the signed-in setup asks for the test token");
+await evaluate(`document.getElementById("token").value = ""; document.getElementById("setup").requestSubmit(); true`);
 await until(`document.getElementById("word").textContent === "READY"`);
 log("6. joined:", await text("where"), "| join URL:", (await evaluate(`talkDebug.radio().ws.url`)).replace(/token=[^&]*/, "token=…").replace(/sig=.*/, "sig=…"));
 const other = radio(name, "Laptop");
@@ -168,16 +166,55 @@ await sleep(500);
 log("   while the other talked:", listening, "| player stats:", await evaluate(`JSON.stringify(talkDebug.stats())`));
 await shot("talk-sign-in-6-joined.png");
 
-// 7. Sign out, from the settings: the pairing screen again, with a new key and a new code.
-await evaluate(`document.getElementById("change").click(); true`);
-await until(showing("setup"));
-log("   left the Channel for the settings:", await text("signed-in-line"));
+// 7. Sign out, from settings behind the gear (#614): the pairing screen again, with a new key and a new code.
+await evaluate(`document.getElementById("gear").click(); true`);
+await until(`document.getElementById("settings").open && !document.getElementById("signed-in").hidden && document.getElementById("log-out-line").hidden`, 3000);
+log("   settings:", await text("signed-in-line"));
+await shot("talk-sign-in-7-settings.png");
 await evaluate(`document.querySelector("#signed-in .sign-out").click(); true`);
 const code2 = await until(`${showing("pairing")} && /^[2-9A-Z]{3} [2-9A-Z]{3}$/.test(document.getElementById("code").textContent) && document.getElementById("code").textContent`);
 const newKey = await keyPub();
 const closed = await other.waitFor((m) => m.t === "member" && m.present === false, 5000);
 log("7. signed out → pairing screen, code", code2, "| new key:", newKey !== signedKey, newKey.slice(0, 8) + "…", "| the other Member saw it leave:", !!closed, "| signed-in kept:", JSON.stringify(await evaluate(`localStorage.getItem("talk-signed-in")`)));
 await shot("talk-sign-in-7-signed-out.png");
+
+// 8. A Channel's link from the Portal (#522): this browser isn't a Radio, but the person is
+// signed in at Access (as the Portal leaves them). The one button signs in with no PIN and
+// joins the Channel. The session is set as the Portal's, so /radio/sign-in passes straight on.
+const sid = access.seed(PAT);
+await cdp("Network.enable");
+const set = await cdp("Network.setCookie", { name: "CF_Authorization", value: sid, url: `http://127.0.0.1:${SITE_PORT}/`, httpOnly: true });
+if (!set.result?.success) throw new Error(`could not set the Access session cookie: ${JSON.stringify(set)}`);
+await cdp("Page.navigate", { url: `${PAGE}&channel=${name}&from=portal` });
+const setupLine = await until(`!document.getElementById("setup").hidden && document.getElementById("intro").textContent`);
+const setupButton = await evaluate(`document.getElementById("join").textContent`);
+if (!setupLine.includes(`#${name}`)) throw new Error(`the Radio setup names the wrong Channel: ${setupLine}`);
+log("8. not a Radio, ?from=portal:", setupLine, "|", setupButton);
+await evaluate(`document.getElementById("name").value = ${JSON.stringify(`Pat's tablet ${RUN}`)}; document.getElementById("setup").requestSubmit(); true`);
+await until(`location.pathname.endsWith("/talk.html") && (document.getElementById("word").textContent === "READY" || !document.getElementById("pairing").hidden) || /access\\/login/.test(location.pathname)`, 25000);
+// Pat is in two Accounts, so the sign-in asks which. One Account would go straight on.
+if (await evaluate(`!document.getElementById("choose").hidden`)) {
+  log("8. signed in, asked which Account:", await evaluate(`document.querySelector("#accounts button").textContent`));
+  await evaluate(`document.querySelector("#accounts button").click(); true`);
+}
+await until(`document.getElementById("word").textContent === "READY" && document.getElementById("where").textContent`, 25000);
+const backAt = await text("where");
+if (!backAt.includes(`#${name}`)) throw new Error(`the Portal's link landed on the wrong Channel: ${backAt}`);
+// The Portal's mark is used up (#527): the link back has none, so it can't send the page round again.
+const backSearch = await evaluate("location.search");
+if (/from=portal/.test(backSearch)) throw new Error(`back from the sign-in with the Portal's mark still on: ${backSearch}`);
+log("8. one button, no PIN → signed in and on the Channel:", backAt, "| back at", backSearch);
+await shot("talk-sign-in-8-portal-link.png");
+
+// The Radio now, on the Portal's link again (#527): its Join joins the Channel picked, with no
+// sign-in, however many times.
+await evaluate(`document.getElementById("change").click(); true`);
+await until(showing("setup"));
+await evaluate(`document.getElementById("setup").requestSubmit(); true`);
+await until(`document.getElementById("word").textContent === "READY"`, 10000);
+const stayed = await evaluate("location.pathname");
+if (stayed !== "/talk.html") throw new Error(`a Radio's Join went to ${stayed}`);
+log("   left and joined again with Join: on", await text("where"), "| no sign-in");
 
 console.log("--- page console ---\n" + consoleLines.join("\n"));
 await other.close();

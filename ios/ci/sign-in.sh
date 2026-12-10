@@ -92,11 +92,14 @@ launch || { crashed; sleep 5; launch; } || { crashed; fail "the app didn't launc
 seen 30 "^PAIRING waiting [2-9A-HJKMNP-TV-Z]{6}$" || fail "no Pairing code"
 code1=$(sed -nE 's/^PAIRING waiting ([2-9A-HJKMNP-TV-Z]{6})$/\1/p' "$log" | tail -1)
 echo "The pairing screen, code $code1"
+# The mark goes here, before the screenshot: the debug build taps Sign in 10 s after it starts,
+# and the pairing screen and a slow screenshot can take most of that, so a mark after the
+# screenshot can land after the tap and miss it (as it did on run 47576933340).
+mark
 sleep 2 # the QR code drawn
 shot sign-in-1-pairing
 
 # 2. Sign in. (Each wait reads from the mark, set before the line it waits for can come.)
-mark
 seen 30 "^PopsRadio: test: tapping Sign in$" || fail "the debug build didn't tap Sign in"
 seen 30 "^PopsRadio: Sign in: the provider gave a token$" || fail "no token from the played browser sheet"
 seen 15 "^PopsRadio: Signed in as $EMAIL, in .+, as $NAME$" || fail "didn't sign in"
@@ -140,7 +143,9 @@ frames=$(echo "$line" | sed -nE 's/.*: ([0-9]+) Frames.*/\1/p')
 
 # 5. Sign out: the settings, Sign out asks once, then confirmed.
 seen 20 "^PopsRadio: test: sign out, step 1$" || fail "the settings didn't open"
-mark # before step 3 can come: the sign-out's lines, and the new Pairing code, are after this
+# No new mark: a screenshot can take 10 s on CI, longer than a step, and each line below comes
+# once in the log. The only repeated one, the Pairing code, still reads from step 3's mark, after
+# which a signed-in iPhone showed none.
 sleep 1.5
 shot sign-in-5-settings
 seen 10 "^PopsRadio: test: sign out, step 2$" || fail "Sign out wasn't tapped"

@@ -12,16 +12,17 @@
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,800;1,9..144,600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
 <!-- The Portal (#205), behind Cloudflare Access on /portal. It uses the admin API at
      /portal/api/channels, at this origin, behind the same sign-in.
-     ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
+     ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). Every module
+     imports the next with this ?v= (#625): node talk/module-versions.mjs portal/index.html <new>. -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=415-move">
-<script type="module" src="/portal/page.js?v=415-move"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=689-turns">
+<script type="module" src="/portal/page.js?v=689-turns"></script>
 </head>
 <body>
 <header class="top">
   <div class="wrap">
     <a class="mark" href="/"><svg viewBox="0 0 64 64" aria-hidden="true"><g class="cap"><path d="M13 44V20a4 4 0 0 1 4-4h30a4 4 0 0 1 4 4v24z" fill="#ea6a1f"/><path d="M13 36h38v8H13z" fill="#b84d10"/></g><rect x="4" y="42" width="56" height="14" rx="2" fill="#1d1d1d"/></svg>Pop's Radio</a>
-    <nav class="portal-nav" aria-label="Portal"><a id="beta-link" href="/portal/beta/" hidden>Beta</a> <span class="tag">Portal</span></nav>
+    <nav class="portal-nav" aria-label="Portal"><a id="beta-link" href="/portal/beta/" hidden>Beta</a> <span class="tag">Portal</span> <span id="who" class="who" hidden></span> <a id="logout" class="logout" hidden>Log out</a></nav>
   </div>
 </header>
 
@@ -131,7 +132,7 @@
   </nav>
 
   <section id="panel-channels" role="tabpanel" aria-labelledby="tab-channels" tabindex="0">
-    <p class="muted">The Account's Channels, in order. Each one's link opens talk.html on that Channel; it grants nothing. Under each are the Radios that have it.</p>
+    <p class="muted">The Account's Channels, in order. Each one's link opens talk.html on that Channel; it grants nothing. Under each are the Radios that have it; one marked OPEN is sending all it hears. Only the person with the Radio can switch it to OPEN.</p>
 
     <form id="add" class="add" novalidate>
       <label for="new-name">New Channel name</label>
@@ -214,7 +215,7 @@
         <button class="btn primary" type="submit" value="add">Add them</button>
         <button class="btn" type="submit" value="invite">Send an Invite</button>
       </div>
-      <p class="small muted">Add them, and the Account is there next time they sign in with that email. Or send an Invite: a link that works once, within 7 days.</p>
+      <p class="small muted">Add them, and they sign in here with that email and a one-time PIN, as soon as the list says they can. Or send an Invite: a link that works once, within 7 days.</p>
     </form>
 
     <div id="invite-made" class="note" hidden>
@@ -223,6 +224,12 @@
         <input id="invite-link" readonly aria-label="The Invite's link">
         <button id="copy-link" class="btn small" type="button">Copy link</button>
       </div>
+    </div>
+
+    <!-- Whether each person can sign in yet (#491): after a failed sync, an Owner can try again. -->
+    <div id="sign-in-trouble" class="note" role="status" hidden>
+      <p id="sign-in-trouble-text"></p>
+      <button id="sign-in-retry" class="btn small" type="button">Try again</button>
     </div>
 
     <h2>People</h2>

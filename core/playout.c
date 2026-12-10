@@ -54,6 +54,11 @@ pr_playout_state pr_playout_ask(pr_playout *p, uint8_t *out) {
         return PR_PLAYOUT_FINISHED;
     }
     const pr_playout_slot *s = &p->slots[p->first];
+    /* The ring holds nothing behind next_out, so this is how many seqs are missing before s. */
+    if ((uint16_t)(s->seq - p->next_out) > PR_PLAYOUT_JUMP_FRAMES) {
+        p->next_out = s->seq;
+        p->jumps++;
+    }
     if (s->seq == p->next_out) {
         memcpy(out, s->pcm, PR_PCM16_BYTES);
         p->first = (p->first + 1) % p->limit;

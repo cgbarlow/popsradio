@@ -8,7 +8,7 @@ import { radioChannels } from "./channel-list";
 import { radioPush } from "./push";
 import { CHANNEL_RE, validName } from "./params";
 import { agree, NO_VERSION } from "./subprotocol";
-import { identify } from "./identity";
+import { hasTestToken, identify } from "./identity";
 import { accountOf, registerOf } from "./which-account";
 import { transcribe, transcripts } from "./transcribe";
 import { radioPair } from "./radio";
@@ -16,6 +16,7 @@ import { radioSignIn, radioSignOut } from "./sign-in";
 import { betaPublic, stewardApi } from "./beta";
 import { addPaused } from "./quota";
 import { closedJoin } from "./closed";
+import { devOnlyRefusal } from "./dev-only";
 
 export { Channel } from "./channel";
 export { Account } from "./account";
@@ -56,8 +57,8 @@ export const ROUTES: Route[] = [
   { path: "/radio/sign-in", methods: ["GET", "HEAD", "POST"], handle: radioSignIn },
   { path: "/radio/sign-out", methods: ["POST", "OPTIONS"], handle: radioSignOut },
   { path: "/radio/channels", methods: ["GET", "OPTIONS"], handle: radioChannels },
-  // A paired Radio's Push token, for waking it when a Turn starts (#312, RFC 0005).
-  { path: "/radio/push", methods: ["POST", "OPTIONS"], handle: radioPush },
+  // A paired Radio's push tokens, for waking and notifying it (#312, RFC 0005; #479, RFC 0009); GET lists the kinds taken.
+  { path: "/radio/push", methods: ["GET", "POST", "OPTIONS"], handle: radioPush },
   { path: "/ref/:reference/ws", methods: ["GET"], handle: joinByReference },
   { path: "/admin/channels", methods: ["GET", "POST"], handle: admin },
   { path: "/admin/channels/order", methods: ["PUT"], handle: admin },
@@ -93,6 +94,9 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/invites/accept", methods: ["POST"], handle: portalApi },
   { path: "/portal/api/invites/open", methods: ["POST"], handle: portalApi },
   { path: "/portal/api/invites/:invite", methods: ["DELETE"], handle: portalApi },
+  // Whether an Account's people can sign in yet, and an Owner's "Try again" (#491).
+  { path: "/portal/api/sign-in", methods: ["GET"], handle: portalApi },
+  { path: "/portal/api/sign-in/retry", methods: ["POST"], handle: portalApi },
   { path: "/portal/api/quota", methods: ["GET"], handle: portalApi },
   // An Owner deletes the Account, or cancels that (#345).
   { path: "/portal/api/account/deletion", methods: ["POST", "DELETE"], handle: portalApi },
@@ -115,6 +119,8 @@ export const ROUTES: Route[] = [
     { path: `${base}/accounts`, methods: ["GET"], handle: stewardApi },
     { path: `${base}/accounts/:account/suspend`, methods: ["POST"], handle: stewardApi },
     { path: `${base}/accounts/:account/restore`, methods: ["POST"], handle: stewardApi },
+    // The Access group's sync (#490): its status, for the Portal (#491).
+    { path: `${base}/access`, methods: ["GET"], handle: stewardApi },
   ]),
 ];
 
@@ -126,6 +132,8 @@ const MATCHES = ROUTES.map((r) => ({ route: r, re: new RegExp(`^${r.path.split("
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const refused = devOnlyRefusal(url, env);
+    if (refused) return refused;
     const route = MATCHES.find((m) => m.re.test(url.pathname))?.route;
     if (!route) return new Response("Not found\n", { status: 404 });
     return route.handle(request, env, url);
@@ -140,11 +148,13 @@ function home(request: Request): Response {
 /**
  * GET /channel/<channel>/ws: a Radio joins the Channel by name, and its socket goes to the
  * Channel's object. For unpaired Radios and talk.html during the move to references (RFC 0004).
+ * By name the token is the gate: a paired Radio joins by reference, where its own Channel list
+ * decides, so a request signed with its key is 401 here, as a wrong token is.
  */
 async function join(request: Request, env: Env, url: URL): Promise<Response> {
   if (request.method !== "GET") return new Response("Only GET\n", { status: 405 });
   const who = await identify(request, env);
-  if (who.kind !== "radio") return new Response("Unauthorised\n", { status: 401 });
+  if (!hasTestToken(who)) return new Response("Unauthorised\n", { status: 401 });
   const channel = url.pathname.split("/")[2]; // the route is /channel/:channel/ws
   const name = url.searchParams.get("name") ?? "";
   if (!CHANNEL_RE.test(channel) || !validName(name)) return new Response("Bad channel or name\n", { status: 400 });
@@ -152,9 +162,6 @@ async function join(request: Request, env: Env, url: URL): Promise<Response> {
   // RFC 0001: refuse an offer of no Overline version we speak before the upgrade.
   const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
   if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
-  // Accepted as overline.v1 until every Radio offers it; the log says who doesn't yet.
-  if (!agreed.protocol) console.log(`no subprotocol: name=${JSON.stringify(name)} channel=${channel}`);
-
   // The name, resolved within the Radio's own Account (#203, #334). 400 is the spec's
   // answer for a bad channel; a Radio in no Account is 404.
   const account = await accountOf(who, env);
@@ -165,8 +172,11 @@ async function join(request: Request, env: Env, url: URL): Promise<Response> {
   if (found === "unknown") return new Response("No such Channel\n", { status: 400 });
   if (found === "archived") return new Response("The Channel is archived\n", { status: 400 });
 
-  // RFC 0004: who still joins by name, until every Radio joins by reference.
-  console.log(`joined by name: name=${JSON.stringify(name)} channel=${channel}`);
+  // Accepted as overline.v1 until every Radio offers it; the log says where one doesn't yet.
+  // RFC 0004: and where one still joins by name, until every Radio joins by reference. By
+  // the Channel's ref only: never the Member's name or the Channel's.
+  if (!agreed.protocol) console.log(`no subprotocol: by name, ref=${found.ref}`);
+  console.log(`joined by name: ref=${found.ref}`);
   // Only the name goes on to the Channel's object, so a join by name can't pass as a Radio;
   // and, while the Account's Transcripts are paused, when they resume (RFC 0007).
   const inner = new URL("https://channel/ws");

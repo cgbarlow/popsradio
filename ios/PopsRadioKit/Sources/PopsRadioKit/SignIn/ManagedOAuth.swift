@@ -67,27 +67,52 @@ public struct ManagedOAuth: Sendable {
         self.http = http
     }
 
-    /// The authorization server for `signInURL`, from its 401's `resource_metadata`.
+    /// The authorization server for `signInURL`, from its 401's `resource_metadata`. Every URL
+    /// it follows must be `https`, and the server's metadata must name as its `issuer` the URL
+    /// it was fetched for (RFC 8414 section 3.3), as the Android phone's does: the code, the
+    /// verifier and the token go only where the sign-in URL's own answers lead over TLS. Only a
+    /// sign-in URL that is itself plain `http` (a debug build's local stand-in for Access) lets
+    /// plain `http` through, and then only to its own host and port.
     public func discover(_ signInURL: String) async throws -> Server {
+        func secure(_ url: String, _ what: String) throws -> String {
+            guard Self.allowed(url, signIn: signInURL) else { throw SignInFailure("\(what) isn't https") }
+            return url
+        }
         let challenge = try await get(signInURL)
         guard let metadataURL = Self.resourceMetadata(challenge.headers["www-authenticate"]) else {
             throw SignInFailure("the sign-in URL didn't say where to sign in (HTTP \(challenge.status))")
         }
-        let resource = try json(try await get(metadataURL), "the sign-in's resource metadata")
+        let resource = try json(try await get(try secure(metadataURL, "the sign-in's resource metadata")), "the sign-in's resource metadata")
         guard let first = (resource["authorization_servers"] as? [Any])?.first as? String,
               case let issuer = Self.trimSlash(first), !issuer.isEmpty else {
             throw SignInFailure("the sign-in's resource metadata names no authorization server")
         }
+        _ = try secure(issuer, "the authorization server")
         let m = try json(try await get(issuer + "/.well-known/oauth-authorization-server"), "the authorization server's metadata")
+        guard Self.trimSlash(m["issuer"] as? String ?? "") == issuer else {
+            throw SignInFailure("the authorization server's metadata names another issuer")
+        }
         if let methods = m["code_challenge_methods_supported"] as? [Any], !methods.contains(where: { $0 as? String == "S256" }) {
             throw SignInFailure("the authorization server doesn't offer PKCE S256")
         }
-        func endpoint(_ k: String) -> String? { (m[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
-        guard let authorize = endpoint("authorization_endpoint") else { throw SignInFailure("no authorization endpoint") }
-        guard let token = endpoint("token_endpoint") else { throw SignInFailure("no token endpoint") }
+        func endpoint(_ k: String) throws -> String? {
+            try (m[k] as? String).flatMap { $0.isEmpty ? nil : $0 }.map { try secure($0, "the \(k)") }
+        }
+        guard let authorize = try endpoint("authorization_endpoint") else { throw SignInFailure("no authorization endpoint") }
+        guard let token = try endpoint("token_endpoint") else { throw SignInFailure("no token endpoint") }
         let named = (resource["resource"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return Server(resource: named ?? signInURL, authorize: authorize, token: token,
-                      register: endpoint("registration_endpoint"), revoke: endpoint("revocation_endpoint"))
+                      register: try endpoint("registration_endpoint"), revoke: try endpoint("revocation_endpoint"))
+    }
+
+    /// Whether discovery may follow `url` when signing in at `signIn`: `https` with a host and
+    /// no user, or plain `http` to the same host and port as a sign-in URL that is plain `http`.
+    public static func allowed(_ url: String, signIn: String) -> Bool {
+        guard let u = URLComponents(string: url), let host = u.host, !host.isEmpty, u.user == nil, u.password == nil else { return false }
+        let scheme = u.scheme?.lowercased()
+        if scheme == "https" { return true }
+        guard scheme == "http", let s = URLComponents(string: signIn), s.scheme?.lowercased() == "http" else { return false }
+        return host.lowercased() == s.host?.lowercased() && u.port == s.port
     }
 
     /// Registers this app as a public client for `redirect`: its `client_id`.

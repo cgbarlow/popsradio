@@ -19,6 +19,9 @@ import kotlin.random.Random
  * | First Frame of someone else's Turn   | [kerchunk] (a faint click)  |
  * | `end` of someone else's Turn         | [roger] (beep, squelch tail)|
  * | `private`: the mode changed (#124)   | [chime] (two notes)         |
+ * | Another Member's Note, READY (#606)  | [notice] (two soft notes)   |
+ * | Joining the Line (#694)              | [inLine] (one soft tick)    |
+ * | `granted` with `within` (#727)       | [chirpTwice]                |
  *
  * Not in the protocol's table: [tick], played when the wheel changes Channel (#57),
  * because the R1's wheel turns smoothly with nothing to feel.
@@ -53,6 +56,14 @@ object Sounds {
     fun chirp(): ShortArray = render(DoubleArray(samples(80)) { i ->
         CHIRP_LEVEL * sin(2 * PI * CHIRP_HZ * i / RATE)
     }, fadeMs = 5.0)
+
+    /**
+     * Your turn from the Line (#727, RFC 0014, docs/client-behaviour.md "Taking turns"): the
+     * squelch chirp twice, 120 ms apart, so one chirp stays a plain grant.
+     */
+    fun chirpTwice(): ShortArray = join(chirp(), silence(CHIRP_TWICE_GAP_MS), chirp())
+
+    const val CHIRP_TWICE_GAP_MS = 120
 
     /** The smoothing factor of a one-pole filter with its corner at [hz]. */
     private fun onePole(hz: Double) = 1 - exp(-2 * PI * hz / RATE)
@@ -114,6 +125,15 @@ object Sounds {
         }, fadeMs = 0.25)
     }
 
+    /** The in-line tone's peak, as a share of [tick]'s: soft. */
+    const val IN_LINE_LEVEL = 0.35
+
+    /**
+     * The in-line tone (#694, RFC 0013, docs/client-behaviour.md "Taking turns"): one soft tick as
+     * a press joins the Line, in place of the busy tone. [tick], quieter.
+     */
+    fun inLine(): ShortArray = tick().let { t -> ShortArray(t.size) { (t[it] * IN_LINE_LEVEL).toInt().toShort() } }
+
     /**
      * The mode chime (#124, docs/protocol.md "Private"): two short notes when someone flips
      * the Channel's Transcribe / Private switch, falling for Private, rising for Transcribe.
@@ -127,6 +147,28 @@ object Sounds {
     private fun chimeNote(hz: Double) = render(DoubleArray(samples(CHIME_NOTE_MS)) { i ->
         CHIME_LEVEL * sin(2 * PI * hz * i / RATE) * exp(-(i.toDouble() / RATE) / 0.08)
     }, fadeMs = 10.0)
+
+    /** The notice tone's notes: the puck's (core/sounds.h). The R1 checks them against it (ElsewhereTest). */
+    const val NOTICE_LOW_HZ = 784.0
+    const val NOTICE_HIGH_HZ = 1_047.0
+    const val NOTICE_NOTE_MS = 90
+    const val NOTICE_GAP_MS = 40
+
+    /**
+     * The notice tone (docs/client-behaviour.md, Notifications and Notes, #606): a short soft
+     * two-note chime, rising a fourth, 90 ms each, 40 ms apart, at the mode chime's quiet level.
+     * Every Android Radio plays it: on a Note, and on the R1 for `elsewhere` too (#608).
+     */
+    fun notice(): ShortArray {
+        val note = samples(NOTICE_NOTE_MS)
+        val fade = RATE * 5 / 1000
+        fun tone(hz: Double) = ShortArray(note) { i ->
+            val edge = minOf(i, note - 1 - i)
+            val gain = if (edge >= fade) 1.0 else 0.5 - 0.5 * cos(PI * edge / fade)
+            (CHIME_LEVEL * gain * sin(2 * PI * hz * i / RATE) * PEAK).toInt().toShort()
+        }
+        return join(tone(NOTICE_LOW_HZ), silence(NOTICE_GAP_MS), tone(NOTICE_HIGH_HZ))
+    }
 
     /** Samples as signed 16-bit little-endian bytes, for an AudioTrack or a Frame. */
     fun toBytes(s: ShortArray): ByteArray = PreRollBuffer.toLittleEndian(s, s.size)

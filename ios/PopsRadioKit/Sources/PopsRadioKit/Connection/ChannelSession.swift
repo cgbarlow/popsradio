@@ -70,10 +70,17 @@ public final class ChannelSession {
     /// This Radio's sender id, while on the Channel.
     public private(set) var you: UInt16?
 
-    /// Who is on the Channel, this Radio included, by sender id. During a short drop, the last
-    /// ones seen; otherwise empty while off.
+    /// Who is on the Channel, this Radio included, by sender id, each marked if it is open
+    /// (RFC 0012). During a short drop, the last ones seen; otherwise empty while off.
     public var members: [Member] {
-        onChannel.sorted().compactMap { id in names[id].map { Member(id: id, name: $0) } }
+        onChannel.sorted().compactMap { id in names[id].map { Member(id: id, name: $0, open: open.contains(id)) } }
+    }
+
+    /// "Pop opened the Channel" or "Pop closed the Channel" for 5 s after another Member goes
+    /// open or stops (`OpenMembers`), else nil. `onChange` is called again when it goes.
+    public var openLine: String? {
+        guard let notice, clock.now - notice.at < OpenMembers.noticeSeconds else { return nil }
+        return notice.line
     }
 
     public var channel: String { address.channel }
@@ -116,6 +123,10 @@ public final class ChannelSession {
     private var grace: SessionTimer?
     private var onChannel: Set<UInt16> = []
     private var names: [UInt16: String] = [:]
+    /// The Members that are open, by sender id: from `joined`, then each `open`.
+    private var open: Set<UInt16> = []
+    private var notice: (line: String, at: TimeInterval)?
+    private var noticeGoes: SessionTimer?
 
     private let sign: ((URL) -> URL?)?
     /// While the Account is closed: the soonest it may check again, by `clock.now`.
@@ -314,12 +325,21 @@ public final class ChannelSession {
             endGrace()
             you = joined.you
             onChannel = Set(joined.members.map(\.id))
+            open = Set(joined.members.filter(\.open).map(\.id))
             for m in joined.members { names[m.id] = m.name }
             state = .onChannel
             changed()
         case .member(let m, let present):
             names[m.id] = m.name
             if present { onChannel.insert(m.id) } else { onChannel.remove(m.id) }
+            // Going off ends being open, and a Member that comes on is never open yet.
+            open.remove(m.id)
+            changed()
+        case .open(let who, let on):
+            guard onChannel.contains(who), open.contains(who) != on else { break }
+            if on { open.insert(who) } else { open.remove(who) }
+            // This Radio's own is its receipt: it shows its own openness its own way.
+            if who != you { showNotice(OpenMembers.notice(name: names[who] ?? "Someone", on: on)) }
             changed()
         case .pong:
             pongDue?.cancel()
@@ -331,6 +351,15 @@ public final class ChannelSession {
             break
         }
         onMessage?(message)
+    }
+
+    private func showNotice(_ line: String) {
+        notice = (line, clock.now)
+        noticeGoes?.cancel()
+        noticeGoes = clock.after(OpenMembers.noticeSeconds) { [weak self] in
+            self?.noticeGoes = nil
+            self?.changed()
+        }
     }
 
     private func changed() { onChange?() }

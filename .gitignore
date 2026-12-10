@@ -1,2 +1,11 @@
 # Blender writes a .blend1 backup each time it saves over a .blend
 *.blend1
+
+# Keys and secrets never go in the repo, wherever they land
+*.jks
+*.keystore
+*.p8
+*.p12
+*.pem
+.dev.vars*
+secrets.properties

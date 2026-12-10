@@ -108,6 +108,73 @@ final class TranscriptsControllerTests: XCTestCase {
         XCTAssertEqual(c.list, [])
     }
 
+    // MARK: - Notes (RFC 0011; docs/client-behaviour.md, "Notes")
+
+    func note(_ text: String, at: Int64?, who: UInt16 = 2, name: String? = "Bob") -> Transcript {
+        .note(who: who, name: name, text: text, at: at)
+    }
+
+    func testANoteJoinsTheListAndIsToldForTheNoticeTone() {
+        let c = controller() // joined as sender id 3
+        var told: [Transcript] = []
+        c.onNote = { told.append($0) }
+        c.heard(.transcripts([tr(1, "Lunch is at noon", at: 100)]))
+        let before = changes
+        c.heard(.note(note("On my way", at: 200)))
+        XCTAssertEqual(c.list.map(\.text), ["On my way", "Lunch is at noon"])
+        XCTAssertTrue(c.list[0].isNote)
+        XCTAssertEqual(told.map(\.text), ["On my way"])
+        XCTAssertGreaterThan(changes, before)
+        XCTAssertTrue(logs.contains("Note heard: Bob: On my way"), "\(logs)")
+    }
+
+    func testOurOwnNoteIsShownButPlaysNothing() {
+        let c = controller()
+        var told = 0
+        c.onNote = { _ in told += 1 }
+        c.heard(.note(note("Back soon", at: 300, who: 3, name: "Pop")))
+        XCTAssertEqual(c.list.map(\.text), ["Back soon"])
+        XCTAssertEqual(told, 0, "its own Note is its receipt")
+        XCTAssertTrue(logs.contains("Note heard: Pop: Back soon (our own)"), "\(logs)")
+    }
+
+    func testTheSameNoteTwiceIsShownAndToldOnce() {
+        let c = controller()
+        var told = 0
+        c.onNote = { _ in told += 1 }
+        c.heard(.note(note("On my way", at: 200)))
+        c.heard(.note(note("On my way", at: 200)))
+        c.heard(.transcripts([note("On my way", at: 200)]))
+        XCTAssertEqual(c.list.count, 1)
+        XCTAssertEqual(told, 1, "the list on joining tells nothing")
+    }
+
+    func testANoteSentDuringATurnSortsAfterItsTranscript() {
+        // The Note arrives first, but the Transcript's at (when the Turn ended) is earlier.
+        let c = controller()
+        c.heard(.transcripts([tr(1, "First", at: 100)]))
+        c.heard(.note(note("Typed while she talked", at: 300)))
+        c.heard(.transcript(tr(2, "Spoken", at: 250)))
+        XCTAssertEqual(c.list.map(\.text), ["Typed while she talked", "Spoken", "First"],
+                       "the list live is the list on joining again")
+    }
+
+    func testTheListOnJoiningKeepsNotesAmongTranscripts() {
+        let c = controller()
+        c.heard(.transcripts([tr(1, "Lunch is at noon", at: 100), note("On my way", at: 200), tr(2, "See you", at: 300)]))
+        XCTAssertEqual(c.list.map(\.text), ["See you", "On my way", "Lunch is at noon"])
+        XCTAssertEqual(c.list.map(\.isNote), [false, true, false])
+    }
+
+    func testOlderOnesBringNotesToo() async {
+        let c = controller()
+        c.heard(.transcripts([tr(5, "Five", at: 500)]))
+        http.queue(TranscriptsFakeHTTP.json(200, #"{"list":[{"who":1,"spurt":3,"text":"Three","at":300},{"who":2,"name":"Bob","text":"On my way","at":400,"note":true}]}"#))
+        await c.loadOlder()?.value
+        XCTAssertEqual(c.list.map(\.text), ["Five", "On my way", "Three"])
+        XCTAssertEqual(c.list.map(\.isNote), [false, true, false])
+    }
+
     // MARK: - Older ones
 
     func testScrollingBackFetchesOlderOnesBeforeTheOldestUntilAnEmptyList() async throws {

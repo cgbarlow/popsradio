@@ -8,10 +8,7 @@
 <!-- Where the QR code on a Radio's pairing screen points (RFC 0003, #206). It sends the
      Admin on to the Portal's Radios tab with the code filled in. Behind the same
      Cloudflare Access sign-in as the rest of /portal. -->
-<script>
-  const code = new URLSearchParams(location.search).get("code") ?? "";
-  location.replace(`/portal/?code=${encodeURIComponent(code)}#radios`);
-</script>
+<script src="/portal/add/add.js"></script>
 </head>
 <body>
 <p><a href="/portal/#radios">Go to the Portal's Radios</a></p>

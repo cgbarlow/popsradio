@@ -224,3 +224,15 @@ test("the RadioStore seam (#280): whole records, and saving one as removed refus
   assert.equal(store.byName("Hall R1"), undefined, "a removed Radio has no name");
   assert.deepEqual(poll("key-a"), { status: 410, body: { error: "Removed" } });
 });
+
+test("an Account's Push tokens from before RFC 0009 are kept, each as its Radio's wake token (#479)", () => {
+  const sql = fakeSql();
+  sql.exec("CREATE TABLE channels (ref TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0)");
+  sql.exec("CREATE TABLE push_tokens (radio TEXT PRIMARY KEY, kind TEXT NOT NULL, token TEXT NOT NULL, env TEXT NOT NULL, ref TEXT NOT NULL)");
+  sql.exec("INSERT INTO push_tokens VALUES ('r1', 'apns-ptt', 'abcd', 'sandbox', 'c1')");
+  new Radios(sql, () => {}, () => 0);
+  new Radios(sql, () => {}, () => 0); // a second start changes nothing
+  assert.deepEqual(sql.exec("SELECT radio, family, kind, token, env, ref, refs, notify FROM push_tokens").toArray().map((r) => ({ ...r })), [
+    { radio: "r1", family: "wake", kind: "apns-ptt", token: "abcd", env: "sandbox", ref: "c1", refs: null, notify: null },
+  ]);
+});

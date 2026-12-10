@@ -5,7 +5,7 @@
 // `ref` and `channel` is 400.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { world, B, FIRST, TOKEN } from "./paired-world.mjs";
+import { world, B, FIRST, TOKEN, WS } from "./paired-world.mjs";
 
 /** A second of silence as a WAV: ASCII and zeros, as the test Radio signs it. */
 function wav() {
@@ -27,8 +27,10 @@ async function kitchen() {
 }
 
 test("POST /transcribe with ref= sends the Turn's words to that Channel, signed over the WAV", async () => {
-  const { w, kitchen: c, post } = await kitchen();
-  const talker = await w.object("kitchen").join("Kitchen R1");
+  const { w, kitchen: c, radio, post } = await kitchen();
+  assert.equal((await radio.call(`/ref/${c.ref}/ws`, { headers: WS })).status, 101);
+  const talker = w.object("kitchen").sockets.at(-1);
+  await w.object("kitchen").talk(talker, 3);
   const r = await post(`ref=${c.ref}&who=1&spurt=3`);
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), { text: "Dinner's at six" });
@@ -47,8 +49,9 @@ test("a signature over another body is refused 401: the seam hashes the WAV it w
 
 test("GET /transcripts with ref= lists that Channel's kept Transcripts", async () => {
   const { w, kitchen: c, list } = await kitchen();
-  await w.object("kitchen").join("Kitchen R1");
-  await w.object("kitchen").ch.transcript(1, 0, "kept");
+  const pop = await w.object("kitchen").join("Pop");
+  await w.object("kitchen").talk(pop, 0);
+  await w.object("kitchen").ch.transcript(1, 0, "kept", null);
   const r = await list(`ref=${c.ref}&before=${MAX}`);
   assert.equal(r.status, 200);
   assert.deepEqual((await r.json()).list.map((t) => t.text), ["kept"]);
@@ -101,8 +104,9 @@ test("by reference it must be a Radio's own key: the token alone 400, a removed 
   assert.deepEqual(await r.json(), { error: "Removed" });
 });
 
-test("channel= is unchanged: the token's Radio, or a paired Radio by name in its own Account", async () => {
-  const { w, post } = await kitchen();
+test("channel= takes the token; signed with a Radio's key it is 401, as a wrong token is", async () => {
+  const { w, post, list } = await kitchen();
   assert.equal((await w.call(`/transcripts?channel=kitchen&before=1`, { token: TOKEN })).status, 200);
-  assert.equal((await post("channel=kitchen&who=1&spurt=3")).status, 200, "signed over the WAV, by name");
+  assert.equal((await post("channel=kitchen&who=1&spurt=3")).status, 401, "signed over the WAV, by name");
+  assert.equal((await list("channel=kitchen&before=1")).status, 401, "signed, by name");
 });

@@ -13,7 +13,7 @@ The Rabbit R1 hardware, flashed with LineageOS and running our app. One kind of 
 _Avoid_: rabbit, handset
 
 **Channel**:
-A group of Radios that hear each other. Each Channel has its own opaque reference; its **Channel name**, such as `kitchen`, is only a label, so two people's Channels may share a name and still be different Channels. Its Account tells the Channel service which Channel a name means. An Owner or Admin archives a Channel before it can be deleted; an archived Channel leaves every Radio but keeps its Transcripts. Each Channel has a region, where the Channel service made it: its Account's when it was made, unless an Owner or Admin picked another. An Owner or Admin can move it to another region later; it keeps its reference, name, Transcripts and Private.
+A group of Radios that hear each other. Each Channel has its own opaque reference; its **Channel name**, such as `kitchen`, is only a label, so two people's Channels may share a name and still be different Channels. Its Account tells the Channel service which Channel a name means. An Owner or Admin archives a Channel before it can be deleted; an archived Channel leaves every Radio but keeps its Transcripts. Each Channel has a region, where the Channel service made it: its Account's when it was made, unless an Owner or Admin picked another. An Owner or Admin can move it to another region later; it keeps its reference, name, Transcripts, Private and Taking turns.
 _Avoid_: room, group, chat
 
 **Channel name**:
@@ -37,8 +37,32 @@ The Member that holds the Floor.
 _Avoid_: speaker, sender
 
 **Turn**:
-One hold of the talk button by the Talker, from `granted` to `end`. Numbered on the wire by the `spurt` field.
+One hold of the talk button by the Talker, or one Open Turn, from `granted` to `end`. Numbered on the wire by the `spurt` field. A Turn ends at its limit: 60 seconds, or 30 for an Open Turn. From 10 seconds left every Radio shows a countdown, from the `limit` the service sends.
 _Avoid_: spurt (except for the wire field itself), transmission, message, over
+
+**Open**:
+A Member whose Radio is switched to OPEN by the person with it, so that its microphone can hear without the talk button held. Its Turns start and end by voice. Only a control on the Radio itself turns it on, and every other Member on the Channel is shown it. Its opposite is PUSH, the talk button as usual. A Radio switched to OPEN but paused is not open.
+_Avoid_: hands-free (except in prose explaining it), VOX, always-on, live, listening
+
+**Open Turn**:
+A Turn taken by an open Member, started when its Radio heard speech rather than by the talk button. On a Break in Channel, a Member that isn't open pressing its talk button ends it (reason `yield`). It lasts at most 30 seconds.
+_Avoid_: voice Turn, auto Turn, VOX transmission
+
+**Taking turns**:
+A Channel's setting for how its Floor is shared when two want it: **Break in**, the default, or **Line up**. Only an Owner or Admin changes it, in the Portal; every Radio shows it read only.
+_Avoid_: floor mode, queue mode, interrupt setting
+
+**Break in**:
+The Taking turns setting in which a pressed talk button ends an Open Turn (reason `yield`), and a press during any other Turn gets the busy tone. The default, for every Channel.
+_Avoid_: interrupt, cut in, pre-empt (except in prose explaining it)
+
+**Line up**:
+The Taking turns setting in which a tap of the talk button while someone else holds the Floor joins the Line rather than getting the busy tone. Nobody's Turn is ended by another's press, or by an open Radio's voice.
+_Avoid_: queue mode, wait your turn
+
+**Line**:
+On a Line up Channel, the Members waiting for the Floor, in the order they asked, at most 5. A Member joins it with a tap of the talk button, open or not, and leaves it with another tap; letting go keeps it in. The first in it is granted the Floor the moment the Turn ends, with two chirps, and has 5 seconds to start, by holding the button or, when open, by talking; otherwise the Floor passes on and it is out of the Line. An open Member joins only by its tap, never by its voice.
+_Avoid_: queue, waiting list
 
 **Frame**:
 20 ms of audio in one binary message, with its 8-byte header.
@@ -51,6 +75,10 @@ _Avoid_: pre-buffer, lead-in
 **Transcript**:
 The words of one Turn, made once from the Talker's recording and sent to every Member of the Channel.
 _Avoid_: caption, subtitles, voice-to-text
+
+**Note**:
+Words a Member types and sends to its Channel, instead of holding the talk button. A Note is not a Turn: it needs no Floor, and has no audio, no `spurt` and no Transcript. Radios show it with the Transcripts, in time order, marked ✎.
+_Avoid_: message, chat, post, text (except for the wire field itself)
 
 **Private**:
 A Channel mode in which no Turn is transcribed or kept. Its opposite is Transcribe, the default.

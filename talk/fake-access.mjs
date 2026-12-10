@@ -110,6 +110,15 @@ export async function playAccess({ certsPort = 8798 } = {}) {
     site,
     /** Whether anyone is signed in at the site's Access now. */
     sessions: () => sessions.size,
+    /**
+     * A session as the Portal leaves behind (#522): the cookie to set on the browser, so the
+     * next trip to /radio/sign-in passes without a PIN, as Access's own session would.
+     */
+    seed: (email) => {
+      const sid = randomBytes(18).toString("base64url");
+      sessions.set(sid, email);
+      return sid;
+    },
     close: () => servers.forEach((s) => s.close()),
   };
 }

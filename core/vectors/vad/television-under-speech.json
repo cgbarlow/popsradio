@@ -1,0 +1,8 @@
+{
+  "what": "Speech, 20 dB over a television that was already on. One Turn",
+  "frames": 190,
+  "speech": [[60, 127]],
+  "turns": [
+    {"start": 75, "preroll": 15, "end": 165}
+  ]
+}

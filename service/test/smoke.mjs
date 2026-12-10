@@ -98,7 +98,7 @@ const adminApi = (path, method = "GET", body, token = TOKEN) =>
     method,
     ...(body !== undefined && { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }),
   });
-const made = await Promise.all(["t", "s", "s2", "q", "x", "y", "h"].map((p) => adminApi("", "POST", { name: `${p}-${RUN}` }).then((r) => r.status)));
+const made = await Promise.all(["t", "s", "s2", "q", "x", "y", "h", "l"].map((p) => adminApi("", "POST", { name: `${p}-${RUN}` }).then((r) => r.status)));
 if (!made.every((s) => s === 201)) {
   console.log(`  FAIL making this run's Channels through the admin API (${made.join(", ")}): it answers only under wrangler dev, with the test token`);
   process.exit(1);
@@ -145,8 +145,10 @@ const plain = radio(sub2, `Plain-${RUN}`);
 check((await plain.opened) && plain.ws.protocol === "", "a WebSocket offering nothing still opens, with no protocol");
 check((await plain.waitFor((m) => m.t === "joined"))?.v === 1, "and joined says v 1");
 check(!(await radio(sub2, "Refused", { protocols: ["overline.v9"] }).opened), "a WebSocket offering only overline.v9 doesn't open");
-const logged = await logHas(`no subprotocol: name="Plain-${RUN}"`);
-if (logged !== null) check(logged, "the service logs no subprotocol with the Radio's name");
+const sub2Ref = (await adminApi("").then((r) => r.json())).list?.find((c) => c.name === sub2)?.ref;
+const logged = await logHas(`no subprotocol: by name, ref=${sub2Ref}`);
+if (logged !== null) check(logged, "the service logs no subprotocol with the Channel's ref");
+if (logged !== null) check(!(await logHas(`name="Plain-${RUN}"`, 200)), "and never the Member's name");
 else console.log("  (skipped: no wrangler dev log to read; set WRANGLER_LOG to check the no subprotocol line)");
 await offers.close();
 await plain.close();
@@ -187,8 +189,8 @@ chris.ws.send(frame(2, 0, 0));
 await sleep(300);
 check(pop.frames.length === 0, "audio without the floor is dropped");
 pop.send({ t: "floor" });
-check(!!(await pop.waitFor((m) => m.t === "granted")), "Pop asks for the floor and gets granted");
-check(!!(await chris.waitFor((m) => m.t === "talking" && m.who === 1)), "Chris is told Pop is talking");
+check((await pop.waitFor((m) => m.t === "granted"))?.limit === 60000, "Pop asks for the floor and gets granted, with limit 60000 for the countdown");
+check((await chris.waitFor((m) => m.t === "talking" && m.who === 1))?.limit === 60000, "Chris is told Pop is talking, with limit 60000");
 const sent = [0, 1, 2, 3, 4].map((seq) => frame(1, 0, seq));
 for (const f of sent) pop.ws.send(f);
 await sleep(400);
@@ -247,6 +249,64 @@ check(!(await radio(ch, "Eleventh").opened), "an eleventh member is refused (409
 
 for (const r of [chris, pop2, ...crowd]) await r.close();
 
+// RFC 0010 (#585): the re-take hold-off, seq running ahead, the Frame rate, and text messages over 4,096 bytes.
+console.log("\nRFC 0010's limits: the re-take hold-off, seq, the Frame rate and text size (#585)");
+const lch = `l-${RUN}`;
+const lee = radio(lch, "Lee");
+const leeId = (await lee.waitFor((m) => m.t === "joined"))?.you;
+const sam = radio(lch, "Sam");
+const samId = (await sam.waitFor((m) => m.t === "joined"))?.you;
+const leeClose = new Promise((ok) => lee.ws.addEventListener("close", (e) => ok([e.code, e.reason])));
+lee.send({ t: "floor" });
+await lee.waitFor((m) => m.t === "granted");
+lee.ws.send(frame(leeId, 1, 0));
+lee.send({ t: "end" });
+await lee.waitFor((m) => m.t === "end" && m.who === leeId);
+lee.got.length = 0;
+const asked = Date.now();
+lee.send({ t: "floor" });
+await sleep(250);
+check(!lee.got.some((m) => m.t === "granted" || m.t === "denied"), "a re-take straight after end waits: no answer at 250 ms");
+const retaken = await lee.waitFor((m) => m.t === "granted", 2000);
+const waited = Date.now() - asked;
+check(!!retaken && waited >= 300 && waited <= 1200, `and is granted when the 500 ms are up, with no one else asking (after ${waited} ms)`);
+lee.send({ t: "end" });
+await lee.waitFor((m) => m.t === "end" && m.who === leeId);
+lee.got.length = sam.got.length = 0;
+lee.send({ t: "floor" });
+await sleep(150);
+sam.send({ t: "floor" });
+check(!!(await sam.waitFor((m) => m.t === "granted")), "another Member asking within the 500 ms is granted");
+const leeDenied = await lee.waitFor((m) => m.t === "denied");
+const leeOrder = lee.got.map((m) => m.t).filter((t) => t !== "pong");
+check(leeDenied?.who === samId && leeOrder.join() === "talking,denied", `and the re-taker gets talking, then denied with their id (${JSON.stringify(lee.got)})`);
+await sleep(600);
+check(!lee.got.some((m) => m.t === "granted"), "and is not granted at 500 ms");
+sam.ws.send(frame(samId, 1, 0));
+sam.ws.send(frame(samId, 1, 32767)); // runs ahead
+sam.ws.send(frame(samId, 1, 32768));
+sam.ws.send(frame(samId, 1, 1));
+await sleep(300);
+const leeSeqs = lee.frames.map((b) => readHeader(b).seq).join();
+check(leeSeqs === "0,1", `a Frame whose seq runs more than 50 ahead is dropped, and the next in order goes (${leeSeqs})`);
+sam.send({ t: "end" });
+await sam.waitFor((m) => m.t === "end" && m.who === samId);
+lee.got.length = 0;
+lee.frames.length = sam.frames.length = 0;
+lee.send({ t: "floor" });
+check(!!(await lee.waitFor((m) => m.t === "granted")), "Lee takes the Floor at once: Sam's Turn was the last");
+for (let seq = 0; seq < 300; seq++) lee.ws.send(frame(leeId, 2, Math.min(seq, 100)));
+await sleep(500);
+check(sam.frames.length >= 100 && sam.frames.length <= 130, `300 Frames at once: the first 100, and what the budget refills meanwhile, are forwarded (${sam.frames.length})`);
+lee.send(`{"t":"ping","pad":"${"x".repeat(4096 - '{"t":"ping","pad":""}'.length)}"}`);
+check(!!(await lee.waitFor((m) => m.t === "pong")), "a 4,096-byte text message is read: its ping is answered");
+lee.send(`{"t":"ping","pad":"${"x".repeat(4097 - '{"t":"ping","pad":""}'.length)}"}`);
+const [leeCode, leeReason] = await Promise.race([leeClose, sleep(3000).then(() => [])]);
+check(leeCode === 1009 && leeReason === "too big", `4,097 bytes closes the connection with 1009 too big (${leeCode} ${leeReason})`);
+check(!!(await sam.waitFor((m) => m.t === "end" && m.who === leeId && m.reason === "left")), "and the Talker's Turn ends with reason left");
+check(sam.ws.readyState === 1, "no one else is closed");
+await sam.close();
+
 // Under `wrangler dev --local` there's no Workers AI: run it with --var FAKE_TRANSCRIPT:<words>
 // (CI does), so /transcribe answers those words instead of calling Whisper.
 console.log("\nTranscripts (POST /transcribe with channel, who and spurt)");
@@ -265,6 +325,17 @@ await elsewhere.waitFor((m) => m.t === "joined");
 const turnWav = wav(new Int16Array(16000)); // a second of silence
 const transcribe = (query, token = TOKEN) =>
   fetch(`${BASE}/transcribe?token=${encodeURIComponent(token)}&${query}`, { method: "POST", body: turnWav, headers: { "Content-Type": "audio/wav" } });
+/** `r` (Member `you`) takes a Turn of `spurt`: the Floor, one Frame and `end`. /transcribe gives words only to a Turn that ended. */
+async function speak(r, you, spurt) {
+  const count = (t) => r.got.filter((m) => m.t === t).length;
+  const [granted, ended] = [count("granted"), count("end")];
+  r.send({ t: "floor" });
+  for (const until = Date.now() + 3000; count("granted") === granted && Date.now() < until; ) await sleep(10);
+  r.ws.send(frame(you, spurt, 0));
+  r.send({ t: "end" });
+  for (const until = Date.now() + 3000; count("end") === ended && Date.now() < until; ) await sleep(10);
+}
+await speak(ann, annJoined?.you, 7);
 const said = await transcribe(`channel=${tch}&who=${annJoined?.you}&spurt=7`);
 const saidText = said.status === 200 ? (await said.json()).text : null;
 check(said.status === 200 && typeof saidText === "string", `Ann's Turn is answered with its words (${said.status} ${JSON.stringify(saidText)})`);
@@ -289,6 +360,13 @@ const bad = await Promise.all(
     .map((q) => transcribe(q).then((r) => r.status)),
 );
 check(bad.every((s) => s === 400), `a bad channel, who or spurt is 400 (${bad.join(", ")})`);
+const sentBefore = [ann, bob].map((r) => transcripts(r).length);
+const notHers = await transcribe(`channel=${tch}&who=${bobJoined?.you}&spurt=7`);
+const notEnded = await transcribe(`channel=${tch}&who=${annJoined?.you}&spurt=12`);
+const twice = await transcribe(`channel=${tch}&who=${annJoined?.you}&spurt=7`);
+check([notHers, notEnded, twice].every((r) => r.status === 200), "words for a Turn that isn't the Member's own, that never ended, or that has its Transcript already still come back");
+await sleep(300);
+check([ann, bob].every((r, i) => transcripts(r).length === sentBefore[i]), "and are sent to nobody");
 check((await transcribe(`channel=${tch}&who=1&spurt=1`, "wrong")).status === 401, "a wrong token is still 401");
 
 console.log("\nKept Transcripts (transcripts on join, GET /transcripts)");
@@ -299,7 +377,10 @@ const hch = `h-${RUN}`;
 const hal = radio(hch, "Hal");
 await hal.opened;
 const halJoined = await hal.waitFor((m) => m.t === "joined");
-for (let spurt = 0; spurt < 45; spurt++) await transcribe(`channel=${hch}&who=${halJoined?.you}&spurt=${spurt}`);
+for (let spurt = 0; spurt < 45; spurt++) {
+  await speak(hal, halJoined?.you, spurt);
+  await transcribe(`channel=${hch}&who=${halJoined?.you}&spurt=${spurt}`);
+}
 const ivy = radio(hch, "Ivy");
 await ivy.opened;
 const ivyList = (await ivy.waitFor((m) => m.t === "transcripts"))?.list;
@@ -320,20 +401,17 @@ const walked = pages.toReversed().flat();
 check(pages.map((p) => p.length).join() === "20,20,5,0", `paging back with before gives 20, 20, 5, then an empty list (${pages.map((p) => p.length).join()})`);
 check(spurts(walked) === upTo(45), "and walks the whole history, oldest first, with no gaps or repeats");
 check(walked.length > 0 && walked.every((e, i) => i === 0 || e.at > walked[i - 1].at), "every at is later than the one before it");
-hal.send({ t: "floor" });
-await hal.waitFor((m) => m.t === "granted");
-hal.ws.send(frame(halJoined?.you, 50, 0));
-hal.send({ t: "end" });
-await hal.waitFor((m) => m.t === "end");
-await sleep(50);
-await transcribe(`channel=${hch}&who=${halJoined?.you}&spurt=99`); // no such Turn: timed as it arrives
+await speak(hal, halJoined?.you, 50); // waits for this Turn's own granted: a re-take waits out the hold-off (RFC 0010)
+const ended50 = Date.now();
+await sleep(300);
+await transcribe(`channel=${hch}&who=${halJoined?.you}&spurt=99`); // no such Turn: answered, sent to nobody
 await transcribe(`channel=${hch}&who=${halJoined?.you}&spurt=50`);
 const turn50 = await hal.waitFor((m) => m.t === "transcript" && m.spurt === 50);
-const turn99 = await hal.waitFor((m) => m.t === "transcript" && m.spurt === 99);
-check(!!turn50 && !!turn99 && turn50.at < turn99.at, "a real Turn's at is when it ended, not when its words arrived");
+check(!!turn50 && turn50.at <= ended50, "a real Turn's at is when it ended, not when its words arrived");
+check(!hal.got.some((m) => m.t === "transcript" && m.spurt === 99), "words for a Turn the Channel didn't see end are sent to nobody");
 for (const r of [hal, ivy]) await r.close();
 const afterAll = await older(`channel=${hch}&before=${Number.MAX_SAFE_INTEGER}`).then((r) => (r.status === 200 ? r.json() : {}));
-check(spurts(afterAll.list) === `${upTo(45, 27)},50,99`, "with everyone off, GET /transcripts still lists them, in the order the Turns ended");
+check(spurts(afterAll.list) === `${upTo(45, 26)},50`, "with everyone off, GET /transcripts still lists them, in the order the Turns ended");
 check((await older(`channel=${hch}&before=1`).then((r) => (r.status === 200 ? r.json() : {}))).list?.length === 0, "before a time earlier than them all gives an empty list");
 check((await older(`channel=${hch}&before=5`, "wrong")).status === 401, "GET /transcripts with a wrong token is 401");
 const badGet = await Promise.all(
@@ -377,6 +455,7 @@ await sleep(300);
 check(!dee.got.some((m) => m.t === "private"), "a private without a true or false, or one that changes nothing, tells nobody");
 dee.send({ t: "private", on: false });
 check(!!(await dee.waitFor(flip(false, deeJoined))), "Dee flips back to Transcribe and is told, with who and name");
+await speak(dee, deeJoined?.you, 11);
 const again = await transcribe(`channel=${tch}&who=${deeJoined?.you}&spurt=11`);
 check(again.status === 200, `/transcribe works again (${again.status})`);
 check(!!(await dee.waitFor((m) => m.t === "transcript" && m.spurt === 11)), "and Dee gets the Transcript");
@@ -403,6 +482,7 @@ check((await adminApi("", "POST", { name: "Bad_Name" })).status === 400, "a bad 
 const kr = radio(kitchen, "Kit");
 await kr.opened;
 const krJoined = await kr.waitFor((m) => m.t === "joined");
+await speak(kr, krJoined?.you, 3);
 await transcribe(`channel=${kitchen}&who=${krJoined?.you}&spurt=3`);
 const kept = (n) => older(`channel=${n}&before=${Number.MAX_SAFE_INTEGER}`).then((r) => (r.status === 200 ? r.json() : { status: r.status }));
 check((await kept(kitchen)).list?.length === 1, "a Turn on it is kept");
@@ -428,10 +508,21 @@ check((await named(pantry))?.archived === true, "it is still listed, as archived
 const back = await adminApi(`/${k.ref}`, "PATCH", { archived: false });
 check(back.status === 200 && (await back.json()).archived === false, "brought back: 200");
 const kr2 = radio(pantry, "Kit again");
-check((await kr2.opened) && !!(await kr2.waitFor((m) => m.t === "joined")), "and it joins again");
+const kr2Joined = (await kr2.opened) && (await kr2.waitFor((m) => m.t === "joined"));
+check(!!kr2Joined, "and it joins again");
 check((await kept(pantry)).list?.[0]?.spurt === 3, "with its Transcripts");
+// Taking turns (RFC 0013, #687): Break in by default, set only through the admin API.
+check(kr2Joined?.turns === "break-in" && (await named(pantry))?.turns === "break-in", "joined and the list say Taking turns is Break in by default");
+check((await adminApi(`/${k.ref}`, "PATCH", { turns: "Line up" })).status === 400, "a Taking turns other than break-in or line-up is 400");
+const lineUp = await adminApi(`/${k.ref}`, "PATCH", { turns: "line-up" });
+check(lineUp.status === 200 && (await lineUp.json()).turns === "line-up", "setting Taking turns to Line up: 200");
+check(!!(await kr2.waitFor((m) => m.t === "turns" && m.mode === "line-up")), "and the Member on it is told, with turns");
+const kr3 = radio(pantry, "Kit three");
+check((await kr3.opened) && (await kr3.waitFor((m) => m.t === "joined"))?.turns === "line-up", "a Member coming on gets Line up in joined");
+await kr3.close();
 await kr2.close();
 await adminApi(`/${k.ref}`, "PATCH", { archived: true });
+check((await named(pantry))?.turns === "line-up", "archived, it keeps its Taking turns");
 check((await adminApi(`/${k.ref}`, "DELETE")).status === 204, "delete once archived: 204");
 check(!(await named(pantry)), "and it is gone from the list");
 check((await adminApi(`/${k.ref}`, "DELETE")).status === 404, "deleting it again is 404");
@@ -456,7 +547,7 @@ check(entries.every((e, i) => typeof e.at === "string" && !isNaN(Date.parse(e.at
 const told = (e) => [e.action, e.name, e.from].filter((x) => x !== undefined).join(" ");
 const ofK = entries.filter((e) => e.ref === k.ref).reverse().map(told);
 check(
-  ofK.join(", ") === `created ${kitchen}, renamed ${pantry} ${kitchen}, archived ${pantry}, brought back ${pantry}, archived ${pantry}, deleted ${pantry}`,
+  ofK.join(", ") === `created ${kitchen}, renamed ${pantry} ${kitchen}, archived ${pantry}, brought back ${pantry}, turns changed ${pantry} break-in, archived ${pantry}, deleted ${pantry}`,
   `each change to it is one entry, and the refused ones (409, 400, 404) none: ${ofK.join(", ")}`,
 );
 const ofNew = entries.filter((e) => e.ref === anew.ref).reverse().map(told);
@@ -475,8 +566,9 @@ check(badLimit.every((s) => s === 400), `a bad limit is 400 (${badLimit.join(", 
 check((await changes("&limit=501")).status === 200, "a limit over 500 gives 500 at most");
 check((await changes("", "wrong")).status === 404, "/admin/changes with a wrong token is 404, as the admin API");
 check((await fetch(`${BASE}/portal/api/changes`)).status === 401, "GET /portal/api/changes without an Access token is 401");
-const loggedChange = await logHas(`portal change: local renamed ${k.ref} ${kitchen} -> ${pantry}`);
-if (loggedChange !== null) check(loggedChange, "the Worker logs each change");
+const loggedChange = await logHas(`portal change: renamed ${k.ref}`);
+if (loggedChange !== null) check(loggedChange, "the Worker logs each change, by its action and ref");
+if (loggedChange !== null) check(!(await logHas(`${kitchen} -> ${pantry}`, 200)), "and not the names");
 // #336: each new Channel's object is made at once in its Account's region (oc for the first).
 const placeFailed = await logHas("placing Channel", 500);
 if (placeFailed !== null) check(!placeFailed, "each new Channel's object is made in the Account's region: no placing failure logged");
@@ -497,6 +589,7 @@ const mv = radio(own.name, "Mo");
 const mvClosed = new Promise((ok) => mv.ws.addEventListener("close", (e) => ok(e.code)));
 await mv.opened;
 const mvJoined = await mv.waitFor((m) => m.t === "joined");
+await speak(mv, mvJoined?.you, 4);
 await transcribe(`channel=${own.name}&who=${mvJoined?.you}&spurt=4`);
 mv.send({ t: "private", on: true });
 await mv.waitFor((m) => m.t === "private");
@@ -529,6 +622,7 @@ check(startNoAccess.status === 401, "POST /portal/api/invites/accept (starting a
 console.log("\nThe Radio that joined as the Account moved in, later (#334)");
 const moverJoined = mover.got.find((m) => m.t === "joined");
 check(mover.ws.readyState === 1, "it is still on puck-test");
+await speak(mover, moverJoined?.you, 1);
 const moverSaid = await transcribe(`channel=puck-test&who=${moverJoined?.you}&spurt=1`);
 check(moverSaid.status === 200, `its Turn is transcribed (${moverSaid.status})`);
 check(!!(await mover.waitFor((m) => m.t === "transcript" && m.spurt === 1)), "and it gets the Transcript on puck-test");
@@ -576,6 +670,31 @@ check(krJ?.members?.map((m) => m.name).join() === myName, "as the name in its re
 const byName = radio(lounge.name, "Pop");
 await byName.opened;
 check(!!(await kitchenR1.waitFor((m) => m.t === "member" && m.name === "Pop" && m.present)), "a Radio by name on the same Channel lands beside it");
+
+// RFC 0009 (#505): a Turn on the porch, the other Channel on its list, is told on its lounge
+// connection. The porch is made Private, so the `transcript` one comes at `end`, not 30 s on.
+console.log("\nelsewhere: a Turn on another of a Radio's Channels (#505)");
+const onPorch = radio(porch.name, "Sam");
+await onPorch.opened;
+await onPorch.waitFor((m) => m.t === "joined");
+onPorch.send({ t: "private", on: true });
+await onPorch.waitFor((m) => m.t === "private");
+onPorch.send({ t: "floor" });
+await onPorch.waitFor((m) => m.t === "granted");
+const toldTurn = await kitchenR1.waitFor((m) => m.t === "elsewhere" && m.event === "turn");
+check(
+  toldTurn?.ref === porch.ref && toldTurn.name === "Sam" && /^[0-9a-f]{16}$/.test(toldTurn.turn ?? "") && !("quiet" in toldTurn),
+  `a Turn on its porch: the Radio on its lounge hears elsewhere turn, with the porch's ref, the Talker's name and the Turn's id (${JSON.stringify(toldTurn)})`,
+);
+onPorch.send({ t: "end" });
+await onPorch.waitFor((m) => m.t === "end");
+const toldWords = await kitchenR1.waitFor((m) => m.t === "elsewhere" && m.event === "transcript");
+check(
+  toldWords?.turn === toldTurn?.turn && toldWords.name === "Sam" && toldWords.at > 0 && !("text" in toldWords) && toldWords.quiet === true,
+  `at end on the Private porch: elsewhere transcript, with at, no text, and quiet within the minute (${JSON.stringify(toldWords)})`,
+);
+check(!byName.got.some((m) => m.t === "elsewhere") && !onPorch.got.some((m) => m.t === "elsewhere"), "a join by name hears none, nor the porch's own Members");
+await onPorch.close();
 byName.send({ t: "floor" });
 await byName.waitFor((m) => m.t === "granted");
 byName.ws.send(frame((await byName.waitFor((m) => m.t === "joined")).you, 0, 0));
@@ -661,6 +780,7 @@ const byRefTranscribe = async (ref, extra = "") =>
     body: wavBytes,
     headers: { "Content-Type": "audio/wav" },
   });
+await speak(kitchenR1, kJoined?.you, 4);
 const sentByRef = await byRefTranscribe(lounge.ref);
 check(sentByRef.status === 200 && !!(await byName.waitFor((m) => m.t === "transcript" && m.spurt === 4)), "POST /transcribe with ref=, signed over the WAV: the Channel gets the transcript");
 const keptByRef = await fetch(await signedGet("/transcripts", `${tokenQuery}&ref=${lounge.ref}&before=${Number.MAX_SAFE_INTEGER}`));
@@ -669,8 +789,8 @@ check((await byRefTranscribe(porch.ref)).status === 404, "/transcribe with an ar
 const unknownKept = await fetch(await signedGet("/transcripts", `${tokenQuery}&ref=${"f".repeat(32)}&before=1`));
 check(unknownKept.status === 404, "/transcripts with an unknown ref: 404");
 check((await byRefTranscribe(lounge.ref, `&channel=${lounge.name}`)).status === 400, "both ref and channel: 400");
-const loggedByName = await logHas(`joined by name: name="Pop" channel=${lounge.name}`);
-if (loggedByName !== null) check(loggedByName, "the Worker logs joined by name for the join by name");
+const loggedByName = await logHas(`joined by name: ref=${lounge.ref}`);
+if (loggedByName !== null) check(loggedByName, "the Worker logs joined by name for the join by name, by the Channel's ref");
 
 // The Admin's changes to the same paired Radio, from its side and from a Channel's (#280),
 // through /admin, the local-only twin of the Portal's routes. Each one it hears as
@@ -693,7 +813,10 @@ const listNames = async () => {
   return { radio: b.radio, names: b.list?.map((c) => c.name).join() };
 };
 const loungeMembers = await adminApi(`/${lounge.ref}/members`).then((r) => r.json());
-check(JSON.stringify(loungeMembers.list) === JSON.stringify([{ ref: myRef, name: myName, model: "R1", person: null, on: true }]), `GET /admin/channels/<ref>/members: the Radio, on it now (${JSON.stringify(loungeMembers.list)})`);
+// `last` (#636): this Radio took Turns on the lounge above, so it is a time, not null.
+const [{ last: loungeLast, ...loungeMember } = {}] = loungeMembers.list ?? [];
+check(loungeMembers.list?.length === 1 && JSON.stringify(loungeMember) === JSON.stringify({ ref: myRef, name: myName, model: "R1", person: null, on: true, open: false }), `GET /admin/channels/<ref>/members: the Radio, on it now (${JSON.stringify(loungeMembers.list)})`);
+check(typeof loungeLast === "number" && Math.abs(Date.now() - loungeLast) < 10 * 60_000, `GET /admin/channels/<ref>/members: its last Turn or Note there, as last (${loungeLast})`);
 const den = await adminApi("", "POST", { name: `lc-${RUN}` }).then((r) => r.json());
 const before280 = (await changes("&limit=500").then((r) => r.json())).list.length;
 heardBefore = heardChannels();
@@ -796,7 +919,7 @@ check(approvedApp.status === "approved", "approves it");
 const byStatus = await stewardCall("/applications?status=approved&country=NZ").then((r) => r.json());
 check(byStatus.list?.some((a) => a.id === betaListed?.id) && byStatus.list.every((a) => a.status === "approved" && a.country === "NZ"), "and finds it filtered by status and country");
 // Inviting the applicant (#333): an Invite to start a new Account; resent, revoked, and made again.
-// TEMPORARY(#329): the outbox sends nothing yet, so the link comes back to copy.
+// Under `wrangler dev` there are no Mailjet keys (#496), so the outbox sends nothing: the link comes back to copy.
 const invited = await stewardCall(`${appPath}/invite`, "POST");
 const invitedBody = await invited.json();
 check(invited.status === 201 && invitedBody.role === "owner" && invitedBody.emailed === false && /\/portal\/\?invite=[\w-]{43}$/.test(invitedBody.link ?? ""), `a Steward invites it: 201, as an Owner, with the link to copy (${invited.status})`);

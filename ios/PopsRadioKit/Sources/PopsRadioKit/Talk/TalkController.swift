@@ -61,20 +61,76 @@ public final class TalkController {
     /// the chirp isn't sent in the Turn: its 60 ms, and the loudspeaker's latency after (the R1
     /// measured 240 ms, #90). To be measured on an iPhone.
     public static let chirpMuteSamples = RadioSound.rate * 340 / 1000
+    /// The same for your turn's two chirps: the second ends 180 ms later than one would.
+    public static let chirpTwiceMuteSamples = chirpMuteSamples + RadioSound.rate * 180 / 1000
 
     public private(set) var floor = Floor()
+
+    /// Open mode (RFC 0012, #661): while the switch is at OPEN a 3 s hold of the talk button pauses
+    /// and carries on (RFC 0014, #730), and speech takes open Turns. The Floor still hears the service's Floor messages.
+    public private(set) var open = OpenMode()
+
+    /// The Channel's Taking turns and its Line, and your turn from it (RFC 0013 and 0014, #698).
+    public private(set) var line = TheLine()
+
+    /// The PUSH / OPEN switch is at OPEN.
+    public var switchedOpen: Bool { open.switchOn }
+
+    /// Waiting in the Line, PUSH or open: the talk button reads IN LINE, with "Tap to leave".
+    public var inLine: Bool { floor.state == .inLine || open.inLine }
+
+    /// First in the Line: skip the roger of the Turn that ends, so your turn's chirps are heard
+    /// clearly. Ask it as the `end` comes in, after `heard(_:)` has had it.
+    public var skipsRoger: Bool { (floor.state == .inLine && floor.next) || open.next }
+
+    /// Granted from the Line and not yet talking: the window is open.
+    public var awaitingYourTurn: Bool { floor.state == .yourTurn || open.yourTurn }
+
+    /// The seconds left in the your-turn window, for the figures beside TALKING, or nil.
+    public var yourTurnSeconds: Int? {
+        guard awaitingYourTurn else { return nil }
+        let left = line.windowSeconds(at: now())
+        return left > 0 ? left : nil
+    }
+
+    /// The Line's line on the screen now (docs/client-behaviour.md, "Taking turns"), naming Members
+    /// by `name`: your turn's "Your turn: hold to talk" (PUSH) or "Your turn: go ahead" (OPEN);
+    /// "Missed your turn" for 5 s; a waiter's "You're next" or "You're 2nd in line"; the Talker's
+    /// "Bob is waiting"; or anyone else's "Next: Bob, Cat". Nil with nothing to say.
+    public func lineShown(name: (UInt16) -> String?) -> String? {
+        if floor.state == .yourTurn { return TheLine.yourTurnPush }
+        if open.yourTurn { return TheLine.yourTurnOpen }
+        if let missed = line.missedLine(at: now()) { return missed }
+        if inLine { return line.placeLine }
+        if screen == .talking { return line.waitingLine(name: name) }
+        return line.nextLine(name: name)
+    }
+
+    /// "Taking turns is now Line up" (or "Break in") for 5 s after the setting changed, or nil.
+    public var turnsNotice: String? { line.noticeLine(at: now()) }
+
+    /// Something on the screen goes by itself, or open mode keeps time: call `tick()` every 100 ms.
+    public var needsTick: Bool {
+        open.switchOn || open.state != .closed || floor.state == .yourTurn || line.timed(at: now())
+    }
+
+    /// How far a 3 s hold of the talk button has filled, 0 to 1, or nil with none under way.
+    public var holdFill: Double? { open.holdFill(at: nowMs) }
 
     /// The last press's microphone start-up: from button down to its first whole Frame.
     public private(set) var micStartup: TimeInterval?
 
-    /// The Floor's screen, or nil for the Channel's own (READY, CONNECTING and the rest).
+    /// The Floor's screen, or nil for the Channel's own (READY, CONNECTING and the rest). An open
+    /// Turn shows TALKING in red, as a pressed one does.
     public var screen: TalkScreen? {
+        // Granted from the Line, open, and not yet talking: TALKING with "Your turn: go ahead".
+        if open.state == .talking || open.yourTurn { return .talking }
         switch floor.state {
         case .requesting: return .waiting
-        case .talking: return .talking
+        case .talking, .yourTurn: return .talking // your turn: TALKING, "Your turn: hold to talk"
         case .wait: return .wait
         case .noLink: return floor.held ? .notConnected : nil
-        case .ready, .listening: return nil
+        case .ready, .listening, .inLine: return nil // in the Line: LISTENING, with its place
         }
     }
 
@@ -93,6 +149,13 @@ public final class TalkController {
     /// double buzz for a press with no connection. The roger beep is `Playback`'s, once the
     /// heard Turn has played out.
     public var onSound: ((RadioSound) -> Void)?
+    /// What open mode asks the person be told or shown, one at a time: `.chimeOpen` ("Channel open
+    /// to family. Everyone on this channel can hear you"), `.chimeClosed` ("Channel closed"),
+    /// `.showPaused` ("Paused. Hold for 3 seconds to carry on"), `.noReceipt` (it stayed closed, and
+    /// the switch is back at PUSH), `.noLink` (the buzz), and a tap's hints, shown with no sound:
+    /// `.hintOpen` ("Just talk. Hold for 3 seconds to pause") and `.hintPaused` ("Paused. Hold for 3
+    /// seconds to carry on"). The band itself is `open.showing`.
+    public var onOpen: ((OpenMode.Actions) -> Void)?
 
     private let capture: AudioCapture
     private let sink: TalkSink
@@ -122,6 +185,19 @@ public final class TalkController {
     private var turnCodec = Codec.pcm16
     private var encoder: Codec1Encoding?
 
+    /// Open mode's ear: what the microphone hears while `open.hearing`, a Frame at a time.
+    private var voice = VoiceActivity()
+    /// The last Frames heard while hearing, for an open Turn's Pre-roll (`VoiceActivity.ringFrames`).
+    private var ring: [ArraySlice<Int16>] = []
+    /// How many of `ring` the last `.started` asked for.
+    private var startedPreRoll = 0
+    /// The microphone is running for open mode.
+    private var openMic = false
+    /// Frames heard go into the open Turn: to the Pre-roll while asking, out while talking.
+    private var openCapturing = false
+    /// Samples towards the next open Frame.
+    private var openPending: [Int16] = []
+
     /// `now` is a monotonic clock in seconds, for the start-up time. `makeEncoder` makes each
     /// codec 1 Turn's encoder, or nil if it can't.
     public init(capture: AudioCapture, sink: TalkSink, now: @escaping () -> TimeInterval,
@@ -139,69 +215,281 @@ public final class TalkController {
         codec == .opus ? "codec 1 (Opus)" : "codec 0 (raw PCM)"
     }
 
-    /// The talk button went down.
-    public func press() { handle(.down) }
+    /// The talk button went down. While the switch is at OPEN, held 3 s it pauses or carries on;
+    /// `tick()` keeps the time.
+    public func press() {
+        if open.switchOn { return handleOpen(.buttonDown) }
+        handle(.down)
+    }
 
-    /// The talk button came up.
-    public func release() { handle(.up) }
+    /// The talk button came up. While open, before 3 s, that was a tap: it shows a hint.
+    public func release() {
+        if open.holdingSince != nil { return handleOpen(.buttonUp) }
+        handle(.up)
+    }
+
+    /// The PUSH / OPEN switch (docs/client-behaviour.md, "Open mode"). At OPEN it shows the band,
+    /// sends `open` on, and hears only after the receipt; at PUSH it ends any open Turn and sends
+    /// `open` off.
+    public func switchTo(open on: Bool) {
+        if on {
+            if floor.held { handle(.up) } // a held press ends as the switch moves
+            handleOpen(.switchOn)
+        } else {
+            handleOpen(.switchOff)
+        }
+    }
+
+    /// The app left the screen: OPEN closes, as if switched to PUSH, and doesn't reopen by
+    /// itself (RFC 0012's decision 5). Call it before leaving the Channel, so `open` off goes.
+    public func leftScreen() {
+        switchTo(open: false) // a hold under way goes with it, so no hint
+        release()
+    }
+
+    /// The clock, for open mode and your turn's window: call it at least every 100 ms while
+    /// `needsTick`. The window passing sends nothing: the service's `end` is the rule.
+    public func tick() {
+        if awaitingYourTurn && line.windowSeconds(at: now()) == 0 {
+            if floor.state == .yourTurn { handle(.windowPassed) }
+            if open.yourTurn { handleOpen(.windowPassed) }
+        }
+        if open.switchOn || open.state != .closed { handleOpen(.tick) }
+    }
+
+    /// The speaker has gone quiet: the announcement has been said, or a heard Turn's roger tail
+    /// has played. Open mode hears again 300 ms later.
+    public func played() { handleOpen(.played) }
 
     /// On the Channel, or off it.
     public func linkChanged(up: Bool) {
-        if !up { forgetTurn() }
+        if !up {
+            forgetTurn()
+            line.linkDown()
+        }
         handle(up ? .linkUp : .linkDown)
+        handleOpen(up ? .linkUp : .linkDown)
     }
 
     /// A message from the service (`ChannelSession.onMessage`).
     public func heard(_ message: ServiceMessage) {
+        let changed = line.heard(message, at: now())
+        if changed.contains(.mode) {
+            floor.setLineUp(line.turns == .lineUp)
+            open.setLineUp(line.turns == .lineUp)
+        }
+        if changed.contains(.notice) { onLog?("Taking turns: \(line.turns.words)") }
         switch message {
         case .joined(let j):
             onLog?("Sending \(Self.describe(sendCodec))")
             handle(.linkUp)
-            if let who = j.talking, who != j.you { handle(.otherTalking) }
-        case .granted: handle(.granted)
-        case .denied: handle(.denied)
-        case .talking(let who) where who != sink.you: handle(.otherTalking)
+            handleOpen(.linkUp)
+            if let who = j.talking, who != j.you {
+                handle(.otherTalking)
+                handleOpen(.otherTalking)
+            }
+            placeInLine()
+        case .granted:
+            // With `within`, a Turn from the Line: your turn.
+            let yours = line.grantIsYourTurn
+            handle(yours ? .yourTurn : .granted)
+            handleOpen(yours ? .yourTurn : .granted)
+        case .line, .turns:
+            if changed.contains(.line) { placeInLine() }
+            onChange?()
+        case .denied:
+            handle(.denied)
+            handleOpen(.denied)
+        case .talking(let who, _) where who != sink.you:
+            handle(.otherTalking)
+            handleOpen(.otherTalking)
         case .end(let who, _):
             let mine = who == sink.you
             handle(mine ? .endMine : .endOther)
+            handleOpen(mine ? .endMine : .otherEnd)
             if mine { handOverTurn() }
+        case .open(let who, true) where who == sink.you:
+            handleOpen(.receipt)
         default: break
         }
     }
 
+    /// This Radio's place in the Line, after a `line` or `joined`, to the button's machines.
+    private func placeInLine() {
+        handle(line.floorEvent)
+        handleOpen(line.openEvent)
+    }
+
+    // MARK: - A Turn's own steps, pressed or open
+
+    /// Sends `floor`: with `line:true` for a press or tap that may wait in the Line.
+    private func beginTurn(line: Bool = false) {
+        spurt = FrameHeader.spurt(after: spurt)
+        seq = 0
+        sent = 0
+        preRoll.clear()
+        preRollPCM = []
+        forgetTurn()
+        startEncoder()
+        onTurnStarted?()
+        sink.send(line ? .floorLine : .floor)
+    }
+
+    private func flushPreRoll() {
+        while let payload = preRoll.pop() { send(payload, pcm: preRollPCM.removeFirst()) }
+    }
+
+    private func discardPreRoll() {
+        preRoll.clear()
+        preRollPCM = []
+        encoder = nil
+    }
+
+    private func endTurn(open: Bool) {
+        sink.send(.end)
+        encoder = nil
+        onLog?((open ? "Open Turn" : "Turn")
+            + String(format: " sent: spurt %d, %d Frames (%.2f s), codec %d", spurt, sent, Double(sent) * 0.02, turnCodec.rawValue))
+        handOverTurn()
+    }
+
+    // MARK: - Open mode
+
+    /// Milliseconds by `now`, wrapping, as OpenMode counts them.
+    private var nowMs: UInt32 { UInt32(truncatingIfNeeded: Int64((now() * 1000).rounded(.down))) }
+
+    private func handleOpen(_ event: OpenMode.Event) {
+        let before = open
+        let acts = open.handle(event, at: nowMs)
+        var backToPush = false
+        if open.inLine && !before.inLine { onLog?("Line: tapped in, open") }
+        if before.inLine && !open.inLine && acts.contains(.sendEnd) { onLog?("Line: leaving, open") }
+        for action in acts.inOrder {
+            switch action {
+            case .sendOpenOn:
+                sink.send(.open(on: true))
+                onLog?("Open mode: sent open on")
+            case .sendOpenOff:
+                sink.send(.open(on: false))
+                onLog?("Open mode: sent open off")
+            case .sendFloor: beginTurn(line: acts.contains(.floorLine))
+            case .floorLine: break // with `sendFloor`
+            case .inLineTone: onSound?(.inLine)
+            case .chirpTwice: onSound?(.chirpTwice) // half duplex: it hears nothing until `played()`
+            case .busy: onSound?(.busy)
+            case .missedTurn: missedTurn()
+            case .startCapture:
+                if encoder == nil { startEncoder() } // a Turn from the Line starts afresh
+                openCapturing = true
+                // The Frames from before the speech was sure, this one the last of them.
+                for pcm in ring.suffix(startedPreRoll) { takeOpen(pcm) }
+            case .stopCapture: openCapturing = false
+            case .flushPreRoll: flushPreRoll()
+            case .discardPreRoll: discardPreRoll()
+            case .sendEnd: endTurn(open: true)
+            case .resetVoiceActivity:
+                voice = VoiceActivity()
+                ring = []
+            case .noReceipt:
+                backToPush = true
+                onLog?("Open mode: no receipt in 5 s; back to PUSH")
+                onOpen?(action)
+            case .showOpen, .showClosed:
+                break // `open.showing` says it
+            default:
+                onOpen?(action)
+            }
+        }
+        // No receipt: it stays closed, and the switch goes back to PUSH, so it doesn't open by itself.
+        if backToPush { _ = open.handle(.switchOff, at: nowMs) }
+        syncOpenMic()
+        if open.state != before.state { onLog?("Open mode: \(open.state)") }
+        if open != before || !acts.isEmpty { onChange?() }
+    }
+
+    /// The microphone runs while open and past the receipt, hearing or not, so the voice detection
+    /// starts on a warm microphone; only what is heard while `open.hearing` counts.
+    private func syncOpenMic() {
+        let want = open.state != .closed && open.state != .paused && open.state != .waiting
+        guard want != openMic else { return }
+        openMic = want
+        openCapturing = false
+        openPending = []
+        generation += 1
+        if want {
+            let mine = generation
+            capture.start { [weak self] samples in
+                guard let self, self.generation == mine else { return }
+                self.heardOpen(samples)
+            }
+        } else {
+            capture.stop()
+        }
+    }
+
+    private func heardOpen(_ samples: [Int16]) {
+        openPending.append(contentsOf: samples)
+        while openPending.count >= Self.samplesPerFrame {
+            let pcm = ArraySlice(Array(openPending[0..<Self.samplesPerFrame]))
+            openPending.removeFirst(Self.samplesPerFrame)
+            guard open.hearing else { continue }
+            ring.append(pcm)
+            if ring.count > VoiceActivity.ringFrames { ring.removeFirst() }
+            if openCapturing { takeOpen(pcm) }
+            switch voice.hear(pcm) {
+            case .started(let preRoll):
+                startedPreRoll = preRoll
+                handleOpen(.speechStarted)
+            case .ended: handleOpen(.speechEnded)
+            case .none: break
+            }
+            if !openMic { return } // the microphone stopped for this Frame's events
+        }
+    }
+
+    /// One Frame of an open Turn: into the Pre-roll while asking, out while talking.
+    private func takeOpen(_ pcm: ArraySlice<Int16>) {
+        let payload = (turnCodec == .opus ? encoder?.encode(pcm) : nil) ?? Self.littleEndian(pcm)
+        switch open.state {
+        case .talking: send(payload, pcm: pcm)
+        case .asking:
+            preRoll.push(payload)
+            preRollPCM.append(pcm)
+            if preRollPCM.count > preRoll.capacity { preRollPCM.removeFirst() }
+        default: break
+        }
+    }
+
+    /// Your turn passed with no start: "Missed your turn" for 5 s, with no sound.
+    private func missedTurn() {
+        line.missed(at: now())
+        onLog?("Line: \(TheLine.missedWords)")
+    }
+
     private func handle(_ event: Floor.Event) {
         if event == .down { pressedAt = now() }
-        for action in floor.handle(event).inOrder {
+        let before = floor.state
+        let acts = floor.handle(event)
+        if floor.state == .inLine && before != .inLine { onLog?("Line: pressed in") }
+        if before == .inLine && event == .down { onLog?("Line: leaving") }
+        for action in acts.inOrder {
             switch action {
-            case .sendFloor:
-                spurt = FrameHeader.spurt(after: spurt)
-                seq = 0
-                sent = 0
-                preRoll.clear()
-                preRollPCM = []
-                forgetTurn()
-                startEncoder()
-                onTurnStarted?()
-                sink.send(.floor)
-            case .startCapture: startCapture()
+            case .sendFloor: beginTurn(line: acts.contains(.floorLine))
+            case .floorLine: break // with `sendFloor`
+            case .missedTurn: missedTurn()
+            case .startCapture:
+                if encoder == nil { startEncoder() } // a Turn from the Line starts afresh
+                startCapture()
             case .stopCapture: stopCapture()
-            case .flushPreRoll:
-                while let payload = preRoll.pop() { send(payload, pcm: preRollPCM.removeFirst()) }
-            case .discardPreRoll:
-                preRoll.clear()
-                preRollPCM = []
-                encoder = nil
-            case .sendEnd:
-                sink.send(.end)
-                encoder = nil
-                onLog?(String(format: "Turn sent: spurt %d, %d Frames (%.2f s), codec %d", spurt, sent, Double(sent) * 0.02,
-                              turnCodec.rawValue))
-                handOverTurn()
+            case .flushPreRoll: flushPreRoll()
+            case .discardPreRoll: discardPreRoll()
+            case .sendEnd: endTurn(open: false)
             default:
                 guard let sound = RadioSound.forFloor(action, underPushToTalk: soundsUnderPushToTalk),
                       let onSound else { break }
                 // A chirp that plays mustn't be heard in the Turn.
                 if sound == .chirp { muteLeft = Self.chirpMuteSamples }
+                if sound == .chirpTwice { muteLeft = Self.chirpTwiceMuteSamples }
                 onSound(sound)
             }
         }

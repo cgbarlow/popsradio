@@ -24,8 +24,11 @@ normative:
   RFC6234:
   RFC6455:
   RFC6716:
+  RFC8030:
   RFC8032:
   RFC8259:
+  RFC8291:
+  RFC8292:
   RFC9110:
 
 informative:
@@ -61,6 +64,72 @@ informative:
     title: "Overline RFC 0008: Telling a Radio its Account is closed"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0008-account-closed.md
     date: 2026-12-06
+  OVERLINE-RFC0009:
+    title: "Overline RFC 0009: Notifications through the push path"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0009-notifications.md
+    date: 2026-12-07
+  OVERLINE-RFC0010:
+    title: "Overline RFC 0010: Limits on Frames, text messages, seq and the Floor re-take"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0010-frame-and-floor-limits.md
+    date: 2026-12-08
+  OVERLINE-RFC0011:
+    title: "Overline RFC 0011: Notes, typed words on a Channel"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0011-typed-messages.md
+    date: 2026-12-08
+  OVERLINE-RFC0012:
+    title: "Overline RFC 0012: Open mode, hands-free Turns"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0012-open-mode.md
+    date: 2026-12-08
+  OVERLINE-RFC0013:
+    title: "Overline RFC 0013: Taking turns, Break in or Line up, and the Turn's countdown"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0013-taking-turns.md
+    date: 2026-12-08
+  OVERLINE-RFC0014:
+    title: "Overline RFC 0014: Tap to line up, your turn in 5 seconds, and hold 3 seconds to pause"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0014-tap-to-line-up.md
+    date: 2026-12-09
+  FCM-HTTP-V1:
+    title: "Send a message using the HTTP v1 API"
+    target: https://firebase.google.com/docs/cloud-messaging/send/v1-api
+    author:
+      - org: Google
+    date: false
+  FCM-MESSAGE:
+    title: "Method: projects.messages"
+    target: https://firebase.google.com/docs/reference/fcm/rest/v1/projects.messages
+    author:
+      - org: Google
+    date: false
+  FCM-ERRORS:
+    title: "ErrorCode"
+    target: https://firebase.google.com/docs/reference/fcm/rest/v1/ErrorCode
+    author:
+      - org: Google
+    date: false
+  FCM-PRIORITY:
+    title: "Android message priority"
+    target: https://firebase.google.com/docs/cloud-messaging/android/message-priority
+    author:
+      - org: Google
+    date: false
+  PUSH-API:
+    title: "Push API"
+    target: https://www.w3.org/TR/push-api/
+    author:
+      - org: W3C
+    date: false
+  USERSNOTIFICATIONS:
+    title: "User Notifications"
+    target: https://developer.apple.com/documentation/usernotifications
+    author:
+      - org: Apple Inc.
+    date: false
+  APNS-RESPONSES:
+    title: "Handling notification responses from APNs"
+    target: https://developer.apple.com/documentation/usernotifications/handling-notification-responses-from-apns
+    author:
+      - org: Apple Inc.
+    date: false
   APNS:
     title: "Sending notification requests to APNs"
     target: https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns
@@ -83,7 +152,13 @@ passes that Talker's audio Frames to every other Member unchanged. This document
 specifies the connection, the JSON control messages, the binary audio Frame, the
 turn-taking rules, the Transcript and Private features, and how a Radio signs its
 requests with its own key, is paired or signed in, learns its Channels, is
-woken to hear a Turn from its start, and is told when its Account is closed.
+woken to hear a Turn from its start, is told about Turns on the Channels it is
+not on, and is told when its Account is closed. It also specifies Notes: words
+a Member types and sends to its Channel, and open mode, in which a Radio that
+the person with it has switched to OPEN takes Turns by voice, with every Member
+shown that it is open. Each Channel's Taking turns setting says whether a
+pressed button breaks into an open Turn or waits in a Line, and every Radio is
+told how long the current Turn has left.
 
 --- middle
 
@@ -108,6 +183,13 @@ In outline:
   adds a Radio to an Account with the Pairing code it shows, or a Person signs
   in on it. The Radio then fetches its Channel list and joins each Channel by
   the Channel's reference.
+- **Open mode** lets a Radio take Turns by voice, hands-free, when the person
+  with it switches it on at the Radio. Every Member sees that it is open, and on a
+  Break in Channel a pressed button still beats it ({{open-mode}}).
+- **Taking turns** is a Channel's setting, chosen by an Owner or Admin: Break
+  in, where a pressed button ends an open Turn, or Line up, where a tap while
+  someone talks waits in the Line for the Floor ({{taking-turns}}). Every Radio
+  is told how long a Turn has left, for a countdown.
 
 This version carries some shortcuts taken for early testing: TLS only with no
 end-to-end sealing, a shared test token alongside the Radio's own key, joining
@@ -117,9 +199,6 @@ before this document is submitted.
 
 What a Radio shows on its screen and which sounds it plays are not part of this
 specification. They are described in {{CLIENT-BEHAVIOUR}}.
-
-Open (hands-free) mode, in which a Radio talks without a button held, needs its
-own Floor rule and is not part of this version.
 
 ## Requirements Language
 
@@ -186,8 +265,9 @@ Talker:
 : The Member that holds the Floor.
 
 Turn:
-: One hold of the talk button by the Talker, from `granted` to `end`. Numbered on
-  the wire by the `spurt` field.
+: One hold of the talk button by the Talker, or one open Turn, from `granted` to
+  `end`. Numbered on the wire by the `spurt` field. A Turn ends at its limit: 60
+  seconds, or 30 for an open Turn ({{turn-taking}}).
 
 Frame:
 : 20 ms of audio in one binary WebSocket message, with its 8-byte header.
@@ -203,9 +283,37 @@ Transcript:
 : The words of one Turn, made once from the Talker's recording and sent to every
   Member of the Channel.
 
+Note:
+: Words a Member types and sends to its Channel, instead of holding the talk
+  button ({{notes}}). A Note is not a Turn: it needs no Floor, and has no audio,
+  no `spurt` and no Transcript. Radios show it with the Transcripts, in time
+  order.
+
+Open:
+: A Member whose Radio is switched to OPEN by the person with it, so that its
+  microphone can hear without the talk button held. Its Turns start and end by
+  voice ({{open-mode}}).
+
+Open Turn:
+: A Turn taken by an open Member, started when its Radio heard speech rather
+  than by the talk button ({{open-turns}}).
+
+Taking turns:
+: A Channel's setting for how its Floor is shared when two want it: **Break in**
+  (the default) or **Line up** ({{taking-turns}}). An Owner or Admin sets it;
+  every Member is told.
+
+Line:
+: On a Line up Channel, the Members waiting for the Floor, in the order they
+  asked, at most 5. A Member joins it with a tap of the talk button, open or
+  not, and stays in it until it taps again or its turn comes; the first in it is
+  granted the Floor the moment the Turn ends, and has 5 seconds to start
+  ({{the-line}}).
+
 Push token:
 : A token a platform's push service gives a Radio, which the service uses to
-  wake that Radio when a Turn starts ({{waking-a-radio}}).
+  wake that Radio when a Turn starts, or to notify it
+  ({{waking-and-notifying-a-radio}}).
 
 Sender id:
 : A small integer the service gives each connection, used in control messages
@@ -238,7 +346,7 @@ Channel name is accepted only during the move to references
 |---|---|
 | `ref` | The Channel's reference, exactly as the Channel list gave it ({{the-channel-list}}) |
 | `channel` | The Channel name: 1 to 32 characters from `a-z`, `0-9` and `-`. The service resolves it within the one Account |
-| `name` | By name only: the name others see and hear, 1 to 32 characters, percent-encoded {{RFC3986}}. By reference it is not sent: the service takes the Member's name from the Radio's record, the `radio` of its Channel list, and ignores a `name` sent anyway |
+| `name` | By name only: the name others see and hear, 1 to 32 characters of plain text, percent-encoded {{RFC3986}}. Plain text has no control or format characters (Unicode's Cc and Cf, such as zero-width and bidi controls, except an emoji's own joiners) and no line or paragraph separators, so one Member cannot pass for another. By reference it is not sent: the service takes the Member's name from the Radio's record, the `radio` of its Channel list, and ignores a `name` sent anyway |
 | `token` | The shared test token ({{hack-day-shortcuts}}). Sent in the query because browsers cannot set headers on a WebSocket |
 | `replay` | By reference only, optional: `1` asks for the Channel's kept Turn from its start ({{hearing-a-turn-from-its-start}}). Inside the signed query like any other parameter. The join by name ignores it |
 | `key`, `ts`, `nonce`, `sig` | By reference only: the signature ({{signing-a-request}}), with method `GET`, path `/ref/<ref>/ws` and no body |
@@ -262,9 +370,9 @@ The service MUST answer before the upgrade with HTTP {{RFC9110}} status:
 | 400 | `Bad reference` | `ref` does not match the rule above |
 | 400 | `No supported Overline version` | No supported Overline version ({{subprotocol}}) |
 | 400 | | By reference, a signature parameter missing or malformed ({{signing-a-request}}), or `replay` with a value other than `1` |
-| 401 | | A wrong token; or, by reference, `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
+| 401 | | A wrong token, or by name a request signed with a Radio's key; or, by reference, `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
 | 403 | `Not paired` | By reference, the key is not paired ({{unknown-and-removed-keys}}) |
-| 404 | `No such Channel` | By reference, no Channel has this reference, or it was deleted |
+| 404 | `No such Channel` | By reference, no Channel has this reference, it was deleted, or it is not on the Radio's Channel list |
 | 404 | `The Channel is archived` | By reference, the Channel is archived |
 | 409 | `Channel full` | Ten Members are already on the Channel |
 | 410 | `Removed` | By reference, the key was removed ({{unknown-and-removed-keys}}) |
@@ -289,7 +397,10 @@ There is no client "join" message: the URL does that job, and `joined`
 **Archived and deleted Channels, and closed Accounts.** When an Admin archives or
 deletes a Channel, the service closes every connection to it with status code
 1000 and the reason `archived` or `deleted`. A paired Radio then fetches its
-Channel list again. When an Account is closed ({{closed-accounts}}), the service
+Channel list again. When an Admin takes a Radio off a Channel, the service sends
+it `channels` ({{channels}}) and then closes its connections to that Channel the
+same way, with the reason `deleted`: to that Radio the Channel is gone. When an
+Account is closed ({{closed-accounts}}), the service
 closes every connection on every one of its Channels with status code 1000 and
 the reason `closed`.
 
@@ -321,7 +432,8 @@ anyway, and other Radios would connect speaking a version the service does not.
 
 **Offered nothing.** If the Radio sends no `Sec-WebSocket-Protocol` header, the
 service accepts it as `overline.v1`, sends no subprotocol back, and logs
-`no subprotocol` with the Radio's name. This is a temporary fallback
+`no subprotocol` with the Radio's reference and the Channel's, never a name.
+This is a temporary fallback
 ({{hack-day-shortcuts}}).
 
 ~~~
@@ -458,7 +570,7 @@ service:
 | `POST /radio/sign-in` | {{signing-in}} |
 | `POST /radio/sign-out` | {{signing-out}} |
 | `GET /radio/channels` | {{the-channel-list}} |
-| `POST /radio/push` | {{registering-a-push-token}} |
+| `POST /radio/push` and `GET /radio/push` | {{registering-a-push-token}} |
 | The WebSocket join by reference, `/ref/<ref>/ws` | {{connecting}} |
 | `POST /transcribe` and `GET /transcripts` with `ref` | {{transcripts}} |
 {: title="Signed requests"}
@@ -587,7 +699,7 @@ Over the limit on new keys or on requests per key, the service answers **429**
 with `Retry-After`.
 
 **Adding the Radio.** An Admin enters the code in the Portal, or scans the QR
-code, chooses the Radio's name (1 to 32 characters, no control characters) and
+code, chooses the Radio's name (1 to 32 characters of plain text, as a Member name ({{connecting}})) and
 its Channels in order. The service binds the key to the Admin's Account with that
 name and those Channels. For a paired Radio with no Channels it updates that
 Radio. How the Portal does this is not part of this protocol.
@@ -651,7 +763,7 @@ and the cookie.
 |---|---|---|
 | `alg` | string | `Ed25519`. Anything else gets **400** |
 | `model` | string, optional | What kind of Radio this is, 1 to 32 characters, such as `browser`, `iPhone` or `Android`, shown to the Person and their Admins. Not trusted for anything |
-| `name` | string, optional | The name the Radio asks for, which Members will see and hear: 1 to 32 characters, no control characters. Absent, the service chooses one (below) |
+| `name` | string, optional | The name the Radio asks for, which Members will see and hear: 1 to 32 characters of plain text, as a Member name ({{connecting}}). Absent, the service chooses one (below) |
 | `account` | string, optional | The Account to sign in to, as a `choose` answer gave it. Absent, the service uses the Person's only Account, or answers `choose` |
 {: title="/radio/sign-in request"}
 
@@ -708,7 +820,7 @@ from the Person's email, since every Member on a Channel sees and hears it.
 |---|---|---|---|
 | 200 | `signed-in` or `choose` | Above | Above |
 | 400 | | A bad body or `alg`, or a signature parameter missing or malformed | Its own fault: logs it |
-| 400 | `Bad name` | `name` is empty, too long or has control characters | Asks the person for another name |
+| 400 | `Bad name` | `name` is empty, too long or not plain text | Asks the person for another name |
 | 401 | `Bad signature`, `Clock`, `Replayed` | As in {{signing-a-request}} | As there |
 | 401 | `Not signed in` | No token, or one that fails: wrong issuer or audience, expired, not yet valid, a bad signature, or issued more than 10 minutes ago | Starts the provider's sign-in again |
 | 403 | `Not in an Account` | A good token, but the Person is in no Account | Asks the person to get an Admin to add them |
@@ -896,17 +1008,20 @@ Person's Channels ({{following-a-person}}).
 What a Radio does with a new list, such as staying on a renamed Channel, is
 client behaviour and not part of this specification. It is in {{CLIENT-BEHAVIOUR}}.
 
-# Waking a Radio
+# Waking and Notifying a Radio
 
 A Radio that is not in use may hold no connection: a phone suspends an app soon
 after it leaves the screen, and its WebSocket goes with it. Such a Radio hears
-nothing. This section lets the service wake it when a Turn starts, and lets it
-hear that Turn from its first word once it is on the Channel. It has three parts:
-a paired Radio registers a Push token for one of its Channels
-({{registering-a-push-token}}); the service pushes to it when a Turn starts there
-({{when-the-service-pushes}}); and the woken Radio joins asking for the Turn from
-its start ({{hearing-a-turn-from-its-start}}). The reasons for the choices below
-are in {{OVERLINE-RFC0005}}.
+nothing. This section lets the service wake it when a Turn starts, lets it hear
+that Turn from its first word once it is on the Channel, and lets it know about
+Turns on the Channels it is not on. It has four parts: a paired Radio registers
+a push token ({{registering-a-push-token}}); the service pushes to it when a Turn
+starts, or when a Turn's Transcript is ready ({{when-the-service-pushes}}); the
+woken Radio joins asking for the Turn from its start
+({{hearing-a-turn-from-its-start}}); and a Radio that keeps a connection open is
+told about its other Channels over that connection, with `elsewhere`
+({{elsewhere}}). The reasons for the choices below are in {{OVERLINE-RFC0005}}
+and {{OVERLINE-RFC0009}}.
 
 A Radio that does none of this, such as one that stays on the Channel while in
 use, never registers and never asks, and sees no change.
@@ -921,21 +1036,78 @@ as for `/radio/channels`.
 POST /radio/push?key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
 Content-Type: application/json
 
-{"kind":"apns-ptt","token":"5f1c0e...9a","env":"production",
- "ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21"}
+{"kind":"fcm","token":"dQw4w9WgXcQ:APA91bH...x7",
+ "refs":["3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21",
+         "a01b6c2d8e9f40718293a4b5c6d7e8f9"],
+ "notify":"turns"}
 ~~~
+
+| Kind | Family | What it is |
+|---|---|---|
+| `apns-ptt` | wake | An APNs token from Apple's Push to Talk framework {{APPLE-PTT}} |
+| `apns-alert` | notify | An APNs device token for ordinary notifications {{USERSNOTIFICATIONS}} |
+| `fcm` | notify | A Firebase Cloud Messaging registration token {{FCM-HTTP-V1}} |
+| `webpush` | notify | A Web Push subscription {{RFC8030}} |
+{: title="Push kinds"}
 
 | Field | Type | Meaning |
 |---|---|---|
-| `kind` | string | What the token is for. `apns-ptt`: an APNs token from Apple's Push to Talk framework {{APPLE-PTT}}. Other kinds come by RFC |
-| `token` | string or `null` | The token, as the platform gave it: for `apns-ptt`, its bytes in lowercase hex, 2 to 400 characters. `null` clears the Radio's token |
-| `env` | string | `apns-ptt` only: `production` or `sandbox`, the APNs environment the app was signed for. A TestFlight or App Store build is `production`; a development build is `sandbox` |
-| `ref` | string | The Channel to be woken for, exactly as the Radio's Channel list gave it ({{the-channel-list}}). Absent when `token` is `null` |
+| `kind` | string | One of the kinds above. A kind the service does not take is 400 `Bad push` |
+| `token` | string, object or `null` | The token, as the platform gave it, in the shape below. `null` clears the Radio's token of `kind`'s family |
+| `env` | string | `apns-ptt` and `apns-alert` only: `production` or `sandbox`, the APNs environment the app was signed for. A TestFlight or App Store build is `production`; a development build is `sandbox` |
+| `ref` | string | `apns-ptt` only: the one Channel to be woken for, exactly as the Radio's Channel list gave it ({{the-channel-list}}). Absent when `token` is `null` |
+| `refs` | array of strings | Notify kinds only: the Channels to be notified of, each exactly as the Radio's Channel list gave it. 1 to 100 entries, no repeats. A Radio sends its whole list unless its person has chosen otherwise |
+| `notify` | string | Notify kinds only: `turns`, `words` or `off`, below. Absent means `turns` |
 {: title="/radio/push request"}
 
-**One token per Radio, for one Channel.** A Radio has at most one token. A new
-registration replaces the old one, whatever its `kind`, `env` or `ref`. A Radio
-that wants to be woken for another Channel registers again with that `ref`.
+A field that belongs to another kind, such as `ref` with `fcm` or `refs` with
+`apns-ptt`, is 400 `Bad push`. With `"token":null` only `kind` is needed, and
+any other field is ignored.
+
+| Kind | Token |
+|---|---|
+| `apns-ptt`, `apns-alert` | The device token's bytes in lowercase hex, 2 to 400 characters |
+| `fcm` | The registration token as the Firebase SDK gave it: 1 to 4,096 characters, none of them whitespace or control characters |
+| `webpush` | An object, the subscription as `PushSubscription.toJSON()` gives it {{PUSH-API}}: `endpoint`, an `https:` URL of at most 2,048 characters whose host is one the service sends to (below); `keys.p256dh`, base64url of the browser's 65-octet uncompressed P-256 public key; and `keys.auth`, base64url of its 16-octet authentication secret ({{RFC8291}}, section 3). `expirationTime` and any other member are ignored |
+{: title="Push tokens"}
+
+~~~ json
+{"kind":"webpush",
+ "token":{"endpoint":"https://fcm.googleapis.com/fcm/send/eW1...Q",
+          "keys":{"p256dh":"BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
+                  "auth":"tBHItJI5svbpez7KI4CCXg"}},
+ "refs":["3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21"],
+ "notify":"words"}
+~~~
+
+~~~ json
+{"kind":"apns-alert","token":"8a2e...41","env":"production",
+ "refs":["3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21",
+         "a01b6c2d8e9f40718293a4b5c6d7e8f9"]}
+~~~
+
+~~~ json
+{"kind":"fcm","token":null}
+~~~
+
+**One token per family.** A Radio holds at most one `wake` token and at most one
+`notify` token. A new registration replaces the Radio's token of the same
+family, whatever its `kind`, `env`, `ref`, `refs` or `notify`. It leaves the
+other family's token alone. So an iPhone may hold an `apns-ptt` token for the
+Channel it is woken for and an `apns-alert` token for all of its Channels, and a
+Radio that is woken for one Channel and notified of the rest keeps both.
+
+**The `notify` setting.** Each notify token carries one:
+
+| Setting | What the Radio gets |
+|---|---|
+| `turns` | The default. A `turn` push when a Turn starts on one of its `refs` |
+| `words` | A `transcript` push when the Turn's words are ready, or it is clear there will be none ({{when-the-service-pushes}}). No `turn` push |
+| `off` | Nothing. The token is kept, so the person can turn notifications back on without the platform's permission prompt again |
+{: title="notify"}
+
+The service keeps it with the token. A Radio changes it by registering again
+with the same token. It has no effect on a `wake` token.
 
 The service answers:
 
@@ -944,56 +1116,166 @@ The service answers:
 ~~~
 
 or, for `"token":null`, `{"state":"cleared"}`. Clearing a Radio that has no
-token is not an error.
+token of that family is not an error.
 
 | Status | Body | When |
 |---|---|---|
 | 200 | `registered` or `cleared` | Above |
-| 400 | `Bad push` | The body is not JSON, a field is missing or breaks its rule, or `kind` is one the service does not know |
+| 400 | `Bad push` | The body is not JSON, a field is missing or breaks its rule, a field belongs to another kind, or `kind` is one the service does not know |
 | 400, 401 | | A signature problem ({{signing-a-request}}) |
 | 403 | `Not paired` | ({{unknown-and-removed-keys}}) |
-| 404 | `No such Channel` | `ref` is not on the Radio's Channel list. The Radio fetches its list again ({{the-channel-list}}) |
+| 404 | `No such Channel` | `ref`, or any entry of `refs`, is not on the Radio's Channel list. Nothing is registered. The Radio fetches its list again ({{the-channel-list}}) |
 | 410 | `Removed` | ({{unknown-and-removed-keys}}) |
 | 423 | `Account closed` | The Radio's Account is closed ({{closed-accounts}}). Carries `Retry-After` in seconds |
-| 429 | `Too many` | More than 10 a minute from this key. Carries `Retry-After` in seconds |
+| 429 | `Too many` | More than 10 a minute from this key, across both families. Carries `Retry-After` in seconds |
 {: title="/radio/push answers"}
 
+**Which kinds the service takes.** A Radio asks with a signed `GET` to the same
+path, with no body:
+
+~~~
+GET /radio/push?key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
+~~~
+
+~~~ json
+{"kinds":["apns-ptt","apns-alert","fcm","webpush"],
+ "vapid":"BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U"}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `kinds` | array of strings | The kinds this service sends to. A deployment without FCM credentials, say, leaves `fcm` out |
+| `vapid` | string | Only when `kinds` has `webpush`: the service's VAPID public key, base64url of the uncompressed P-256 point ({{RFC8292}}, section 3.2). The browser subscribes with it as `applicationServerKey` |
+{: title="GET /radio/push answer"}
+
+It answers 200, or the signature, key and 423 answers of `POST`. A service that
+predates this section answers 404 or 405, and the Radio takes that to mean
+`apns-ptt` only. Were it to register anyway, the service answers 400 `Bad push`
+for the unknown `kind`.
+
 **When a Radio registers.** A Radio SHOULD register each time the platform
-gives it a new token, each time it changes the Channel it is to be woken for,
-and each time it comes to the foreground with a token, so that the service's
-copy stays fresh. It clears its token when it stops being woken, such as on
-leaving the Push to Talk channel. On a **410** it makes a new key, as always
-({{the-key-pair}}), and needs to clear nothing: the service has already
-forgotten the token.
+gives it a new token, each time it comes to the foreground with a token, each
+time its Channel list changes, with its new `refs`, and each time its person
+changes `notify`. A `webpush` Radio also registers on the service worker's
+`pushsubscriptionchange` event. It clears its token when its person turns
+notifications off at the platform, or signs out, and a push-to-talk Radio clears
+its `apns-ptt` token when it stops being woken, such as on leaving the Push to
+Talk channel. On a **410** it makes a new key, as always ({{the-key-pair}}), and
+needs to clear nothing: the service has already forgotten the token.
 
 **When the service forgets a token,** without being asked:
 
 - the Radio is removed, signs out, or is removed with its Person
   ({{unknown-and-removed-keys}});
-- `ref` leaves the Radio's Channel list: unlinked, archived or deleted;
 - the Account is erased;
-- for `apns-ptt`, APNs answers `410`, or `400` with `BadDeviceToken` or
-  `DeviceTokenNotForTopic`.
+- for `apns-ptt`, `ref` leaves the Radio's Channel list: unlinked, archived or
+  deleted;
+- for a notify kind, a Channel leaves the Radio's list: it leaves `refs`, and a
+  token whose `refs` are then empty is forgotten;
+- for `apns-ptt` and `apns-alert`, APNs answers `410`, or `400` with
+  `BadDeviceToken` or `DeviceTokenNotForTopic` {{APNS-RESPONSES}};
+- for `fcm`, FCM answers `404` `UNREGISTERED` or `403` `SENDER_ID_MISMATCH`
+  {{FCM-ERRORS}}. Not `400` `INVALID_ARGUMENT`, which more often means the
+  service's own message is wrong; that is logged;
+- for `webpush`, the push service answers `404`, which {{RFC8030}} uses for an
+  expired subscription (section 7.3), or `410`, which push services also send for
+  one the browser has dropped.
+
+Any other failure is logged, and the push is lost.
 
 Only paired Radios register. A Radio that joins by name has no key and no
-Channel list, and cannot be woken.
+Channel list, and cannot be woken or notified.
 
 ## When the Service Pushes
 
-When it sends `granted` for a Turn, the service sends one push to every Radio
-with a token registered for that Channel's reference that has no open
-connection to the Channel. It never pushes:
+The service pushes a `turn` or a `transcript` to the tokens the rules below
+name. These rules stand for every push, of either family. The service never
+pushes:
 
 - to the Talker's Radio;
 - to a Radio on the Channel now, joined by reference;
-- more than once to a Radio for one Turn;
-- more than 20 times to one Radio in any minute. Pushes past that are dropped,
-  not queued;
+- more than 20 times to one Radio in any minute, across both families and
+  counted with `elsewhere` messages ({{elsewhere}}). Anything past that is
+  dropped, not queued;
 - while the Account is closed ({{closed-accounts}}).
 
-The push goes out after `granted` and `talking` have been sent, and MUST NOT
-delay them. It is sent once: the service does not retry a failed push, because
-a late wake is no use.
+A push MUST NOT delay `granted`, `talking` or `transcript`. It is sent once: the
+service does not retry a failed push.
+
+**A `turn` push** goes when the service sends `granted`, or, for a Turn from
+the Line ({{the-line}}), when it gets that Turn's first Frame, to:
+
+- every `wake` token registered for the Channel, as before; and
+- every notify token whose `refs` hold the Channel and whose `notify` is
+  `turns`, except a Radio that has a `wake` token for this same Channel. That
+  Radio is being woken, and a banner as well would be twice.
+
+A Turn from the Line that is missed, ending with no Frame, pushes nothing.
+
+**A `transcript` push** goes to every notify token whose `refs` hold the Channel
+and whose `notify` is `words`, once per Turn, at the first of:
+
+- the Turn's Transcript is sent to the Channel ({{transcript}});
+- the Turn's `end`, when the Channel is Private ({{private}}) or the Account's
+  Transcripts are paused ({{transcripts-paused}}), since no Transcript will come;
+- 30 seconds after `end` with no Transcript by then: the Talker's Radio did not
+  send it, or transcription failed ({{sending-a-turn-for-transcription}}). A
+  Transcript that arrives later sends nothing more.
+
+**A Note** ({{notes}}) sends a `transcript` push at once, carrying the Note's id
+as `turn` and `"note":true`, to every notify token whose `refs` hold the Channel
+and whose `notify` is `turns` or `words`. It never goes to a `wake` token: there
+is nothing to hear. There is no `turn` push for a Note. Every other rule
+applies: never to the sender's Radio, nor a Radio on the Channel now, at most 20
+a minute to one Radio, never while the Account is closed, and quiet within 60
+seconds of the last alerting push or `elsewhere` for the same Radio and Channel.
+
+"On the Channel now" is judged when the push goes: a Radio that was on the
+Channel for the Turn but has since left is pushed to.
+
+So one Radio may get two pushes for a Turn: a Radio woken for the Channel gets
+the `wake` token's `turn` push, and still gets the `transcript` push if its
+notify token's `notify` is `words`.
+
+**Quiet by default.** For each Radio and Channel, the service remembers when it
+last sent an alerting push. A push for the same Radio and Channel within **60
+seconds** of that is a **quiet update**: it carries `"quiet":true`, and each
+kind's request below makes it replace the Channel's notification without a
+sound, vibration or lit screen. So a busy Channel alerts a person at most once a
+minute, and the one notification on their screen still shows the latest Turn. A
+`wake` push is never quiet.
+
+### The Push Payload
+
+The payload is the same for every kind:
+
+~~~ json
+{"ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21","event":"turn",
+ "turn":"9b2e4c1d7a3f5e60"}
+~~~
+
+~~~ json
+{"ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21","event":"transcript",
+ "turn":"9b2e4c1d7a3f5e60","quiet":true}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ref` | string | The Channel a Turn has started on, or whose Turn's words are ready |
+| `event` | string | `turn`: a Turn has started. `transcript`: the Turn's words are ready, or there will be none |
+| `turn` | string | The Turn's id: 16 lowercase hex characters the service makes at random at `granted`, or a Note's id ({{notes}}). It means nothing outside this Channel and is never reused |
+| `quiet` | boolean | Present, and `true`, only on a quiet update |
+| `note` | boolean | Present, and `true`, only when `turn` is a Note's id ({{notes}}) |
+{: title="Push payload"}
+
+That is all it carries: no Talker's name, no sender id, no `spurt`, no Channel
+name, no words, and never audio. `note` tells a Radio whose lookup fails to say
+that someone wrote rather than spoke; it is the one thing a push service learns
+of a Note. A Radio MUST ignore payload fields it does not
+know, so that later RFCs can add to them. A `wake` push carries `event` `turn`
+and the `turn` id too; a Radio that predates them ignores them.
+
+### Each Kind's Request
 
 **For `apns-ptt`,** the push is an APNs request {{APNS}} to
 `api.push.apple.com`, or `api.sandbox.push.apple.com` for `env` `sandbox`, with
@@ -1007,28 +1289,113 @@ token-based authentication:
 | `apns-expiration` | `0` |
 {: title="APNs headers for a Push to Talk push"}
 
-The push payload is the same for every kind:
+**For `fcm`,** an FCM HTTP v1 send {{FCM-HTTP-V1}}, authorised with an OAuth 2.0
+access token for the scope `https://www.googleapis.com/auth/firebase.messaging`,
+made from the service account, and reused until it expires:
 
-~~~ json
-{"ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21"}
+~~~
+POST https://fcm.googleapis.com/v1/projects/<project>/messages:send
+Authorization: Bearer <access token>
+Content-Type: application/json
+
+{"message":{
+  "token":"dQw4w9WgXcQ:APA91bH...x7",
+  "data":{"overline":"{\"ref\":\"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21\",\"event\":\"turn\",\"turn\":\"9b2e4c1d7a3f5e60\"}"},
+  "android":{"priority":"HIGH","ttl":"3600s",
+             "collapse_key":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21"}}}
 ~~~
 
-| Field | Type | Meaning |
-|---|---|---|
-| `ref` | string | The Channel a Turn has started on |
-{: title="Push payload"}
+- **Data-only:** no `notification` block, so the app's message service gets every
+  push and builds the notification itself, after its lookup
+  ({{looking-up-a-turn}}).
+- **`data` holds one key, `overline`,** whose value is the payload as a JSON
+  string, since FCM's `data` values must be strings {{FCM-MESSAGE}}.
+- **`priority`** is `HIGH`, so a dozing phone gets it at once, and `NORMAL` for a
+  quiet update. A high-priority message must end in a notification the person can
+  see, or FCM deprioritises the app {{FCM-PRIORITY}}; every one of these does.
+- **`collapse_key`** is the Channel's `ref`, so a phone that was offline gets the
+  latest push for each Channel, not a backlog. FCM keeps at most 4 collapse keys
+  per device at once {{FCM-MESSAGE}}; a Radio with more Channels may lose an
+  update while offline, which only means its notification is a Turn behind.
+- **`ttl`** is one hour.
 
-That is all it carries: no Talker's name, no sender id, no `spurt`, no words,
-and never audio. A Radio MUST ignore payload fields it does not know, so that
-later RFCs can add to them.
+**For `webpush`,** a push message to the subscription's `endpoint`
+({{RFC8030}}, section 5), with VAPID ({{RFC8292}}) and the payload encrypted to
+the subscription's keys ({{RFC8291}}):
 
-**The woken Radio.** Apple's framework requires the app to answer the push at
-once, without the network, with the participant to show {{APPLE-PTT}}. The
-Radio shows the Channel name from its own Channel list as the participant. It
-then joins `ref` with `replay=1` ({{hearing-a-turn-from-its-start}}), and once
-`replay` names the Talker it shows their name instead. A Radio answers a payload
-whose `ref` is not on its list, or that it cannot read, by leaving the Push to
-Talk channel. What it shows is in {{CLIENT-BEHAVIOUR}}.
+~~~
+POST <endpoint>
+TTL: 3600
+Urgency: high
+Topic: 3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21
+Content-Encoding: aes128gcm
+Content-Type: application/octet-stream
+Authorization: vapid t=<JWT>, k=<VAPID public key>
+
+<the payload JSON, encrypted as one aes128gcm record>
+~~~
+
+| Header | Value |
+|---|---|
+| `TTL` | `3600`. {{RFC8030}} requires it |
+| `Urgency` | `high`, or `normal` for a quiet update ({{RFC8030}}, section 5.3) |
+| `Topic` | The Channel's `ref`. A push with the same `Topic` replaces one the push service is still holding ({{RFC8030}}, section 5.4). A `ref`, 32 hex characters, fits the 32-character limit and the base64url alphabet |
+| `Content-Encoding` | `aes128gcm`, the only encoding {{RFC8291}} allows |
+| `Authorization` | `vapid`, with `t` a JWT signed ES256 whose `aud` is the endpoint's origin, `exp` at most 24 hours ahead, and `sub` a `mailto:` or `https:` contact that is the service's setting; and `k` the VAPID public key ({{RFC8292}}, sections 2 and 3) |
+{: title="Web Push headers"}
+
+The payload is under 200 bytes, far inside the 3,993 octets {{RFC8291}} allows.
+A push service answers 201 when it has taken the message.
+
+**Push services the service sends to.** A Web Push endpoint is a URL the Radio
+chose, so the service sends only to hosts on its own list, a setting that starts
+with `fcm.googleapis.com` (Chrome), `updates.push.services.mozilla.com`
+(Firefox), `web.push.apple.com` (Safari) and hosts ending `.notify.windows.com`
+(Edge). A registration with any other host, an IP address, a port, or a scheme
+other than `https` is 400 `Bad push`.
+
+**For `apns-alert`,** an APNs request {{APNS}} to `api.push.apple.com`, or
+`api.sandbox.push.apple.com` for `env` `sandbox`:
+
+| Header | Value |
+|---|---|
+| `apns-push-type` | `alert` |
+| `apns-topic` | The app's bundle id, such as `nz.chrisbarlow.popsradio`, with no suffix. The service's setting |
+| `apns-priority` | `10`, or `5` for a quiet update |
+| `apns-expiration` | One hour from now, in seconds since 1970 |
+| `apns-collapse-id` | The Channel's `ref`: 32 bytes, inside APNs' 64 |
+{: title="APNs headers for a notification"}
+
+~~~ json
+{"aps":{"alert":{"title":"Pop's Radio","body":"Someone is talking"},
+        "mutable-content":1,
+        "thread-id":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21",
+        "sound":"default"},
+ "ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21","event":"turn",
+ "turn":"9b2e4c1d7a3f5e60"}
+~~~
+
+- **`mutable-content` 1** hands the push to the app's notification service
+  extension before it is shown {{USERSNOTIFICATIONS}}. The extension does the
+  lookup and replaces the title and body with the words
+  {{CLIENT-BEHAVIOUR}} gives.
+- **The `alert` is a fallback** that says nothing private: "Pop's Radio" and
+  "Someone is talking", or "Someone spoke" for a `transcript` push. If the
+  extension runs out of time, the system shows it as it is.
+- **The payload's fields sit beside `aps`,** as Apple asks for custom keys, and as
+  `apns-ptt`'s do.
+- **`thread-id`** groups a Channel's notifications.
+- **A quiet update** has no `sound`, and has `"interruption-level":"passive"` in
+  `aps`, so it goes into the list without lighting the screen.
+
+**The woken Radio.** Apple's framework requires the app to answer an
+`apns-ptt` push at once, without the network, with the participant to show
+{{APPLE-PTT}}. The Radio shows the Channel name from its own Channel list as the
+participant. It then joins `ref` with `replay=1`
+({{hearing-a-turn-from-its-start}}), and once `replay` names the Talker it shows
+their name instead. A Radio answers a payload whose `ref` is not on its list, or
+that it cannot read, by leaving the Push to Talk channel. What it shows is in
+{{CLIENT-BEHAVIOUR}}.
 
 ## Hearing a Turn from Its Start
 
@@ -1157,6 +1524,15 @@ with its type in the field `t`. Radios and the service MUST ignore fields they
 do not know, and MUST ignore messages with a `t` they do not know, so that later
 versions can add to them.
 
+A Radio MUST NOT send a text message over **4,096 bytes** (as UTF-8). The
+service MUST close a connection that does, with status code 1009 (Message Too
+Big, Section 7.4.1 of {{RFC6455}}) and the reason `too big`, without acting on
+the message. If the Radio held the Floor, its Turn ends with reason `left`.
+This applies only to messages from a Radio; the service's own messages, such as
+`transcripts` and `elsewhere`, can be longer. A Radio that gets `too big` treats
+it as a drop and reconnects, as for any close reason it does not know
+({{connecting}}).
+
 In the tables below, a "field" is a member of the JSON object, and "integer" is
 a JSON number with no fraction. A sender id is the same number that appears in
 the Frame's 2-byte `sender` field ({{audio-frames}}).
@@ -1170,16 +1546,29 @@ Sent to the new Radio straight after it connects.
 ~~~ json
 {"t":"joined","v":1,"you":3,
  "members":[{"id":1,"name":"Alice"},{"id":3,"name":"Bob"}],
- "talking":null,"private":false}
+ "talking":null,"private":false,"turns":"break-in"}
+~~~
+
+On a Line up Channel, during Alice's Turn, with Cat waiting in the Line:
+
+~~~ json
+{"t":"joined","v":1,"you":3,
+ "members":[{"id":1,"name":"Alice"},{"id":3,"name":"Bob"},
+  {"id":5,"name":"Cat"}],
+ "talking":1,"limit":21400,"private":false,
+ "turns":"line-up","line":[5]}
 ~~~
 
 | Field | Type | Meaning |
 |---|---|---|
 | `v` | integer | The connection's version N, which MUST equal the N of the selected subprotocol `overline.v<N>` ({{subprotocol}}): 1 for this document |
 | `you` | integer | This Radio's sender id |
-| `members` | array of `{"id":integer,"name":string}` | The Members on the Channel now, this Radio included |
+| `members` | array of `{"id":integer,"name":string,"open":boolean}` | The Members on the Channel now, this Radio included. `open` is present, and `true`, only for a Member that is open ({{open-mode}}) |
 | `talking` | integer or `null` | The sender id of whoever holds the Floor, or `null` |
+| `limit` | integer | Present only when `talking` is not `null`: milliseconds from now until that Turn ends at its limit ({{the-countdown}}) |
 | `private` | boolean | The Channel's mode: `true` for Private, `false` for Transcribe ({{private}}) |
+| `turns` | string | The Channel's Taking turns: `"break-in"` or `"line-up"` ({{taking-turns}}). A Radio treats any other value as `"break-in"` |
+| `line` | array of integer | Present only on a Line up Channel: the sender ids in the Line, first first. Empty when no one waits ({{the-line}}) |
 {: title="joined"}
 
 ### member
@@ -1197,17 +1586,36 @@ Sent to every other Member when a Member comes on the Channel or goes off it.
 | `present` | boolean | `true` when it comes on the Channel, `false` when it goes off |
 {: title="member"}
 
+A Member that comes on the Channel is never open yet, and one that goes off
+stops being open ({{open-mode}}).
+
 ### granted
 
 Sent to the requester: the Floor is now theirs.
 
 ~~~ json
-{"t":"granted"}
+{"t":"granted","limit":60000}
 ~~~
+
+A Turn from the Line ({{the-line}}):
+
+~~~ json
+{"t":"granted","limit":60000,"within":5000}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `limit` | integer | Milliseconds from now until this Turn ends at its limit (reason `limit`): 60000, or 30000 for an open Turn ({{the-countdown}}) |
+| `within` | integer | Present only on a Turn from the Line ({{the-line}}): milliseconds from now in which the service must get this Turn's first Frame, or it ends with `silence`. 5000 |
+{: title="granted"}
+
+`talking` is the same for a Turn from the Line as for any Turn: the other
+Members learn the Turn has started, and hear it from its first Frame.
 
 ### denied
 
-Sent to the requester: someone else holds the Floor.
+Sent to the requester: someone else holds the Floor, and the requester is not
+put in the Line ({{the-line}}).
 
 ~~~ json
 {"t":"denied","who":1}
@@ -1223,12 +1631,13 @@ Sent to the requester: someone else holds the Floor.
 Sent to everyone except the Talker: a Turn has started.
 
 ~~~ json
-{"t":"talking","who":1}
+{"t":"talking","who":1,"limit":30000}
 ~~~
 
 | Field | Type | Meaning |
 |---|---|---|
 | `who` | integer | The Talker's sender id |
+| `limit` | integer | Milliseconds from now until this Turn ends at its limit (reason `limit`): 60000, or 30000 for an open Turn ({{the-countdown}}) |
 {: title="talking"}
 
 ### end (from the service)
@@ -1242,7 +1651,7 @@ Sent to everyone, the Talker included: a Turn has ended.
 | Field | Type | Meaning |
 |---|---|---|
 | `who` | integer | The Talker's sender id |
-| `reason` | string | One of `end`, `silence`, `limit`, `left` ({{turn-taking}}) |
+| `reason` | string | One of `end`, `silence`, `limit`, `left`, `yield` ({{turn-taking}}, {{open-turns}}) |
 {: title="end"}
 
 ### transcript
@@ -1267,7 +1676,7 @@ words of `who`'s Turn `spurt`. See {{transcripts}}.
 ### transcripts (list)
 
 Sent to the new Radio straight after `joined`: the Channel's last 20
-Transcripts, oldest first. See {{transcripts}}.
+Transcripts and Notes, oldest first. See {{transcripts}} and {{notes}}.
 
 ~~~ json
 {"t":"transcripts","list":[
@@ -1277,8 +1686,29 @@ Transcripts, oldest first. See {{transcripts}}.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `list` | array | Up to 20 Transcripts, oldest first, each shaped like a `transcript` message without its `t`. An empty array if there are none |
+| `list` | array | Up to 20 Transcripts and Notes, oldest first, each a Transcript, shaped like a `transcript` message without its `t`, or a Note ({{notes}}). An empty array if there are none |
 {: title="transcripts"}
+
+### note
+
+Sent to everyone on the Channel, the sender included, as soon as the service
+has a Member's Note. See {{notes}}.
+
+~~~ json
+{"t":"note","who":3,"name":"Bob","text":"On my way",
+ "at":1764792060000}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `who` | integer | The sender's sender id |
+| `name` | string | The sender's name at the time |
+| `text` | string | The words, as the service keeps them |
+| `at` | integer | When the service got it, in milliseconds since 1970-01-01T00:00:00Z. Unique within a Channel, among Transcripts and Notes together |
+{: title="note"}
+
+It has the fields of `transcript` but `spurt`, so a Radio can show it with the
+same code.
 
 ### private (from the service)
 
@@ -1296,14 +1726,57 @@ See {{private}}.
 | `name` | string | That Member's name |
 {: title="private (from the service)"}
 
+### open
+
+Sent to everyone on the Channel, the sender included, when a Member goes open
+or stops being open. See {{open-mode}}.
+
+~~~ json
+{"t":"open","who":3,"on":true}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `who` | integer | The Member's sender id |
+| `on` | boolean | `true` when it is open now, `false` when it is not |
+{: title="open"}
+
+### turns
+
+Sent to everyone on the Channel when an Owner or Admin changes the Channel's
+Taking turns. See {{taking-turns}}.
+
+~~~ json
+{"t":"turns","mode":"line-up"}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `mode` | string | `"break-in"` or `"line-up"`. A Radio treats any other value as `"break-in"` |
+{: title="turns"}
+
+### line
+
+Sent to everyone on the Channel whenever the Line changes: a Member joins it,
+leaves it, or is granted the Floor from it. See {{the-line}}.
+
+~~~ json
+{"t":"line","order":[5,2]}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `order` | array of integer | The sender ids in the Line now, first first. Empty when it has emptied |
+{: title="line"}
+
 ### channels
 
 Sent when anything in a paired Radio's Channel list changes, on every connection
 that Radio has open by reference with its key, the Channel it was just removed
 from included. It carries nothing more: the Radio fetches its list again
-({{the-channel-list}}). A connection joined by name never gets it. The service
-does not close the connection to a Channel the Radio was removed from: the Radio
-leaves by itself.
+({{the-channel-list}}). A connection joined by name never gets it. On a Channel
+the Radio was removed from, the service then closes the connection with status
+code 1000 and the reason `deleted` ({{connecting}}).
 
 ~~~ json
 {"t":"channels"}
@@ -1357,6 +1830,73 @@ straight after it. See {{hearing-a-turn-from-its-start}}.
 | `ended` | string | Only for a Turn that has already ended: its `end` reason ({{end-from-the-service}}). No `end` follows for it: the last kept Frame is the end of the Turn |
 {: title="replay"}
 
+### elsewhere
+
+Tells a Radio that keeps a connection open, such as the R1 and the puck, about
+a Turn on one of its other Channels, without a push. The notifier treats an open
+connection as one more way to reach a Radio, beside the push kinds, with the
+same rules ({{when-the-service-pushes}}). A Radio that does not know it ignores
+it.
+
+~~~ json
+{"t":"elsewhere","ref":"a01b6c2d8e9f40718293a4b5c6d7e8f9","event":"turn",
+ "turn":"9b2e4c1d7a3f5e60","name":"Pat"}
+~~~
+
+~~~ json
+{"t":"elsewhere","ref":"a01b6c2d8e9f40718293a4b5c6d7e8f9",
+ "event":"transcript","turn":"9b2e4c1d7a3f5e60","name":"Pat",
+ "at":1764792000000,"text":"Dinner's ready","quiet":true}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ref` | string | The other Channel, as the Radio's Channel list gave it. The Radio shows that list's name for it |
+| `event` | string | `turn` or `transcript`, as in the push payload |
+| `turn` | string | The Turn's id, as in the push payload |
+| `name` | string | The Talker's name, as in `talking` |
+| `at` | integer | `transcript` only: when the Turn ended, or the Transcript's own `at` when it has one |
+| `text` | string | `transcript` only, and only when the Turn has a Transcript: its words. Never on a Private Channel |
+| `quiet` | boolean | Present, and `true`, only on a quiet update |
+| `note` | boolean | Present, and `true`, only for a Note ({{notes}}). Then `turn` is the Note's id, `name` its sender's and `at` its own |
+{: title="elsewhere"}
+
+**Which Radios.** The service sends `elsewhere` on each connection a Radio has
+open **by reference with its key**, when that Radio:
+
+- has **no** notify token, since a Radio with one is pushed to instead, so it
+  is not told twice; and
+- has the Turn's Channel on its Channel list, and is not on that Channel now.
+
+A connection joined by name never gets it. Every rule of When the Service Pushes
+applies as to a push: never to the Talker's Radio, at most 20 a minute to one
+Radio (counted with its pushes), dropped not queued, and never delaying
+`granted`, `talking` or `transcript` on the Channel the Turn is on.
+
+**When.** Both events, for every Radio it goes to; there is no `notify` setting
+for it:
+
+- `turn` when the service sends `granted` on the other Channel;
+- `transcript` at the first of the three moments a `transcript` push goes: the
+  Transcript is sent; `end`, when the Channel is Private or the Account's
+  Transcripts are paused; or 30 seconds after `end`
+  ({{when-the-service-pushes}});
+- `transcript`, with `note`, at once for a Note ({{notes}}), to every Radio it
+  would go to for a Turn on that Channel. `text` is left out on a Private
+  Channel, as for a Turn.
+
+**Quiet** is the notifier's one rule, so `elsewhere` and the pushes share it: an
+`elsewhere` within 60 seconds of the last alerting `elsewhere`, or alerting
+push, to the same Radio for the same Channel carries `"quiet":true`.
+
+What a Radio shows for it is {{CLIENT-BEHAVIOUR}}.
+
+It carries `name`, and `text` where a push carries neither, because it goes only
+on the Radio's own TLS connection to the service, as `talking` and `transcript`
+do, and never through a push service. That gives a Radio only what it could get
+by joining that Channel: the name `talking` gives, and the words
+`/transcripts` gives ({{looking-up-a-turn}}).
+
 ### pong
 
 Sent to the Radio that pinged, in reply to `ping`.
@@ -1369,10 +1909,13 @@ Sent to the Radio that pinged, in reply to `ping`.
 
 | Message | When |
 |---|---|
-| `{"t":"floor"}` | The talk button went down |
-| `{"t":"end"}` | The talk button came up, after the last audio Frame has been sent |
+| `{"t":"floor"}` | The talk button went down, or an open Radio heard speech ({{open-mode}}) |
+| `{"t":"floor","line":true}` | As `floor`, from a Radio that can wait in the Line: its person pressed or tapped the talk button, open or not, never its voice. It shows its place, and captures nothing while it waits ({{the-line}}). A Radio that does not send `line:true` is never put in the Line |
+| `{"t":"end"}` | The talk button came up, or an open Radio stopped hearing speech, after the last audio Frame has been sent; or, from a Member in the Line, its person tapped to leave the Line |
 | `{"t":"private","on":true}` | The Member flipped the Channel's Private control. `on` is a boolean: `true` for Private, `false` for Transcribe |
 | `{"t":"ping"}` | Every 30 seconds ({{keeping-the-connection-alive}}) |
+| `{"t":"note","text":"On my way"}` | The Member sent a Note ({{notes}}) |
+| `{"t":"open","on":true}` | The Radio's person switched it to OPEN, or resumed it from a pause. `on` is a boolean: `false` when they switch back to PUSH, it pauses, or it can no longer hear ({{open-mode}}) |
 {: title="Messages from a Radio"}
 
 # Audio Frames
@@ -1448,11 +1991,41 @@ decoder, and MUST drop a Frame its decoder rejects.
 ## What the Service Does with a Frame
 
 The service MUST drop a Frame, without telling anyone, if the header is short or
-a `version` other than the connection's N ({{versioning}}), if the Frame is over 1,500 bytes, if `sender` is not the
-connection's own sender id, or if the sender does not hold the Floor. Otherwise it
-MUST forward the exact bytes to every other Member on the Channel, in the order
-received, and keep a copy for a Radio that comes on the Channel late
+a `version` other than the connection's N ({{versioning}}), if the Frame is over
+1,500 bytes, if `sender` is not the connection's own sender id, if the sender
+does not hold the Floor, if it is over the Talker's Frame rate ({{frame-rate}}),
+or if its `seq` runs ahead ({{when-seq-runs-ahead}}). Otherwise it MUST forward
+the exact bytes to every other Member on the Channel, in the order received, and
+keep a copy for a Radio that comes on the Channel late
 ({{hearing-a-turn-from-its-start}}). The Talker never gets their own audio back.
+
+A dropped Frame is not forwarded, not kept for a late Radio, and does not count
+as audio for the silence rule ({{turn-taking}}).
+
+### Frame Rate
+
+Each Turn has a budget of Frames: **100** at `granted`, and **100 more a
+second** after it, never more than 100 at once. Each Frame the Talker sends in
+the Turn, forwarded or dropped, takes one from the budget. A Frame that finds the
+budget empty is dropped.
+
+A Radio uses 50 at the grant for its Pre-roll ({{pre-roll}}), then 50 a second,
+so it never meets the limit. Listeners hear a dropped Frame as a gap, filled as
+for any lost Frame ({{receiving-frames}}), and the Transcript lacks it.
+
+### When seq Runs Ahead
+
+A Frame's `seq` runs ahead when it is more than **50** greater than the number
+of Frames the service has forwarded in the Turn before it. So the first Frame of
+a Turn may carry `seq` 0 to 50, and after n Frames are forwarded the next may
+carry up to n + 50. Every Radio numbers its Frames from 0, one per Frame sent,
+and the service forwards all of them, so a Radio's own Frames never run ahead.
+
+The count is of Frames forwarded, not sent, so Frames dropped for the Frame rate
+do not raise it. However a Talker numbers its Frames, the Frames forwarded in a
+Turn skip at most 50 `seq` values in all, so a listener fills in at most one
+second of silence a Turn. A jump does not start a new Turn, and the service
+drops nothing for a `seq` that goes back or repeats.
 
 ## Receiving Frames
 
@@ -1466,18 +2039,43 @@ concealment.
 
 - **One Talker per Channel.** When the Floor is free, `floor` MUST be answered
   with `granted`. When someone else holds it, `floor` MUST be answered with
-  `denied` carrying their sender id. When the requester already holds it, `floor`
-  MUST be answered with `granted` again.
+  `denied` carrying their sender id, except where Open Turns ({{open-turns}})
+  and the Line ({{the-line}}) say otherwise. When the requester already holds
+  it, `floor` MUST be answered with `granted` again.
 - **A Turn ends** when the Talker sends `end` (reason `end`), when **1.5 seconds**
-  pass with no audio from the Talker, counted from the grant or the last Frame
-  (reason `silence`), after **60 seconds** in total from the grant (reason
-  `limit`), or when the Talker's connection closes (reason `left`).
-- **The Floor is free as soon as a Turn ends.** There is no queue and no
-  priority. Pre-emption is not part of this version.
+  pass with no audio from the Talker, counted from the grant or the last Frame,
+  or, for a Turn from the Line, **5 seconds** from the grant until its first
+  Frame ({{the-line}}) (reason `silence`), after **60 seconds** in total from the grant (reason
+  `limit`; 30 seconds for an open Turn, {{open-turns}}), or when the Talker's
+  connection closes (reason `left`).
+- **The Floor is free as soon as a Turn ends,** except to the Member whose
+  Turn it was. For **500 ms** after a Turn ends, for any reason, that Member's
+  `floor` waits, and so does the `floor` of any other connection of the same
+  Radio key (a join by reference, {{connecting}}). If another Member sends
+  `floor` while it waits, that Member is granted the Floor and the waiting one
+  is answered `denied`. If no one else does, the waiting one is answered
+  `granted` when the 500 ms are up. There is no other queue or priority: a
+  Line up Channel's Line ({{the-line}}) is the only queue, and a pressed
+  button's over an open Turn on a Break in Channel ({{open-turns}}) the only
+  pre-emption.
 - **Order is guaranteed.** The service MUST send `granted` before it accepts any
   of that Turn's Frames, MUST forward Frames in order, and MUST send `end` after
   the last Frame it forwarded for the Turn. Frames arriving after the end MUST be
   dropped.
+
+A Radio that lets go and presses again at once waits up to 500 ms longer for
+`granted`, and its Pre-roll keeps the words. For example, Pat's Turn ends; 120 ms
+later Pat's `floor` arrives and waits; at 400 ms Sam's `floor` arrives. Sam gets
+`granted` and the Channel gets `talking`, then Pat gets `denied` with Sam's
+sender id. Had Sam not pressed, Pat would have got `granted` at 500 ms.
+
+## The Countdown
+
+`limit` in `granted`, `talking` and `joined` says how long the Turn has left
+before it ends with `limit`, counted when the service sent it. A Radio may
+count it down by its own clock; it is a guide, off by the message's time in
+flight, and the service's own deadline is what ends the Turn. What a Radio
+shows for it is in {{CLIENT-BEHAVIOUR}}.
 
 ## Pre-roll
 
@@ -1487,6 +2085,93 @@ Frames, as encoded Frames in the codec it sends) and, once granted, sends them i
 order from `seq` 0 and carries on live. If denied, it MUST discard them, and with
 codec 1 its encoder state too. If the button comes up before `granted` arrives,
 it still sends what it captured, then `end`.
+
+## Open Turns
+
+A Turn is an **open Turn** when the Member that sent its `floor` was open
+({{open-mode}}) when the service got it. For an open Turn:
+
+- **A pressed button beats an open microphone, on a Break in Channel only**
+  ({{taking-turns}}). While an open Turn holds the Floor on a Break in Channel,
+  a `floor` from a Member that is not open MUST end the open Turn, with
+  `end` reason `yield` to everyone, and then be answered `granted`, with
+  `talking` to the others, as if the Floor had been free. The open Turn's Frames
+  still in flight after its `end` are dropped. The Member whose open Turn
+  yielded cannot take the Floor until the Turn that pre-empted it has ended and
+  its retake hold (below) has passed. This is the only pre-emption in this
+  version: a `floor` from an open Member, during any Turn, is answered `denied`
+  as today, except that on a Line up Channel one with `line:true` joins the
+  Line ({{the-line}}), and so is a `floor` from a Member that is not open during a Turn
+  that is not open. On a Line up Channel nobody's Turn is ended by another's
+  `floor` ({{the-line}}).
+- **An open Turn lasts at most 30 seconds** from the grant (reason `limit`), in
+  place of 60.
+- **After its own open Turn ends, for any reason, an open Member's `floor` waits
+  2 seconds**, in place of 500 ms, and is answered as the 500 ms rule says once
+  the 2 seconds are up. Another Member's `floor` in that time is granted.
+- The 1.5-second silence rule and the rule for `left` are unchanged.
+
+A Turn's openness is fixed at its `floor`. A Member that goes open or stops
+being open during its own Turn does not change that Turn, except as
+{{open-mode}} says for `open` with `on:false`.
+
+## The Line
+
+On a **Line up** Channel ({{taking-turns}}):
+
+- **Joining.** A `floor` with `line:true`, from a Member open or not, while
+  another Member holds the Floor, MUST put the sender at the back of the Line,
+  and the service sends `line` to everyone. The sender gets no `denied`: its
+  own id in `line` is its answer. A `floor` from a Member already in the Line
+  changes nothing and is not answered. A Radio sends `line:true` only for its
+  person's press or tap, never because its microphone heard speech.
+- **Not joining.** A `floor` without `line:true`, an open Radio's voice among
+  them, and a `floor` when the Line already holds **5** Members, are answered
+  `denied`, as on a Break in Channel. No `floor` ends another's Turn: there is
+  no `yield` on a Line up Channel.
+- **Staying.** A Member stays in the Line until it sends `end`, its `open`
+  changes, its connection closes, or its turn comes. Nothing else from the
+  Radio is needed to stay: its person may let go of the button, or never have
+  held it.
+- **Leaving.** A Member in the Line leaves it when it sends `end` (its person
+  tapped to leave), when the service records an `open` from it, either way, or
+  when its connection closes. The service sends `line` to everyone; for an
+  `open`, it sends the `open` first, then `line`.
+- **Passing the Floor.** When a Turn ends, for any reason, and the Line is not
+  empty, the service sends `end` as usual, then grants the first in the Line at
+  once, as if the Floor had been free (`granted` with `within`, to it;
+  `talking` to the others), then sends `line` with the rest. The retake hold
+  does not hold back the Line: it applies only to `floor`s that are not in it.
+  The ended Talker that asks again while others hold the Floor joins the back
+  of the Line.
+- **A Turn from the Line** is a Turn like any other, with the same limit,
+  counted from the grant, except that the service waits up to **5 seconds**
+  from the grant for its first Frame, in place of 1.5, and says so in
+  `granted`'s `within`. After its first Frame the 1.5-second silence rule
+  applies as to any Turn. With no Frame in the 5 seconds, the Turn ends with
+  `end` reason `silence`, the next in the Line is granted, and the Member that
+  missed its turn is out of the Line. Its openness is fixed at its `floor`, as
+  for any Turn: a waiter whose `open` changed has left the Line.
+- **A tap that crosses the Turn's end.** A `floor` with `line:true` from an
+  **open** Member, when the Floor is free (at once, or when a retake hold lets
+  it through), is granted as a Turn from the Line, with `within`: it came from
+  a tap, so its person may not yet be talking. One from a Member that is not
+  open is granted as any `floor`, without `within`: its person is holding the
+  button.
+- **Changing the setting.** When the Channel becomes Break in, each Member in
+  the Line is answered `denied` with the Talker's id, the service sends `line`
+  with an empty `order`, then `turns`. When it becomes Line up, the service
+  sends `turns`; the Line starts empty.
+
+A Radio that sends `line:true` shows its place in the Line and does not
+capture while it waits. On `granted` with `within` it starts afresh: a PUSH
+Radio captures from the moment its button is down, which may be already; an
+open Radio listens for speech and sends its kept audio and Frames once it
+hears it, as for any open Turn ({{open-mode}}). How it cues its person is in
+{{CLIENT-BEHAVIOUR}}.
+
+On a **Break in** Channel, `line:true` is ignored: the `floor` is answered as
+if it had no `line`.
 
 ## The Silence Rule Counts Frames
 
@@ -1533,9 +2218,12 @@ The body is a WAV of the Turn's audio as captured, at 16 kHz: mono 16-bit, the
 Pre-roll included, at most 62 seconds. With codec 1 it is made from the audio the
 Talker fed its encoder.
 
-The service transcribes it once. If `who` is on the Channel, the service stores the
-Transcript and sends a `transcript` message ({{transcript}}) to every Member on
-the Channel, the Talker included. `name` is the Talker's name at the time; `at`
+The service transcribes it once. If `who` is the caller's own connection on the
+Channel (by reference, joined with the same key; by name, joined by name), and
+`spurt` is one of that Member's Turns that has ended and has no Transcript yet,
+the service stores the Transcript and sends a `transcript` message
+({{transcript}}) to every Member on the Channel, the Talker included. Otherwise
+it only answers with the words, and sends and keeps nothing. `name` is the Talker's name at the time; `at`
 is when the Turn ended. Only one Turn happens at a time, so `at` is unique within
 a Channel. The service answers the POST with `{"text":...}`, the words as a JSON
 string.
@@ -1546,10 +2234,10 @@ nothing.
 | Status | Meaning |
 |---|---|
 | 200 | Transcribed |
-| 401 | Wrong token; or `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
+| 401 | Wrong token, or with `channel` a request signed with a Radio's key; or `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
 | 400 | Not a WAV, or bad parameters, such as both `ref` and `channel` or a signature parameter missing or malformed. With `channel`: `No such Channel` if the Account has no Channel of that name, `The Channel is archived` if it is archived |
 | 403 | `Not paired` ({{unknown-and-removed-keys}}) |
-| 404 | `No such Channel`: no Channel has this `ref`, or it was deleted. `The Channel is archived`: it is archived. The Radio fetches its Channel list again ({{the-channel-list}}) |
+| 404 | `No such Channel`: no Channel has this `ref`, it was deleted, or it is not on the Radio's Channel list. `The Channel is archived`: it is archived. The Radio fetches its Channel list again ({{the-channel-list}}) |
 | 409 | The Channel is Private ({{private}}) |
 | 410 | `Removed` ({{unknown-and-removed-keys}}) |
 | 413 | Too long |
@@ -1576,8 +2264,9 @@ and the Account's quota whether they are transcribed today
 ## Coming on the Channel
 
 A Radio coming on the Channel gets a `transcripts` message
-({{transcripts-list}}) straight after `joined`: the last 20, oldest first. It
-replaces whatever Transcripts the Radio was showing. A Radio that does not know
+({{transcripts-list}}) straight after `joined`: the last 20 Transcripts and Notes
+({{notes}}), oldest first. It replaces whatever Transcripts and Notes the Radio
+was showing. A Radio that does not know
 the message ignores it ({{control-messages}}). While the Account's Transcripts
 are paused, a `paused` message follows straight after `transcripts`
 ({{transcripts-paused}}). A Radio that joined with `replay=1` then gets `replay`
@@ -1597,20 +2286,83 @@ The request target is one line; it is folded above to fit the page. As for
 `/transcribe`, a paired Radio MUST send `ref` and sign the request, and a Radio
 that is not paired sends `channel=<channel>` in place of `ref` and does not sign.
 
-The service answers `{"list":[...]}`: up to 20 Transcripts that ended before
-`before`, oldest first, each shaped as in the `transcripts` message. An empty list
-means there are no more.
+The service answers `{"list":[...]}`: up to 20 Transcripts and Notes whose `at`
+is before `before`, oldest first, each shaped as in the `transcripts` message,
+Notes among them ({{notes}}). An empty list means there are no more.
 
 | Status | Meaning |
 |---|---|
 | 200 | The list |
-| 401 | Wrong token; or `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
+| 401 | Wrong token, or with `channel` a request signed with a Radio's key; or `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
 | 400 | Bad parameters, such as both `ref` and `channel` or a signature parameter missing or malformed. With `channel`: `No such Channel` or `The Channel is archived`, as for `/transcribe` |
 | 403 | `Not paired` ({{unknown-and-removed-keys}}) |
 | 404 | `No such Channel` or `The Channel is archived`, as for `/transcribe` |
 | 410 | `Removed` ({{unknown-and-removed-keys}}) |
 | 423 | `Account closed`, as for `/transcribe` ({{closed-accounts}}) |
 {: title="/transcripts answers"}
+
+## Looking Up a Turn
+
+A Radio that has been pushed a `turn` or a `transcript` ({{when-the-service-pushes}})
+finds out who spoke, and what they said, with its signed `/transcripts` request
+and the query parameter `turn`. The same request finds a Note by its id
+({{notes}}):
+
+~~~
+GET https://<service host>/transcripts?token=<token>&ref=<ref>
+                    &turn=9b2e4c1d7a3f5e60
+                    &key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
+~~~
+
+`turn` is by reference only, so the request MUST be signed and carry `ref`.
+`turn` with `channel`, or with `before`, is 400. The answers are those of Older
+Transcripts, and the 200 body is:
+
+~~~ json
+{"turn":{"name":"Pat","state":"ended","at":1764792000000,
+         "text":"Dinner's ready"}}
+~~~
+
+~~~ json
+{"turn":{"name":"Pat","state":"talking"}}
+~~~
+
+~~~ json
+{"turn":{"name":"Bob","state":"ended","at":1764792060000,
+         "text":"On my way","note":true}}
+~~~
+
+~~~ json
+{"turn":null}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `turn` | object or `null` | The Turn, or `null` when the service does not know it on this Channel, or has forgotten it |
+| `name` | string | The Talker's name at the time, as in `transcript` |
+| `state` | string | `talking` while the Turn goes on, `ended` after |
+| `at` | integer | `ended` only: when it ended, as in `transcript`. The Transcript's own `at` when it has one |
+| `text` | string | Only when the Turn has a Transcript: its words. Never for a Private Turn, or one with no Transcript yet. For a kept Note, its words |
+| `note` | boolean | Present, and `true`, only for a Note. Its `state` is always `ended`, and `name` and `at` are the Note's |
+{: title="/transcripts?turn answer"}
+
+A Radio that sent `turn` and got no `turn` member treats it as a failed lookup;
+a service that predates this parameter ignores it and answers with a list.
+
+**What the service keeps to answer it.** A stored Transcript keeps its Turn's id
+with it, so a Turn with a Transcript is found for as long as the Transcript is
+kept ({{keeping-transcripts}}). Besides that, the service keeps in memory only
+the id, the Talker's name and the end time of the last 20 Turns of each Channel,
+for 10 minutes after each one's `end`. That is what answers for a Turn in
+progress, a Private Turn, or one whose Transcript is not ready. It applies on a
+Private Channel too: a name and a time, never words. A service restart loses it,
+and the answer is then `null`.
+
+A Note is found the same way: a kept Note for as long as it is kept, by the id
+kept with it. A Note on a Private Channel joins that memory, with its sender's
+name and `at` and no words, so the memory is of the last 20 Turns and Notes.
+The query parameter keeps its name, `turn`: it finds the thing a push or
+`elsewhere` named, whichever it is.
 
 ## Keeping Transcripts
 
@@ -1695,6 +2447,173 @@ not paused.
 
 How a Radio shows that Transcripts are paused is in {{CLIENT-BEHAVIOUR}}.
 
+# Notes
+
+A Member sends a **Note** by sending `{"t":"note","text":...}` on its connection
+to the Channel. A Note does not need the Floor and does not touch it: the
+service handles it at once, whether or not someone holds the Floor, and it MUST
+NOT delay `granted`, `talking`, a Frame or `end`. A Talker may send one too. The
+reasons for the choices below are in {{OVERLINE-RFC0011}}.
+
+**What the service does with it.** The service first makes `text` one line: it
+replaces each run of white space, line breaks included, with one space, and
+trims both ends. It then drops the Note, without telling anyone, if:
+
+- `text` is not a string, or is empty once trimmed;
+- `text` is over **500 characters**, counted as Unicode code points, once
+  trimmed;
+- the sender has sent **20** Notes in the last minute on this connection;
+  anything past that is dropped, not queued;
+- the Channel is archived or deleted.
+
+Otherwise it sets `at` to the time it got the Note, moved on by a millisecond
+while a Transcript or Note of this Channel already has that `at`, gives the Note
+an id made as a Turn's is (16 lowercase hex characters at random, never
+reused), and sends a `note` message ({{note}}) to every Member on the Channel,
+the sender included. A Radio MUST NOT send a `text` over 500 characters; the
+4,096-byte limit on a Radio's text messages ({{control-messages}}) applies as to
+any message.
+
+**The sender's own `note` is its receipt.** A Radio knows its Note was sent when
+a `note` comes back with its own sender id and its `text` made one line as the
+service makes it. A Radio that sees none within 5 seconds treats the Note as not
+sent. A service that predates Notes ignores `note`, so a Radio sees no receipt
+and says so.
+
+**Keeping Notes.** Unless the Channel is Private, the service keeps each Note
+with the Channel's Transcripts, words only, for as long as it keeps them
+({{keeping-transcripts}}). A Note is in the Channel's `transcripts` list on
+joining ({{transcripts-list}}) and in `/transcripts` answers
+({{older-transcripts}}), among the Transcripts in order of `at`, shaped like a
+`note` message without its `t` and with `"note":true`:
+
+~~~ json
+{"t":"transcripts","list":[
+ {"who":1,"name":"Alice","spurt":12,
+  "text":"Lunch is at noon","at":1764792000000},
+ {"who":3,"name":"Bob","text":"On my way",
+  "at":1764792060000,"note":true}]}
+~~~
+
+The last 20 counts Notes and Transcripts together. A Note is about 0.5 to 2 KB
+kept. A kept Note is found by its id ({{looking-up-a-turn}}).
+
+**Pushes and `elsewhere`.** A Note sends a `transcript` push at once, with
+`"note":true`, to `turns` and `words` tokens, and never a `turn` push or a
+`wake` ({{when-the-service-pushes}}). It sends one `elsewhere`, with `event`
+`transcript`, at once, to every Radio it would go to for a Turn ({{elsewhere}}):
+
+~~~ json
+{"t":"elsewhere","ref":"a01b6c2d8e9f40718293a4b5c6d7e8f9",
+ "event":"transcript","turn":"5c0d9e8f7a6b4c3d","name":"Bob",
+ "at":1764792060000,"text":"On my way","note":true}
+~~~
+
+**On a Private Channel** ({{private}}) a Note is still sent to every Member on
+the Channel, as a Turn is still heard, but the service keeps nothing of it
+beyond what it keeps of a Private Turn ({{looking-up-a-turn}}): no words. Its
+push and `elsewhere` carry no words.
+
+**Transcripts paused** ({{transcripts-paused}}) does not touch Notes: they use
+no transcription, and count nothing against the quota.
+
+**Order.** A Transcript's `at` is when its Turn ended; a Note's is when the
+service got it. So a Note sent while a Turn's Transcript is still being made
+arrives first but sorts after it. A Radio SHOULD place each Transcript and Note
+it gets by `at`, so the list it shows live is the list it gets on joining again.
+
+Every Radio MUST show a Note's `text` as plain text, never as markup. How a
+Radio shows Notes is in {{CLIENT-BEHAVIOUR}}.
+
+# Open Mode
+
+A Radio is **open** while the person with it has switched it to OPEN and it has
+not paused. An open Radio's microphone can hear without the talk button held,
+so this section is about who can turn that on, who knows, and what the Radio
+sends. The reasons for the choices below are in {{OVERLINE-RFC0012}}.
+
+**Only the Radio turns itself open.** A Radio MUST go open only by a control on
+the Radio itself, worked by the person with it: a physical switch, or a control
+on its own screen. It MUST NOT go open, or resume, because of anything it
+receives: a control message, a push, a Note, an HTTP answer or anything else.
+The service has no message that asks a Radio to open, and a later version of
+this protocol MUST NOT add one. The service MUST NOT send `open` for a Member
+other than in answer to that Member's own `open`, and never with `on:true` for
+a Member that did not send it.
+
+**Saying so.** A Radio sends `{"t":"open","on":true}` when it goes open, and
+`{"t":"open","on":false}` when it stops: the person switches back, it pauses
+({{CLIENT-BEHAVIOUR}}), or it can no longer hear. A Radio MUST show that it is
+open, on itself, for as long as it is: a steady red light or a red OPEN band, as
+{{CLIENT-BEHAVIOUR}} sets out. A Radio MUST NOT send `open` with `on:true`
+while it does not show it.
+
+**The service's part.** On an `open` from a Member, the service records whether
+that Member is open and sends `{"t":"open","who":<its sender id>,"on":<on>}` to
+every Member on the Channel, the sender included. It drops the message, telling
+no one, if `on` is not a boolean, if the Member is already as `on` says, if the
+Member has sent 10 `open` messages in the last minute on this connection, or if
+the Channel is archived or deleted. A Member stops being open when its
+connection closes; the service sends no `open` then, since `member` with
+`present:false` says it. A Member is never open when it comes on the Channel,
+so on a reconnect a Radio that is still open sends `open` again.
+
+When a Member that holds an open Turn sends `open` with `on:false`, the service
+ends that Turn with reason `end`, as if it had sent `end`, then sends the
+`open`.
+
+**The receipt.** The sender's own `open` back is its receipt. A Radio MUST NOT
+treat itself as open, and MUST NOT start an open Turn, until it has its
+receipt. A Radio that sees none within 5 seconds stays closed and says so: a
+service that predates open mode ignores `open`, and no other Member could see
+it.
+
+**What an open Radio sends.** An open Radio listens for speech itself, on the
+Radio. While it hears none, it sends no Frames and no `floor`. It MAY keep up to
+300 ms of the most recent audio in memory, overwritten as it goes and never sent
+unless speech follows. When it hears speech and the Floor is free, it sends
+`floor`, and its Pre-roll ({{pre-roll}}) is that kept audio and what it
+captures until `granted`. Once granted, it sends Frames every 20 ms for as long
+as the Turn lasts, quiet or not ({{the-silence-rule-counts-frames}}), and sends
+`end` when it has heard no speech for a while ({{CLIENT-BEHAVIOUR}}), or before
+the open Turn's 30-second limit. If denied, it discards its Pre-roll quietly and
+listens again. While it plays another Member's Turn, and briefly after, it MUST
+NOT treat what its microphone hears as speech, so that it never sends what its
+own speaker played. Granted a Turn from the Line ({{the-line}}), it sends
+nothing until it hears speech, then its kept audio and Frames as for any open
+Turn, within `granted`'s `within`. While it waits in the Line it sends no
+`floor` for speech.
+
+**The talk button while open** is the Radio's own business
+({{CLIENT-BEHAVIOUR}}). A Radio that lets its person talk by the button while
+open sends that Turn as an open Turn, since the Member is open. On a Line up
+Channel, a tap of it joins and leaves the Line ({{the-line}}). Whatever else it
+does, it MUST NOT send `floor` or Frames for what the microphone hears outside
+the rules above.
+
+**Pushes and Transcripts.** An open Turn is a Turn: it is pushed
+({{when-the-service-pushes}}), kept for replay
+({{hearing-a-turn-from-its-start}}) and transcribed unless the Channel is
+Private or Transcripts are paused, exactly as any other Turn.
+
+# Taking Turns
+
+Each Channel has one Taking turns setting, kept by the service: **Break in**,
+the default, or **Line up**. It stays until changed, through archiving and
+moving the Channel to another region. On a Break in Channel a pressed button
+ends an open Turn ({{open-turns}}); on a Line up Channel a tap while someone
+else holds the Floor waits in the Line ({{the-line}}). The reasons for the
+choices below are in {{OVERLINE-RFC0013}}, and for the tap and the 5-second
+wait in {{OVERLINE-RFC0014}}.
+
+- **Only an Owner or Admin changes it,** in the Portal, through the Account's
+  admin API, which is the service's own and not this protocol's. No message
+  from a Radio changes it.
+- **The service tells every Member on the Channel** with `turns`
+  ({{turns}}), and gives it in `joined`'s `turns`.
+
+How a Radio shows the setting and the Line is in {{CLIENT-BEHAVIOUR}}.
+
 # Private
 
 Each Channel has one mode, kept by the service: **Transcribe** (the default) or
@@ -1734,6 +2653,49 @@ the button for one second.
 {: title="Example Turn"}
 
 If Bob presses while Alice is talking, he gets `{"t":"denied","who":1}`.
+
+On a Line up Channel, Alice (sender id 1) holds the Floor, and Bob (2) and Cat
+(3) press while she talks. Their Radios can wait in the Line.
+
+| # | Direction | Message |
+|---|---|---|
+| 1 | Bob → service | `{"t":"floor","line":true}` |
+| 2 | service → all | `{"t":"line","order":[2]}` |
+| 3 | Cat → service | `{"t":"floor","line":true}` |
+| 4 | service → all | `{"t":"line","order":[2,3]}` |
+| 5 | Alice → service | `{"t":"end"}` |
+| 6 | service → all | `{"t":"end","who":1,"reason":"end"}` |
+| 7 | service → Bob | `{"t":"granted","limit":60000}` |
+| 8 | service → Alice, Cat | `{"t":"talking","who":2,"limit":60000}` |
+| 9 | service → all | `{"t":"line","order":[3]}` |
+{: title="Example Turn from the Line"}
+
+On a Line up Channel, Ann (1) is talking. Bob (2) taps his talk button, and Pop
+(3), whose Radio is open, taps his. Neither keeps the button held.
+
+| # | Direction | Message |
+|---|---|---|
+| 1 | Bob → service | `{"t":"floor","line":true}` |
+| 2 | service → all | `{"t":"line","order":[2]}` |
+| 3 | Pop → service | `{"t":"floor","line":true}` |
+| 4 | service → all | `{"t":"line","order":[2,3]}` |
+| 5 | Ann → service | `{"t":"end"}` |
+| 6 | service → all | `{"t":"end","who":1,"reason":"end"}` |
+| 7 | service → Bob | `{"t":"granted","limit":60000,"within":5000}` |
+| 8 | service → Ann, Pop | `{"t":"talking","who":2,"limit":60000}` |
+| 9 | service → all | `{"t":"line","order":[3]}` |
+| 10 | service → all | 5 seconds later: `{"t":"end","who":2,"reason":"silence"}` |
+| 11 | service → Pop | `{"t":"granted","limit":30000,"within":5000}` |
+| 12 | service → Ann, Bob | `{"t":"talking","who":3,"limit":30000}` |
+| 13 | service → all | `{"t":"line","order":[]}` |
+| 14 | Pop → service → Ann, Bob | 1.4 s later: binary Frames, his kept audio first |
+{: title="Example of a missed turn and an open Turn from the Line"}
+
+Bob's Radio chirped twice and showed "Your turn: hold to talk", but Bob had left
+the room, so the service ended his Turn at 5 seconds and he is out of the Line.
+Pop's Radio chirped twice; he said "Is that Bob gone?", and his Radio's voice
+detection started the open Turn. The `turn` push for Pop's Turn goes with his
+first Frame; Bob's missed Turn pushes nothing ({{when-the-service-pushes}}).
 
 # Test Vectors
 
@@ -1810,8 +2772,26 @@ Any change to the wire format MUST bump the version: the subprotocol, the
 - **A new control message or close reason.** Radios ignore messages they do not
   know, and treat a close with a reason they do not know as a drop
   ({{reconnecting}}), so adding either does not bump the version (`transcript`,
-  `transcripts`, `private`, `channels`, `paused` and `replay` were added this
-  way, and the close reasons `removed` and `closed`).
+  `transcripts`, `private`, `channels`, `paused`, `replay`, `elsewhere`,
+  `note`, `open`, `turns` and `line` were added this way, and the close reasons
+  `removed`, `closed` and `too big`). A Note in the `transcripts` list, with no `spurt`,
+  came with `note`: a Radio that predates it shows the entry as a Transcript or
+  skips it. `open` in `joined`'s `members`, and the `end` reason `yield`, came
+  with `open`: a Radio that predates them ignores the field, and ends the Turn
+  on any `end`, whatever its reason. A service that predates `open` ignores it,
+  so the Radio gets no receipt and stays closed ({{open-mode}}). `limit` in
+  `granted`, `talking` and `joined`, `turns` and `line` in `joined`, and
+  `line` in `floor` came with `line`: a Radio that predates them ignores the
+  fields and shows no countdown. A service that predates them ignores `line`
+  in `floor` and answers `denied` as before, and never sends `turns`, so the
+  Radio treats the Channel as Break in. A Radio that does not send `line:true`
+  is never put in the Line ({{the-line}}). `within` in `granted` came later
+  the same way: a Radio that predates it ignores it, and its Turn from the Line
+  still has the 5 seconds. A `floor` with `line:true` from an open Member,
+  which was answered `denied`, now joins the Line; no Radio that predates this
+  sends one while open, so none is put in the Line by it. A Radio that holds
+  the button to wait, as before, still leaves the Line by `end` when its person
+  lets go, and talks at once when granted.
 - **A new codec value.** A codec value added by an RFC does not bump the version,
   provided every conforming Radio is required to decode it (codec 1 was added
   this way).
@@ -1826,8 +2806,9 @@ Any change to the wire format MUST bump the version: the subprotocol, the
   parameter may change what its own sender gets on its connection, as
   `replay=1` does, provided no other Radio's connection changes. Signed
   requests, pairing, the Channel list, joining by reference, signing in and
-  out, the quota's 429 on `/transcribe`, `/radio/push`, `replay=1` and 423
-  `Account closed` were added this way.
+  out, the quota's 429 on `/transcribe`, `/radio/push` with its new kinds and
+  its signed `GET`, `turn` on `/transcripts`, `replay=1`, 423
+  `Account closed`, and a Note's id answered by `turn` were added this way.
 
 The service MUST accept every version that has shipped, so a Radio that missed an
 update keeps talking. How Radios of different versions share one Channel is for
@@ -1841,15 +2822,24 @@ Wire changes go through a numbered RFC in `docs/rfcs/` of the repository, accept
 by both authors (issue #146). Wording fixes, and the client behaviour in
 {{CLIENT-BEHAVIOUR}}, may be changed by either author.
 
-This version folds in eight accepted RFCs: RFC 0001 from issue #149, the
+This version folds in fourteen accepted RFCs: RFC 0001 from issue #149, the
 `overline.v1` subprotocol; RFC 0002 from issue #54, Opus as codec 1; RFC 0003
 from issue #201, Radio keys and pairing {{OVERLINE-RFC0003}}; RFC 0004 from
 issue #202, the Channel list and joining by reference {{OVERLINE-RFC0004}};
 RFC 0005 from issue #296, waking a Radio for a Turn {{OVERLINE-RFC0005}};
 RFC 0006 from issue #317, a signed-in Person's Radio {{OVERLINE-RFC0006}};
 RFC 0007 from issue #341, telling a Radio its Account's Transcripts are paused
-{{OVERLINE-RFC0007}}; and RFC 0008 from issue #390, telling a Radio its Account
-is closed {{OVERLINE-RFC0008}}.
+{{OVERLINE-RFC0007}}; RFC 0008 from issue #390, telling a Radio its Account
+is closed {{OVERLINE-RFC0008}}; RFC 0009 from issue #474, notifications
+through the push path {{OVERLINE-RFC0009}}; RFC 0010 from issue #580,
+limits on Frames, text messages, `seq` and the Floor re-take
+{{OVERLINE-RFC0010}}; RFC 0011 from issue #598, Notes, typed words on a
+Channel {{OVERLINE-RFC0011}}; RFC 0012 from issue #641, open mode,
+hands-free Turns {{OVERLINE-RFC0012}}; RFC 0013 from issue #682, Taking
+turns, Break in or Line up, and the Turn's countdown {{OVERLINE-RFC0013}}; and
+RFC 0014 from issue #718, tap to line up, your turn in 5 seconds, and hold 3
+seconds to pause {{OVERLINE-RFC0014}}, which amends parts of RFC 0012 and RFC
+0013.
 
 # Security Considerations
 
@@ -1885,9 +2875,13 @@ Points already decided:
 - **A removed key is refused for good** ({{unknown-and-removed-keys}}), so a lost
   Radio, once removed, cannot come back with its old key. A Radio that has not
   been removed is still that Radio.
-- **A reference is not a secret.** It grants nothing: while the shared token
-  lasts the token is the gate. The `channels` message carries no data and goes
-  only to the Radio whose list changed.
+- **A reference is not a secret.** It grants nothing: a signed Radio reaches
+  only the Channels on its own list, and by name, while the shared token lasts,
+  the token is the gate. A Radio taken off a Channel is disconnected from it.
+  The `channels` message carries no data and goes only to the Radio whose list
+  changed.
+- **A Transcript is the Talker's own.** `/transcribe` gives words only to the
+  caller's own Turn, once ({{sending-a-turn-for-transcription}}).
 - **Signing in binds a key to a Person** ({{signing-in}}). The signature proves
   the Radio holds the key, and the provider's token proves the Person signed
   in. The token is not inside the signature, because a browser's script cannot
@@ -1907,18 +2901,36 @@ Points already decided:
   refuses on the quota before it reads the body, except to check a signed Turn's
   signature, which covers the body. That audio is not transcribed, kept or
   counted.
-- **A Radio can only be woken for its own Channels.** The service checks `ref`
-  against the Radio's Channel list when it registers a Push token, and forgets
-  the token when the Channel leaves it ({{registering-a-push-token}}).
-- **Waking cannot be used to pester.** Pushes go only on a granted Turn, which
-  only a Member on the Channel can start, once per Turn per Radio and at most 20
-  a minute ({{when-the-service-pushes}}).
+- **A Radio can only be woken or notified for its own Channels.** The service
+  checks `ref`, and every entry of `refs`, against the Radio's Channel list when
+  it registers a push token, and forgets the token, or the Channel from `refs`,
+  when the Channel leaves it ({{registering-a-push-token}}).
+- **Pushes cannot be used to pester.** They come only from Turns and Notes,
+  which only a Member on the Channel can start or send; one push per Turn or
+  Note for each token; at most 20
+  a minute to one Radio; and only one alert a minute for each Radio and Channel
+  ({{when-the-service-pushes}}).
+- **What the Radio fetches, it already could.** The lookup is signed and needs
+  `ref` on the Radio's list, so it gives a Radio only what a Member gets: the
+  Talker's name, which a Member on the Channel sees in `talking`, and the
+  Transcript, which `/transcripts` already gives. The Turn id is random, 64
+  bits, and means nothing on another Channel ({{looking-up-a-turn}}).
+- **The service does not fetch URLs a Radio chose.** A `webpush` endpoint is
+  sent to only on the service's list of push services, by `https`, on the
+  default port, so a Radio cannot make the service send requests into someone
+  else's network ({{when-the-service-pushes}}).
+- **Only paired Radios are notified.** A Radio that joins by name has no key and
+  cannot register, and `elsewhere` goes only on a connection joined by reference
+  with a key ({{elsewhere}}).
 - **Audio is held a little longer.** The service already passes every Frame
   through its memory. It now holds one Turn per Channel for as long as the Turn
   plus 10 seconds, in memory only, never in storage or a log, on a Private
   Channel too ({{hearing-a-turn-from-its-start}}). With end-to-end sealing, the
   kept Frames are sealed bytes like any others.
-- **The push service's key** is a service secret, never sent to a Radio.
+- **The push services' credentials** are service secrets, never sent to a Radio
+  and never in the repository: the APNs key, the FCM service account's key and
+  the VAPID private key, each set by a person. The VAPID public key is not
+  secret, and is given to any paired Radio ({{registering-a-push-token}}).
 - **Only a closed Account's own Radios learn it is closed.** The 423 comes after
   the signature and key checks ({{unknown-and-removed-keys}}), so it says
   nothing to a stranger. `/transcribe` refuses before it reads the body, so no
@@ -1927,6 +2939,64 @@ Points already decided:
 - **Erasure stays erasure.** Once an Account is erased its keys are gone, and
   the 403 is an unknown key's answer. The service keeps no mark that a key was
   ever in that Account, which a 410 or an answer of its own would need.
+- **One Member cannot flood the others.** The Frame rate caps what one Talker
+  can make the service send each listener at 100 Frames a second, 150 KB/s at
+  the 1,500-byte cap ({{frame-rate}}). A text message over 4,096 bytes closes
+  its connection ({{control-messages}}). A `seq` that runs ahead is dropped, so
+  a listener fills in at most one second of silence a Turn
+  ({{when-seq-runs-ahead}}). The re-take hold-off follows the Radio key on a
+  join by reference, so a Radio cannot dodge it by joining again; a join by
+  name has no key, and the hold-off follows only its connection
+  ({{turn-taking}}). The service keeps in memory a count of the Turn's Frames
+  until it ends, and whose Turn it was for 500 ms after; nothing new is logged.
+- **Notes are bounded, and never markup.** A Note is at most 500 characters,
+  and a Member may send at most 20 a minute; with the 20 pushes a minute to one
+  Radio, that bounds what one Member can do to the others ({{notes}}). A Member
+  is already a Radio of the same Account, so this is a nuisance within a
+  family. The service never renders a Note as HTML, and every Radio shows
+  `text` as plain text. A Note is said by the connection it comes on, so it adds
+  no new identity.
+- **Only the Radio opens itself.** It goes open only by a control worked by
+  the person with it, and no message can ask it to: not from the service, the
+  Portal, a push, a Note or another Member. No later version may add one
+  ({{open-mode}}). The Portal may later show that a Radio is open; it can never
+  set it. That keeps the promise: the microphone hears only while the talk
+  button is held, or while the person with the Radio has switched it to OPEN,
+  with the red light on and every other Radio on the Channel showing it.
+  Nothing can switch it on from anywhere else.
+- **The other end always knows.** A Radio does not go open without its receipt,
+  so it is open only where every Member that knows `open` sees it
+  ({{open-mode}}).
+- **A stuck or noisy open Radio cannot hold a Channel.** On a Break in
+  Channel a pressed button ends its Turn at once; it cannot hold the Floor past
+  30 seconds, and it waits 2 seconds between its Turns ({{open-turns}}). An
+  `open` is dropped past 10 a minute on one connection.
+- **Only an Owner or Admin changes Taking turns,** in the Portal, behind its
+  sign-in and the admin API's role check. No Radio message changes it, so a
+  Member can't turn the Line on to stop others breaking into an open Turn, nor
+  off to cut someone off. The wire carries no role ({{taking-turns}}).
+- **The Line never opens a microphone that wasn't open.** Nothing in Taking
+  turns opens a Radio or changes what an open Radio sends. An open Radio in the
+  Line is an open Radio as {{open-mode}} has it: shown open to every Member,
+  and sending nothing until it hears speech in its own Turn. Its voice never
+  joins the Line: only its person's tap does. A PUSH Radio captures only while
+  its button is held; a tap to line up captures nothing ({{the-line}}).
+- **The 5-second wait sends nothing by itself.** A Radio granted a Turn from
+  the Line sends no Frame until its person holds the button or, when open, its
+  voice detection hears speech. Silence still never leaves the Radio.
+- **A stuck Line can't hold a Channel.** At most 5 wait. Each waiter whose
+  person has gone costs the Channel at most 5 seconds before the next is
+  granted, and is then out of the Line: at most 25 seconds for a full Line,
+  once. A waiter leaves when it sends `end`, its `open` changes, or its
+  connection closes; once its Turn has its first Frame, the silence rule and
+  the limit end it as any other ({{the-line}}).
+- **A tap is easier than a hold, so a Line is easier to join by accident,** a
+  knock in a pocket. The cost is a missed turn of at most 5 seconds, and the
+  Radio is then out of the Line.
+- **On a Line up Channel a pressed button no longer ends an open Turn at
+  once,** but the open Turn still ends at 30 seconds, the first in the Line is
+  granted before the open Radio's 2-second hold ends, and the open Radio can be
+  paused. A Channel with a noisy room keeps Break in.
 
 # Privacy Considerations
 
@@ -1937,7 +3007,8 @@ Points already decided:
 - **A public key is a stable identifier for a Radio.** It is sent only to the
   service and shown to no Member: Members still see each other only by name.
 - **At registration** ({{pairing}}) the service learns a public key, a `model`
-  string, the IP address (for the limit, not kept), and the time. A waiting key
+  string, the IP address (for the limit, kept only as a keyed hash, for an
+  hour), and the time. A waiting key
   is forgotten an hour after its last code expired.
 - **The Channel list** ({{the-channel-list}}) tells a Radio only its own Channels
   and its own name, and only to the holder of its key. A renamed Channel keeps
@@ -1950,18 +3021,42 @@ Points already decided:
   whether an Account exists.
 - **A Push token** is kept with the Radio's record, never logged, never shown
   to any Member, and never sent back on the wire. It is forgotten with the
-  Radio and with the Account ({{registering-a-push-token}}).
-- **What the push service learns:** the token, that a push for this app went to
-  this Radio at this time, and the Channel's reference. Not who is talking, not
-  their name, not the Channel name, and no audio or words
-  ({{when-the-service-pushes}}). The reference is opaque, but it is stable, so
-  the push service could tell that pushes to several Radios are for the same
-  Channel.
+  Radio and with the Account ({{registering-a-push-token}}). A Web Push
+  subscription's keys are as secret as a token.
+- **What the push service learns:** Google (FCM, and Chrome's push service),
+  Mozilla, Apple and Microsoft learn the token, the Channel's reference, the
+  event, the Turn's id, the times Turns started or were transcribed, and
+  whether a push was quiet. Not who is talking, not their name, not the
+  Channel name, and no audio or words ({{when-the-service-pushes}}). FCM and APNs
+  payloads are readable by Google and Apple; Web Push payloads are encrypted to
+  the browser {{RFC8291}}, but carry the same payload anyway, so one rule covers
+  every kind. The reference is opaque, but it is stable, and it also sits in
+  Web Push's `Topic` and the FCM and APNs collapse ids, so the push service
+  could tell that pushes to several Radios are for the same Channel.
+- **Private keeps a little more, for a little while.** For a Private Turn the
+  service keeps the Talker's name and end time in memory for 10 minutes, so a
+  notification can say "Pat spoke". Never words, never storage, never a log
+  ({{looking-up-a-turn}}).
+- **Words on a lock screen.** "Pat: Dinner's ready" may show on a locked phone,
+  and is the person's choice with `words`, or their platform's lock-screen
+  setting. A Private Turn never shows words ({{CLIENT-BEHAVIOUR}}).
+- **`elsewhere` carries names and words, on the Radio's own connection.** It is
+  the one message with a notification's words, and it goes only over TLS
+  between the service and the Radio, as `transcript` does, never through a push
+  service. A Private Turn's `elsewhere` has the name and never `text`. A Radio
+  learns nothing about a Channel it does not have on its list. On the R1 and the
+  puck the words show on a screen on the bench, as Transcripts already do
+  ({{elsewhere}}).
 - **Replay lets a late Member hear a Turn from before it came,** and no more
   than it would have heard on the Channel. Only a Member that joins by
   reference, with its own key, can ask, and every Member sees it arrive with
   `member`. It cannot ask for an older Turn than the last, or one more than 10
   seconds over ({{hearing-a-turn-from-its-start}}).
+- **A Note is seen by exactly who sees a Transcript:** the Members on the
+  Channel, and later Members through the list; nobody else, and never a
+  Steward. It is kept as long as Transcripts, words only, and a Private Channel
+  keeps no words of it. A push service learns only that a push is a Note, from
+  `note` in the payload, never its words or its sender's name ({{notes}}).
 - **`paused`** ({{paused}}) goes only to the Account's own Channels and carries
   no counts. Every Account resumes at the same 00:00 UTC, so `resumes` says
   nothing about the Account.
@@ -1971,6 +3066,24 @@ Points already decided:
   is deleting it, and when it might be erased, is told to its Persons in the
   Portal, not to everyone within earshot of a Radio. One word, `closed`, tells
   the Radio all it needs.
+- **Silence never leaves an open Radio.** Voice detection runs on the Radio.
+  The up to 300 ms it keeps is memory only and overwritten, and nothing is sent
+  between open Turns ({{open-mode}}). What the service learns of an open Turn
+  is what it learns of any Turn.
+- **Bystanders.** An open microphone hears whoever is in the room, not only the
+  person who switched it on. That is why the light is red and steady, the Radio
+  says it is open as it opens, and it pauses after 10 quiet minutes
+  ({{CLIENT-BEHAVIOUR}}). An open Turn is transcribed like any Turn unless the
+  Channel is Private; a family that wants no written record of a room uses
+  Private.
+- **What `open` exposes:** to the Members of the Channel, which of them is open,
+  and when that changed. To the service, the same. The service holds it in
+  memory for the connection only and never logs or keeps it. Push services
+  learn nothing new ({{open-mode}}).
+- **What the Line exposes:** to the Members of the Channel, who is waiting to
+  talk, open Members included, until they leave the Line or their turn comes. The service holds it in memory
+  for the connection only and never logs or keeps it. Push services learn
+  nothing new ({{the-line}}).
 
 # IANA Considerations
 
@@ -2008,7 +3121,7 @@ issue in the authors' repository where the replacement is decided.
 | The service accepts a Radio that offers no subprotocol, as `overline.v1` ({{subprotocol}}) | The `Sec-WebSocket-Protocol` header is required: a Radio without it gets HTTP 400 `No supported Overline version`. This happens once every Radio offers it and the service's `no subprotocol` log has been empty for 7 days | #149 |
 | TLS only; the service can hear audio | End-to-end sealing with XChaCha20-Poly1305 and the Channel key. The header stays readable and becomes the associated data, with the Channel bound in | #156 |
 | Shared test token in the URL | Each Radio signs its requests with its own key pair ({{radio-keys}}); only a Member of a Channel may join it | #153 |
-| A Radio may join, and send Transcripts, by Channel name, resolved within the one Account ({{connecting}}) | Joining by reference only ({{OVERLINE-RFC0004}}). The name URL and `channel` go once both R1s and the puck are paired and join by reference, talk.html joins by reference (which waits for browsers to sign in, {{signing-in}}, so this document is not submitted before then), and the service's `joined by name` log has been empty for 7 days; the service then answers them 404. The service logs `joined by name`, with the Member name and the Channel name, for each join by name | #202 |
+| A Radio may join, and send Transcripts, by Channel name, resolved within the one Account ({{connecting}}) | Joining by reference only ({{OVERLINE-RFC0004}}). The name URL and `channel` go once both R1s and the puck are paired and join by reference, talk.html joins by reference (which waits for browsers to sign in, {{signing-in}}, so this document is not submitted before then), and the service's `joined by name` log has been empty for 7 days; the service then answers them 404. The service logs `joined by name`, with the Channel's reference and never a name, for each join by name | #202 |
 | The service hands out sender ids from 1 and reuses them after someone leaves | Ids fixed to each device's key, because the sealing nonce includes the sender | #156 |
 | Kept Transcripts are readable with the shared token, and nothing clears them | Decided access to kept Transcripts, and a way to clear them | #154 |
 | No missed-message replay | The service keeps the last Turn for 24 hours | |
@@ -2066,15 +3179,60 @@ RFC ({{changing-this-specification}}).
     rewording the third Versioning exception rather than moving to
     `overline.v2`: the reasons and the alternatives are in {{OVERLINE-RFC0006}}
     and {{OVERLINE-RFC0007}}.
-13. **Waking a Radio.** One Push token per Radio for one Channel, a payload
-    with only the Channel's reference, keeping the last Turn 10 seconds past its
-    `end`, the `replay` message with `frames: 0`, and staying `overline.v1`:
-    the reasons and the alternatives are in {{OVERLINE-RFC0005}}.
+13. **Waking a Radio.** One `wake` token per Radio for one Channel, a payload
+    with only the Channel's reference (to which RFC 0009 adds the event, the
+    Turn's id and `quiet`), keeping the last Turn 10 seconds past its `end`, the
+    `replay` message with `frames: 0`, and staying `overline.v1`: the reasons
+    and the alternatives are in {{OVERLINE-RFC0005}}.
 14. **Closed Accounts.** One word, `closed`, for a suspension and a deletion,
     423 on every request in place of the list, checking every `Retry-After`
     rather than a message on reopening, no reason or date on the wire, 403
     after erasure, and staying `overline.v1`: the reasons and the alternatives
     are in {{OVERLINE-RFC0008}}.
+15. **Notifications.** Three notify kinds in a family beside `wake`, one token
+    of each family per Radio, an explicit `refs`, the `notify` setting with
+    `turns` by default, a random Turn id looked up with `/transcripts?turn`
+    rather than names or words in the payload, quiet updates decided by the
+    service, Web Push only to a list of push services, `elsewhere` with names
+    and words on the Radio's own connection and only to a Radio with no notify
+    token, and staying `overline.v1`: the reasons and the alternatives are in
+    {{OVERLINE-RFC0009}}.
+16. **Limits on Frames, text messages, `seq` and the re-take.** A token bucket
+    of Frames rather than a byte budget or a rate since `granted`, closing on an
+    oversized text message rather than ignoring it, measuring `seq` against the
+    Frames forwarded rather than the last `seq`, making a re-taker wait rather
+    than denying it or keeping a queue, 500 ms for any end reason, and staying
+    `overline.v1`: the reasons and the alternatives are in {{OVERLINE-RFC0010}}.
+17. **Notes.** A new `note` message rather than a `transcript` with no `spurt`,
+    one list with the Transcripts in order of `at` rather than a store of their
+    own, sending on the open connection rather than an HTTP endpoint, no Floor
+    and no text to speech, 500 characters on one line, 20 a minute, nothing kept
+    on a Private Channel, pushes to `turns` and `words` tokens, and staying
+    `overline.v1`: the reasons and the alternatives are in {{OVERLINE-RFC0011}}.
+18. **Open mode.** An `open` message and Member state rather than open mode as
+    client behaviour only, a field on `floor` or a field on `member`; voice
+    detection on the Radio rather than the service; a pressed button
+    pre-empting an open Turn rather than a deny or a queue; 30 seconds and 2
+    seconds for open Turns; a receipt before going open; no message that can
+    open a Radio, now or later; and staying `overline.v1`: the reasons and the
+    alternatives are in {{OVERLINE-RFC0012}}.
+19. **Taking turns.** One setting for each Channel rather than the Line only
+    during open Turns; set by an Owner or Admin in the Portal rather than by a
+    Member over the wire; holding the button to stay in the Line rather than a
+    tap and a prompt; `line:true` on `floor` rather than queueing every
+    `floor`, so an older Radio is never left waiting; open Members never in the
+    Line; at most 5; `limit` as milliseconds left rather than an end time or
+    Radios counting by themselves; and staying `overline.v1`: the reasons and
+    the alternatives are in {{OVERLINE-RFC0013}}. Holding to stay in the Line
+    and keeping open Members out of it were changed by item 20.
+20. **Tap to line up.** A tap to join and leave the Line rather than a hold;
+    open Members in the Line by a tap, never by their voice; `within` on
+    `granted` rather than a boolean, so the Radio is told the number; the
+    service waiting 5 seconds for a Turn from the Line's first Frame rather than
+    the Radio sending `end` when its own window runs out; `silence` for a
+    missed turn rather than a new reason; `end` to leave rather than a new
+    message; the limit still counted from the grant; and staying `overline.v1`:
+    the reasons and the alternatives are in {{OVERLINE-RFC0014}}.
 
 # Implementation Notes
 {: removeInRFC="true"}

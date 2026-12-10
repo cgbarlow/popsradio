@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { portalApi, changeText } from "./portal.js";
 import * as start from "./start.js";
+import { plain } from "../talk/talk-names.js";
 import { REGIONS, regionText, regionNote, regionChoices, regionLine, regionChangeNote, regionChangedText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js";
 
 test("one list of regions: start.js's is region.js's, and it is the service's nine hints", async () => {
@@ -135,10 +136,11 @@ test("Moving a Channel: every region but its own, the Account's marked, and chos
 
 test("Moving a Channel: the confirm says it goes off the air for a moment, and what it keeps", () => {
   assert.equal(
-    moveWarning("kitchen", "oc", "weur"),
+    plain(moveWarning("kitchen", "oc", "weur")),
     "Move kitchen from Oceania to Western Europe? It goes off the air for a moment: every Radio on it is dropped and joins again at once. It keeps its name, Radios, Transcripts and Private setting.",
   );
-  assert.equal(moveWarning("kitchen", "oc", "sam"), `${moveWarning("kitchen", "oc", "weur").replace("Western Europe", "South America")} ${regionNote("sam")}`);
+  assert.equal(plain(moveWarning("kitchen", "oc", "sam")), `${plain(moveWarning("kitchen", "oc", "weur")).replace("Western Europe", "South America")} ${regionNote("sam")}`);
+  assert.deepEqual(moveWarning("kitchen", "oc", "weur").filter((p) => typeof p !== "string"), [{ name: "kitchen" }], "the name in a <bdi> (#559)");
 });
 
 test("moving a Channel is PUT /portal/api/channels/<ref>/region, naming the Account", async () => {

@@ -142,6 +142,10 @@ final class OAuthClients: OAuthClientStore {
     func keep(_ clientId: String, for authorize: String) {
         defaults.set(clientId, forKey: "oauthClient " + authorize)
     }
+
+    func forget(for authorize: String) {
+        defaults.removeObject(forKey: "oauthClient " + authorize)
+    }
 }
 
 /// Who the Radio follows while it's signed in (#325), in the app's storage: no token, only the

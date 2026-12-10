@@ -123,6 +123,14 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 }
 .people select:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .people .actions { display: flex; gap: 8px; }
+/* Whether each person can sign in yet (#491): a dot and words, so it isn't colour alone. */
+.people .sign-in { font-weight: 700; display: flex; align-items: center; gap: 6px; }
+.people .sign-in::before { content: ""; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.people .sign-in[data-state="ready"] { color: var(--good); }
+.people .sign-in[data-state="ready"]::before { background: var(--good); }
+.people .sign-in[data-state="waiting"] { color: var(--muted); }
+.people .sign-in[data-state="waiting"]::before { border: 1.5px solid var(--muted); }
+#sign-in-trouble p { margin: 0 0 10px; }
 #invite-list li { border-style: dashed; }
 
 dialog { background: var(--panel); color: var(--ink); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 22px; max-width: 28rem; }
@@ -143,6 +151,21 @@ dialog .row { justify-content: flex-end; }
 .radios .model { font: 600 0.8rem "IBM Plex Mono", monospace; color: var(--muted); }
 .radios p { margin: 0; }
 .radios .on { overflow-wrap: anywhere; }
+/* A Radio's card is compact (#626): tighter rows, and "More" is a small toggle at the end of
+   its Added line rather than a row of its own. */
+.channels.radios li { gap: 6px; }
+.radios .actions { margin-top: 4px; }
+.radios .added { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; }
+.more-toggle { background: none; border: 0; padding: 2px 0; min-height: 24px; font: inherit; font-weight: 700; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.more-toggle::after { content: "+"; margin-left: 0.3em; font-family: "IBM Plex Mono", monospace; }
+.more-toggle[aria-expanded="true"]::after { content: "\2212"; }
+.more-toggle:hover { color: var(--ink); }
+.more-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* More about a Radio (#595): closed at first, opened with its toggle. */
+.radios dl.more { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 0.95rem; }
+.radios dl.more[hidden] { display: none; }
+.radios .more dt { color: var(--muted); }
+.radios .more dd { margin: 0; overflow-wrap: anywhere; }
 
 /* An Admin's changes to a Radio (#280). A Radio's name is a person's words, not a Channel name, so it isn't set in mono. */
 .radio-name { font-weight: 700; overflow-wrap: anywhere; }
@@ -157,11 +180,32 @@ dialog .row { justify-content: flex-end; }
 .members { border-top: 1.5px solid var(--line); padding-top: 8px; display: grid; gap: 6px; }
 .members p { margin: 0; }
 .member-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
-.channels .member-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: none; border: 0; border-radius: 0; padding: 0; }
-.member-list .radio-name { flex: 1; min-width: 0; }
+/* Each Member in two lines on a wide screen (#636): its name and on now, with Remove… beside both;
+   under them, when it was last used and whose Channels it follows. Three short lines on a phone (#650). */
+.channels .member-list li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 10px; align-items: center;
+  background: none; border: 0; border-radius: 0; padding: 0;
+}
+.member-list .radio-name { grid-column: 1; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
+.member-list .presence { grid-column: 2; grid-row: 1; text-align: end; }
+.member-list .member-meta { grid-column: 1 / 3; grid-row: 2; }
+.member-list li > button { grid-column: 3; grid-row: 1 / 3; }
+@media (max-width: 560px) {
+  /* On a phone (#650): the name across, its presence ("on now · OPEN") under it, Remove… beside both. */
+  .channels .member-list li { grid-template-columns: minmax(0, 1fr) auto; }
+  .member-list .presence { grid-column: 1; grid-row: 2; text-align: start; }
+  .member-list .member-meta { grid-column: 1 / -1; grid-row: 3; line-height: 1.35; }
+  .member-list li > button { grid-column: 2; grid-row: 1 / 3; }
+}
 .presence { font-size: 0.85rem; color: var(--muted); }
 .presence.on { color: var(--good); font-weight: 700; }
-.presence.on::before { content: "● "; }
+.presence.on .now::before { content: "● "; }
+.presence .now, .presence .open { white-space: nowrap; }
+/* An open Radio (#650): a small red band reading OPEN, as an open Radio's screen shows it.
+   The theme's --bad red, so it reads at this size in light and dark. */
+.presence .open-now { background: var(--bad); color: var(--bg); border-radius: 4px; padding: 0 5px; letter-spacing: 0.04em; }
+.member-meta { font-size: 0.85rem; color: var(--muted); }
+.last-used { white-space: nowrap; }
 .add-member select, .link-person select {
   font: 700 0.95rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
   border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 40px; flex: 1 1 10rem; min-width: 0; max-width: 100%;
@@ -182,6 +226,12 @@ dialog .row { justify-content: flex-end; }
 /* The Beta area (#331): a Steward's way in from the Portal, and the Applications. */
 .portal-nav { display: flex; align-items: center; gap: 14px; font-weight: 700; }
 .portal-nav a { color: var(--ink); }
+/* Who is signed in, and Log out (#633). A long email ends in an ellipsis; its title has it whole. */
+.portal-nav { flex-wrap: wrap; min-width: 0; }
+.portal-nav .who { font-weight: 400; font-size: 0.9rem; color: var(--muted); max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) { .portal-nav { gap: 10px; } .portal-nav .who { max-width: 14ch; } }
+.portal-nav .logout { font-weight: 700; }
+.portal-nav [hidden] { display: none; }
 .applications p { margin: 0; overflow-wrap: anywhere; }
 .applications .email { font: 500 0.9rem "IBM Plex Mono", monospace; }
 
@@ -252,3 +302,12 @@ dialog .row { justify-content: flex-end; }
 #new-region-field { margin-top: 10px; }
 #new-region-field p.small { margin: 6px 0 0; }
 .channels .channel-region { margin: 2px 0 6px; }
+/* A Channel's Taking turns (#689): two choices side by side, each with its line; one above the other on a phone. */
+.channels .turns { border: 0; padding: 0; margin: 0; min-width: 0; }
+.channels .turns legend { font-weight: 700; font-size: 0.95rem; padding: 0; margin-bottom: 6px; }
+.channels .turns .choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.channels .turns .choice { align-items: flex-start; padding: 8px 12px; }
+.channels .turns .choice input { margin-top: 2px; }
+.turns-text { display: grid; gap: 2px; min-width: 0; }
+.channels .turns-line { margin: 0; }
+@media (max-width: 560px) { .channels .turns .choices { grid-template-columns: minmax(0, 1fr); } }

@@ -8,7 +8,9 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -17,21 +19,25 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -52,6 +58,9 @@ import java.time.LocalDate
  *   Channel name shows the whole list to pick from, and Leave.
  * - **Talking:** a big HOLD TO TALK button, with every state's word and colour ([RadioState]),
  *   the Members' names and the Radio sounds. The microphone is asked for at the first press.
+ *   On a Line up Channel, a tap while someone talks waits in the Line: IN LINE, "Tap to leave",
+ *   with its place, "You're next" (#694, #727). Its turn: two chirps, and TALKING with "Your
+ *   turn: hold to talk" and the seconds left; with no press, "Missed your turn" for 5 s.
  * - **Transcripts:** newest first, the paused line where the newest sits, and the Private chip.
  * - **A closed Account:** CLOSED, with its line where the newest Transcript sits (#465).
  *
@@ -73,10 +82,21 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     private lateinit var modeLine: TextView // "Bob turned Private on", for 5 s
     private lateinit var word: TextView
     private lateinit var talkerLine: TextView // the Talker's name, in LISTENING and WAIT
+    private lateinit var lineText: TextView // the Line (#694, #727): "You're next", "Next: Bob, Cat", "Bob is waiting", "Your turn: hold to talk"
     private lateinit var note: TextView
     private lateinit var transcriptScroll: ScrollView
     private lateinit var transcriptRows: LinearLayout
     private lateinit var talk: Button
+    /** The talk button's 3 s hold at OPEN, filling from the left (#728). */
+    private lateinit var holdFill: ClipDrawable
+    // Open mode (#656): the red band, and the PUSH / OPEN switch by the talk button.
+    private lateinit var openBand: TextView
+    private lateinit var pushSide: TextView
+    private lateinit var openSide: TextView
+    // Writing a Note (#607): "Write a note", the countdown, and Send, under the Transcripts.
+    private lateinit var noteField: EditText
+    private lateinit var noteLeft: TextView
+    private lateinit var noteSend: Button
     private lateinit var pairing: PairingScreen
     private lateinit var pairingScroll: ScrollView
     // The sign-in beneath the Pairing code, and the signed-in Radio with no Channels (#435).
@@ -173,6 +193,22 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     }
 
     private val endBanner = Runnable { showMode() }
+
+    override fun openNoticed() {
+        showMode()
+        ticker.removeCallbacks(endOpenNotice)
+        ticker.postDelayed(endOpenNotice, WhosOn.NOTICE_MS)
+    }
+
+    private val endOpenNotice = Runnable { showMode() }
+
+    override fun turnsNoticed() {
+        showMode()
+        ticker.removeCallbacks(endTurnsNotice)
+        ticker.postDelayed(endTurnsNotice, TakingTurns.NOTICE_MS)
+    }
+
+    private val endTurnsNotice = Runnable { showMode() }
 
     override fun left() = finish()
 
@@ -311,6 +347,13 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
+        lineText = TextView(this).apply {
+            textSize = 20f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
         note = TextView(this).apply {
             textSize = 15f
             maxLines = 2
@@ -328,14 +371,20 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         talk = Button(this).apply {
             text = "HOLD TO TALK"
             contentDescription = "Hold to talk"
-            maxLines = 1
+            maxLines = 2 // IN LINE, and "Tap to leave" under it (#727)
+            isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(RadioState.WHITE)
             setAutoSizeTextTypeUniformWithConfiguration(16, 32, 1, TypedValue.COMPLEX_UNIT_SP)
-            background = GradientDrawable().apply {
+            // The button, and over it the 3 s hold at OPEN, filling from the left (#728).
+            holdFill = ClipDrawable(GradientDrawable().apply {
+                cornerRadius = dp(28).toFloat()
+                setColor(HOLD_FILL)
+            }, Gravity.START, ClipDrawable.HORIZONTAL).apply { level = 0 }
+            background = LayerDrawable(arrayOf(GradientDrawable().apply {
                 cornerRadius = dp(28).toFloat()
                 setColor(RadioState.TALK_BUTTON)
-            }
+            }, holdFill))
             stateListAnimator = null
             setOnTouchListener { _, e ->
                 when (e.actionMasked) {
@@ -345,11 +394,23 @@ class MainActivity : Activity(), PhoneRadio.Screen {
                 true
             }
         }
+        openBand = TextView(this).apply {
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            setTextColor(RadioState.WHITE)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            visibility = View.GONE
+        }
+        root.addView(openBand, LinearLayout.LayoutParams(full, wrap).apply { bottomMargin = dp(4) })
         root.addView(top, LinearLayout.LayoutParams(full, wrap))
         root.addView(whoIsOn, LinearLayout.LayoutParams(full, wrap))
         root.addView(modeLine, LinearLayout.LayoutParams(full, wrap))
         root.addView(word, LinearLayout.LayoutParams(full, sp(84)).apply { topMargin = dp(8) })
         root.addView(talkerLine, LinearLayout.LayoutParams(full, wrap))
+        root.addView(lineText, LinearLayout.LayoutParams(full, wrap))
         root.addView(note, LinearLayout.LayoutParams(full, wrap))
         // The Transcripts take whatever height is left; the box holds that space when they're hidden,
         // so the talk button stays at the bottom, under the thumb.
@@ -357,6 +418,8 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             addView(transcriptScroll, FrameLayout.LayoutParams(full, full))
         }
         root.addView(transcriptBox, LinearLayout.LayoutParams(full, 0, 1f).apply { topMargin = dp(8) })
+        root.addView(buildNoteBox(), LinearLayout.LayoutParams(full, wrap).apply { topMargin = dp(8) })
+        root.addView(buildOpenSwitch(), LinearLayout.LayoutParams(full, wrap).apply { topMargin = dp(12) })
         // A big share of the height, on a small screen too.
         val buttonDp = (resources.configuration.screenHeightDp * 0.28f).toInt().coerceIn(120, 220)
         root.addView(talk, LinearLayout.LayoutParams(full, dp(buttonDp)).apply { topMargin = dp(12) })
@@ -380,13 +443,161 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             @Suppress("DEPRECATION")
             window.navigationBarColor = 0
             frame.setOnApplyWindowInsetsListener { v, insets ->
-                val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                // The keyboard too, so the Note field (#607) stays above it.
+                val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
                 v.setPadding(i.left, i.top, i.right, i.bottom)
                 WindowInsets.CONSUMED
             }
         }
         setContentView(frame)
         show(RadioState.CONNECTING)
+    }
+
+    /**
+     * Writing a Note (#607, docs/client-behaviour.md "Notes"): a one-line field, "Write a note",
+     * and Send. Return sends too. Once 50 or fewer of the 500 characters are left, it counts
+     * down. Off the Channel, or with the Account closed, both are greyed and do nothing.
+     */
+    private fun buildNoteBox(): LinearLayout {
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        noteField = EditText(this).apply {
+            hint = "Write a note"
+            contentDescription = "Write a note"
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            textSize = 17f
+            minHeight = dp(48)
+            setOnEditorActionListener { _, action, e ->
+                val returnKey = e?.keyCode == KeyEvent.KEYCODE_ENTER && e.action == KeyEvent.ACTION_DOWN
+                if (action == EditorInfo.IME_ACTION_SEND || returnKey) { sendNote(); true } else false
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) = showNoteBox()
+            })
+        }
+        noteLeft = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(6), 0, dp(6), 0)
+            visibility = View.GONE
+        }
+        noteSend = Button(this).apply {
+            text = "Send"
+            contentDescription = "Send the note"
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(RadioState.WHITE)
+            minHeight = dp(48)
+            minWidth = dp(72)
+            background = GradientDrawable().apply { cornerRadius = dp(24).toFloat(); setColor(RadioState.TALK_BUTTON) }
+            stateListAnimator = null
+            setOnClickListener { sendNote() }
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(noteField, LinearLayout.LayoutParams(0, wrap, 1f))
+            addView(noteLeft, LinearLayout.LayoutParams(wrap, wrap))
+            addView(noteSend, LinearLayout.LayoutParams(wrap, wrap).apply { marginStart = dp(8) })
+        }
+    }
+
+    private fun sendNote() {
+        val text = noteField.text.toString()
+        if (!NoteOutbox.maySend(text)) return
+        if (radio.sendNote(text)) noteField.setText("")
+    }
+
+    /**
+     * The PUSH / OPEN switch (#656, docs/client-behaviour.md "Open mode"), by the talk button:
+     * two halves, the one it's at filled. It starts at PUSH each time the app starts. OPEN asks
+     * for the microphone first, if it hasn't got it.
+     */
+    private fun buildOpenSwitch(): LinearLayout {
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        fun side(label: String, open: Boolean) = TextView(this).apply {
+            text = label
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            setOnClickListener { switchTo(open) }
+        }
+        pushSide = side("PUSH", false).apply { contentDescription = "Push to talk" }
+        openSide = side("OPEN", true).apply { contentDescription = "Open: talk hands-free, everyone on the Channel can hear you" }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(pushSide, LinearLayout.LayoutParams(0, wrap, 1f))
+            addView(openSide, LinearLayout.LayoutParams(0, wrap, 1f).apply { marginStart = dp(8) })
+        }
+    }
+
+    private fun switchTo(open: Boolean) {
+        if (open && !radio.mayTalk()) { askForMicrophone(); return }
+        radio.switchOpen(open)
+    }
+
+    /** The switch, the band and the talk button's words, as open mode is now. */
+    private fun showOpen() {
+        val o = radio.open
+        fun paint(v: TextView, on: Boolean, fill: Int) {
+            v.setTextColor(if (on) RadioState.WHITE else ink(0xDD))
+            v.background = GradientDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                if (on) setColor(fill) else setStroke(dp(2), ink(0x88))
+            }
+            v.isSelected = on
+        }
+        paint(pushSide, !o.open, RadioState.TALK_BUTTON)
+        paint(openSide, o.open, OPEN_RED)
+        val band = o.band()
+        openBand.text = band ?: ""
+        openBand.visibility = if (band != null) View.VISIBLE else View.GONE
+        openBand.background = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            setColor(if (o.showing) OPEN_RED else PAUSED_GREY)
+            setStroke(dp(2), RadioState.WHITE) // shows on TALKING's red too
+        }
+        val words = o.button
+        // Waiting in the Line (#694, #727, #728): the button reads IN LINE, with "Tap to leave",
+        // held or let go, at PUSH or OPEN.
+        val inLine = radio.inLine
+        talk.text = if (inLine) inLineWords() else words ?: "HOLD TO TALK"
+        talk.contentDescription = when {
+            inLine -> "In line. Tap to leave"
+            words == null -> "Hold to talk"
+            words == OpenSwitch.HOLD_TO_PAUSE -> "Hold for 3 seconds to pause"
+            else -> "Hold for 3 seconds to carry on"
+        }
+        // The 3 s hold, filling (#728): no sound until the pause or the carry on.
+        holdFill.level = (o.fill(SystemClock.elapsedRealtime()) * 10_000).toInt()
+    }
+
+    /** The talk button in the Line: IN LINE, and under it, smaller, "Tap to leave". */
+    private fun inLineWords(): CharSequence = SpannableStringBuilder(TakingTurns.IN_LINE).apply {
+        val from = length
+        append("\n").append(TakingTurns.TAP_TO_LEAVE)
+        setSpan(RelativeSizeSpan(0.5f), from, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    /** The field, the countdown and Send, as the text and the Channel are now. */
+    private fun showNoteBox() {
+        val may = radio.mayWrite
+        val text = noteField.text.toString()
+        noteField.isEnabled = may
+        noteField.alpha = if (may) 1f else 0.5f
+        noteSend.isEnabled = may && NoteOutbox.maySend(text)
+        noteSend.alpha = if (noteSend.isEnabled) 1f else 0.5f
+        val left = NoteOutbox.countdown(text)
+        noteLeft.text = left ?: ""
+        noteLeft.contentDescription = left?.let { "$it characters left" }
+        noteLeft.visibility = if (left != null) View.VISIBLE else View.GONE
+        noteLeft.setTextColor(ink())
+        noteField.setTextColor(ink())
+        noteField.setHintTextColor(ink(0xAA))
     }
 
     /**
@@ -523,13 +734,19 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val signedIn = radio.signedIn
         AlertDialog.Builder(this)
             .apply {
-                if (signedIn == null) setTitle("Channels")
-                else setCustomTitle(TextView(context).apply {
-                    // While signed in, the Radio's settings say who and where (#435).
-                    text = SpannableStringBuilder("Channels\n").apply {
+                setCustomTitle(TextView(context).apply {
+                    text = SpannableStringBuilder("Channels").apply {
                         setSpan(RelativeSizeSpan(1.3f), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        append(SignIn.signedInLine(signedIn))
+                        // While signed in, the Radio's settings say who and where (#435).
+                        if (signedIn != null) append("\n").append(SignIn.signedInLine(signedIn))
+                        // The Channel's Taking turns, read only (#694, docs/client-behaviour.md "Settings").
+                        radio.client?.turns?.let { t ->
+                            append("\n").append(t.settingsLine)
+                            val from = length
+                            append("\n").append(TakingTurns.SETTINGS_NOTE)
+                            setSpan(RelativeSizeSpan(0.85f), from, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
                     }
                     textSize = 15f
                     setPadding(dp(24), dp(20), dp(24), dp(8))
@@ -561,7 +778,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val settingsOnly = prefs.getBoolean(ASKED_MIC, false) && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
         AlertDialog.Builder(this)
             .setTitle("Talking needs the microphone")
-            .setMessage("So the others on the Channel can hear you. Pop's Radio listens only while you hold the button." +
+            .setMessage("So the others on the Channel can hear you. Pop's Radio listens only while you hold the button, or while it's OPEN on the screen." +
                 if (settingsOnly) "\n\nTurn on the microphone for Pop's Radio in its settings." else "")
             .setPositiveButton(if (settingsOnly) "Open settings" else "Continue") { _, _ ->
                 if (settingsOnly) {
@@ -607,12 +824,20 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val changed = state != shown
         val inkChanged = shown?.ink != state.ink
         shown = state
-        word.text = state.word
+        // The Turn's countdown (#693): from 10 s left, the seconds beside TALKING, as large.
+        val left = if (state == RadioState.TALKING) radio.ownCountdown() else null
+        word.text = if (left != null) "${state.word} $left" else state.word
+        word.contentDescription = if (left != null) "${state.word}, $left seconds left" else null
         if (pairingScroll.visibility != View.VISIBLE) frame.setBackgroundColor(state.colour)
         root.setBackgroundColor(state.colour)
-        val who = if (state.namesTalker) radio.talkerName else null
+        // LISTENING and WAIT name the Talker; READY says who else is open (#654).
+        val who = if (state.namesTalker) radio.talkerLine else if (state == RadioState.READY) radio.whosOn.openLine() else null
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
+        // The Line (#694): this Radio's place, "Next: Bob, Cat", or the Talker's "Bob is waiting".
+        val line = radio.lineLine
+        lineText.text = line ?: ""
+        lineText.visibility = if (line != null) View.VISIBLE else View.GONE
         val channel = radio.channel
         channelName.text = if (channel.isEmpty()) "" else "#$channel ▾"
         channelName.contentDescription = if (channel.isEmpty()) null else "Channel $channel. Tap for your Channels"
@@ -624,11 +849,14 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             state == RadioState.NOT_CONNECTED -> setNote("Press again once connected")
             changed -> setNote(null)
         }
-        // A Turn keeps the screen on, as the R1 stays bright while busy.
-        if (state in PhoneRadio.BUSY) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // A Turn keeps the screen on, as the R1 stays bright while busy; so does being open,
+        // since leaving the screen closes it (#656).
+        if (state in PhoneRadio.BUSY || radio.open.showing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (inkChanged) inkText()
         showMode()
+        showNoteBox()
+        showOpen()
     }
 
     /** A line under the state, such as "Nana ended (released)", until the state changes. */
@@ -643,6 +871,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     private fun inkText() {
         word.setTextColor(ink())
         talkerLine.setTextColor(ink())
+        lineText.setTextColor(ink())
         modeLine.setTextColor(ink())
         channelName.setTextColor(ink())
         whoIsOn.setTextColor(ink(0xDD))
@@ -656,7 +885,9 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val private = c?.mode?.private ?: false
         modeChip.alpha = if (c?.connected == true) 1f else 0.5f
         if (chipShows != private) drawChip(private)
-        val banner = c?.mode?.banner(SystemClock.elapsedRealtime())
+        val now = SystemClock.elapsedRealtime()
+        // Private's banner, else "Taking turns is now Line up" (#694), else "Pop opened the Channel", each for 5 s (#654).
+        val banner = c?.mode?.banner(now) ?: c?.turns?.notice(now) ?: radio.whosOn.openNotice(now)
         modeLine.text = banner ?: ""
         modeLine.visibility = if (banner != null) View.VISIBLE else View.GONE
     }
@@ -684,8 +915,37 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         drawnOn = LocalDate.now()
         lineShows = radio.steadyLine()
         lineShows?.let { transcriptRows.addView(steadyRow(it)) }
+        val outbox = radio.outbox
+        outbox.forEach { transcriptRows.addView(pendingRow(it)) }
         radio.transcripts.items.forEachIndexed { i, t -> transcriptRows.addView(transcriptRow(t, newest = i == 0)) }
-        transcriptScroll.visibility = if (radio.transcripts.items.isEmpty() && lineShows == null) View.GONE else View.VISIBLE
+        val empty = radio.transcripts.items.isEmpty() && lineShows == null && outbox.isEmpty()
+        transcriptScroll.visibility = if (empty) View.GONE else View.VISIBLE
+    }
+
+    /**
+     * A Note written here and not yet come back (#607): "✎ Pop: On my way  Sending…", greyed.
+     * With no receipt after 5 s, "Not sent · tap to send again", and a tap sends it again.
+     */
+    private fun pendingRow(p: NoteOutbox.Pending) = TextView(this).apply {
+        val sending = p.state == NoteOutbox.State.SENDING
+        text = SpannableStringBuilder().apply {
+            val byline = "${Transcript.NOTE_MARK} ${radio.known[radio.you] ?: "You"}"
+            append("$byline: ${p.text}")
+            setSpan(StyleSpan(Typeface.BOLD), 0, byline.length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append("  ")
+            val from = length
+            append(if (sending) "Sending…" else "Not sent · tap to send again")
+            setSpan(RelativeSizeSpan(0.8f), from, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(StyleSpan(Typeface.ITALIC), from, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        textSize = 16f
+        setTextColor(ink(if (sending) 0x88 else 0xCC))
+        setPadding(0, dp(4), dp(8), dp(6))
+        if (!sending) {
+            minHeight = dp(48) // a thumb-sized target
+            contentDescription = "Not sent: ${p.text}. Tap to send again"
+            setOnClickListener { radio.resendNote(p.id) }
+        }
     }
 
     /** The closed or paused line: plain, in the older Transcripts' ink, with no colour of its own. */
@@ -697,7 +957,10 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         setPadding(0, dp(4), dp(8), 0)
     }
 
-    /** One Transcript as "7:51 **Pop:** Dinner's at six", the time small and faint; the newest larger and brighter. */
+    /**
+     * One Transcript as "7:51 **Pop:** Dinner's at six", or a Note as "7:52 **✎ Bob:** On my way"
+     * (#606), the time small and faint; the newest larger and brighter. The words are plain text.
+     */
     private fun transcriptRow(t: Transcript, newest: Boolean) = TextView(this).apply {
         text = SpannableStringBuilder().apply {
             t.at?.let { at ->
@@ -708,7 +971,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             }
             val from = length
             append(t.line(radio.known))
-            setSpan(StyleSpan(Typeface.BOLD), from, from + t.name(radio.known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(StyleSpan(Typeface.BOLD), from, from + t.byline(radio.known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         textSize = if (newest) 20f else 16f
         setTextColor(if (newest) ink() else ink(0xCC))
@@ -730,6 +993,12 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         const val ASKED_MIC = "asked_mic"
         const val ASKED_NOTIFY = "asked_notify"
         val PAIRING_COLOUR = 0xFF222222.toInt()
+        /** The OPEN band and the switch at OPEN: the red light (RFC 0012). */
+        val OPEN_RED = 0xFFD50000.toInt()
+        /** The band while paused: the light out. */
+        val PAUSED_GREY = 0xFF616161.toInt()
+        /** The 3 s hold's fill over the talk button (#728): white, half see-through. */
+        val HOLD_FILL = 0x80FFFFFF.toInt()
         /** The Custom Tabs protocol's session extra: present, even null, opens the page as a Custom Tab. */
         const val CUSTOM_TAB_SESSION = "android.support.customtabs.extra.SESSION"
         const val TAG = PhoneRadio.TAG

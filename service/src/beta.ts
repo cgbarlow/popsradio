@@ -61,8 +61,22 @@
 //                                     place of "application"; a `suspended` or `restored` entry
 //                                     has "account" (#343). A `joined` entry (#336), by
 //                                     `applicant`, has "account" too: the Account they started
+//                                     An `access synced` entry (#490), by `service`, has "added" and
+//                                     "removed" (emails) in place of "application", for 30 days;
+//                                     then neither (src/clock.ts FORGET_DAYS)
 //   PUT  /beta/accounts/<id>/quota    {"minutes"}: sets an Account's daily quota of transcribed
 //                                     minutes (#342; see src/quota.ts)
+//   GET  /beta/access                 {"on", "emails", "last", "retry", "wanted", "warning",
+//                                     "largest"}: the Access group's sync (#490,
+//                                     src/access-group.ts). "on" is false with no token or
+//                                     ids; "emails" how many the group took at the last good sync;
+//                                     "last" {"at", "ok", "error"} or null for none yet; "retry"
+//                                     when the next try is, after a failure, or null. "wanted"
+//                                     how many emails the group should hold now; "warning" true
+//                                     past 800 of its 1,000 (#573), when the Stewards are also
+//                                     emailed once a day; "largest" then the 5 Accounts with the
+//                                     most, [{"account", "emails"}, …], most first, else []. Past
+//                                     1,000 the sync fails and "last" says so
 //
 // The Accounts view (#343, ADR 0002): every Account's usage counts, and nothing else of it.
 //
@@ -96,7 +110,7 @@
 // "expires", "state"}: one use, 7 days, to start a new Account as its Owner; "state" is
 // pending, used or expired. Its link, /portal/?invite=<token>, is in the answer that makes
 // or resends it and in its email, and nowhere else: the directory keeps only the token's
-// SHA-256. "emailed" is false when the outbox couldn't send it (until #329, always), and
+// SHA-256. "emailed" is false when the outbox didn't send it (src/outbox.ts), and
 // the Beta area shows the link to copy. Opening and accepting the link are admin.ts's.
 //
 // A Summary is {"id", "made", "status", "changed", "name", "email", "country", "city",
@@ -109,6 +123,7 @@
 // only, by its id or as `first`: any other Account is 404 to it, as one that doesn't exist.
 
 import { identify, hasTestToken } from "./identity.ts";
+import { notFromSite } from "./from-site.ts";
 import { allowedOrigin } from "./transcribe.ts";
 import { directory, registerOf } from "./which-account.ts";
 import { closeChannels } from "./admin.ts";
@@ -117,8 +132,9 @@ import type { Usage } from "./account.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
 import { hashOf, newId, newToken } from "./random.ts";
 import { humanCheckOf, siteKey } from "./turnstile.ts";
-import { outboxOf, type Email } from "./outbox.ts";
+import { letter, outboxOf, type Email } from "./outbox.ts";
 import type { Invite } from "./directory.ts";
+import { BETA_BODY_MOST, readCapped } from "./limits.ts";
 
 export const STATUSES = ["new", "approved", "declined", "invited", "joined", "withdrawn"] as const;
 export type Status = (typeof STATUSES)[number];
@@ -172,7 +188,8 @@ export type RecordEntry =
   | { at: string; by: string; action: ApplicationAction; application: string; account?: string }
   | { at: string; by: string; action: "set quota"; account: string; minutes: number; from: number }
   | { at: string; by: string; action: "suspended" | "restored"; account: string }
-  | { at: string; by: "service"; action: "erased"; account: string };
+  | { at: string; by: "service"; action: "erased"; account: string }
+  | { at: string; by: "service"; action: "access synced"; added?: string[]; removed?: string[] };
 
 /** A Steward's private note on an Application: who wrote it, when, and what. */
 export interface Note {
@@ -241,8 +258,8 @@ export function answers(b: Record<string, unknown> | null): Answers | Bad {
   };
 }
 
-function cors(request: Request): Record<string, string> {
-  const origin = allowedOrigin(request.headers.get("Origin"));
+function cors(request: Request, env: Env): Record<string, string> {
+  const origin = allowedOrigin(request.headers.get("Origin"), env);
   return origin
     ? {
         "Access-Control-Allow-Origin": origin,
@@ -257,18 +274,32 @@ function cors(request: Request): Record<string, string> {
 const json = (body: object | null, status = 200, headers: Record<string, string> = {}) =>
   new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { "Content-Type": "application/json" }), ...headers } });
 
-async function body(request: Request): Promise<Record<string, unknown> | null> {
+/** A body over BETA_BODY_MOST, which is never read past it (src/limits.ts). */
+const TOO_BIG = Symbol("too big");
+
+/** The request's JSON object; null for none or not JSON; TOO_BIG over the limit. */
+async function readBody(request: Request): Promise<Record<string, unknown> | null | typeof TOO_BIG> {
+  const bytes = await readCapped(request, BETA_BODY_MOST);
+  if (bytes === null) return TOO_BIG;
   try {
-    const b = await request.json();
+    const b: unknown = JSON.parse(new TextDecoder().decode(bytes));
     return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
   } catch {
     return null;
   }
 }
 
+/** The request's JSON object, or null, as for a body that isn't one. */
+async function body(request: Request): Promise<Record<string, unknown> | null> {
+  const b = await readBody(request);
+  return b === TOO_BIG ? null : b;
+}
+
+const tooBig = (h: Record<string, string>) => json({ error: `The form is over ${BETA_BODY_MOST} bytes` }, 413, h);
+
 /** /beta/…: the public side, which the site's beta page calls. */
 export async function betaPublic(request: Request, env: Env, url: URL): Promise<Response> {
-  const h = cors(request);
+  const h = cors(request, env);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
   switch (url.pathname) {
     case "/beta/turnstile":
@@ -287,7 +318,8 @@ export async function betaPublic(request: Request, env: Env, url: URL): Promise<
  * then kept. Each refusal keeps nothing of the applicant's.
  */
 async function apply(request: Request, env: Env, h: Record<string, string>): Promise<Response> {
-  const b = await body(request);
+  const b = await readBody(request);
+  if (b === TOO_BIG) return tooBig(h);
   const got = answers(b);
   if ("error" in got) return json(got, 400, h);
   const token = b?.turnstile;
@@ -317,7 +349,8 @@ const WITHDRAW_REFUSED = {
  * erased 90 days later. A wrong token, or one used already, changes nothing.
  */
 async function withdraw(request: Request, env: Env, h: Record<string, string>): Promise<Response> {
-  const b = await body(request);
+  const b = await readBody(request);
+  if (b === TOO_BIG) return tooBig(h);
   if (typeof b?.token !== "string" || b.token.length === 0 || b.token.length > 100) return json({ error: "Give token: the one in your withdraw link" }, 400, h);
   const done = await directory(env).withdraw(await hashOf(b.token), now(env));
   if (done !== "done") return json({ error: WITHDRAW_REFUSED[done][1] }, WITHDRAW_REFUSED[done][0], h);
@@ -357,6 +390,8 @@ export const STEWARD_ROUTES: readonly StewardRoute[] = [
   { method: "GET", path: /^\/accounts$/, run: listAccounts },
   { method: "POST", path: /^\/accounts\/([^/]+)\/suspend$/, run: (c, m) => suspend(c, m, true) },
   { method: "POST", path: /^\/accounts\/([^/]+)\/restore$/, run: (c, m) => suspend(c, m, false) },
+  // The Access group's sync (#490), for the Portal to show (#491).
+  { method: "GET", path: /^\/access$/, run: async (c) => json(await directory(c.env).accessStatus()) },
 ];
 
 const NO_APPLICATION = () => json({ error: "No such Application" }, 404);
@@ -411,6 +446,9 @@ export async function stewardApi(request: Request, env: Env, url: URL): Promise<
   } else {
     const who = await identify(request, env);
     if (who.kind !== "steward") return notFound();
+    // A change comes only from the site's own pages, or a script, as JSON (src/from-site.ts).
+    const notOurs = notFromSite(request, env);
+    if (notOurs) return json({ error: notOurs[1] }, notOurs[0]);
     by = who.who;
   }
   const path = url.pathname.replace(/^\/(portal\/api|admin)\/beta/, "");
@@ -512,30 +550,22 @@ const shown = ({ id, email, role, by, made, expires, state }: Invite) => ({ id, 
 
 /** The applicant's email: what the Invite is, what comes next, and its link. */
 function inviteEmail(name: string, email: string, link: string): Email {
-  return {
-    to: email,
-    subject: "You're invited to the Pop's Radio beta",
-    text: [
-      `Hello ${name},`,
-      "",
-      "Thanks for applying to the Pop's Radio beta. You're invited to start your own Account, as its Owner:",
-      "you'll add its Channels and Radios, and bring your people in.",
-      "",
-      `Open this link and sign in as ${email}. It works once, within ${INVITE_DAYS} days:`,
-      link,
-      "",
-      "If you'd rather not, ignore this email: nothing happens.",
-    ].join("\n"),
-  };
+  return letter(email, "You're invited to the Pop's Radio beta", [
+    `Hello ${name},`,
+    "Thanks for applying to the Pop's Radio beta. You're invited to start your own Account, as its Owner: you'll add its Channels and Radios, and bring your people in.",
+    `Open this link and sign in as ${email}. It works once, within ${INVITE_DAYS} days:`,
+    { link },
+    "If you'd rather not, ignore this email: nothing happens.",
+  ]);
 }
 
 /**
  * Emails the Invite's link to the applicant through the outbox, and answers with it, so
- * the Beta area can show it to copy. An outbox that fails outright is one that didn't send.
+ * the Beta area can show it to copy when it didn't go.
  */
 async function emailInvite(c: StewardCtx, a: Application, i: Invite, token: string, status: number): Promise<Response> {
   const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
-  const emailed = await outboxOf(c.env).send(inviteEmail(a.name, i.email, link)).catch(() => false);
+  const emailed = await outboxOf(c.env).send(inviteEmail(a.name, i.email, link));
   return json({ ...shown(i), link, emailed }, status);
 }
 

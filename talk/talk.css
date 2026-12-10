@@ -27,20 +27,30 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #radio {
   display: grid; flex: 1; gap: 0.8rem; align-content: start;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "strip" "face" "members" "log" "talk";
-  grid-template-rows: auto auto auto 1fr auto;
+  grid-template-areas: "strip" "band" "face" "members" "log" "note" "talk";
+  grid-template-rows: auto auto auto auto 1fr auto auto;
 }
 #strip { grid-area: strip; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; font-size: 0.9rem; }
 #where { flex: 1; min-width: 0; opacity: 0.8; overflow-wrap: anywhere; }
-#strip .chip, #change { min-height: 44px; min-width: 44px; }
+#strip .chip, #change, #gear { min-height: 44px; min-width: 44px; }
+#gear { display: inline-flex; align-items: center; justify-content: center; padding: 0; background: none; border: 0; border-radius: 0.45rem; color: #fff; opacity: 0.8; cursor: pointer; }
+#gear svg { width: 1.6rem; height: 1.6rem; fill: currentColor; }
+#gear:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#gear[hidden], #change[hidden] { display: none; }
 #change { font: inherit; background: none; border: 0; color: #fff; opacity: 0.8; text-decoration: underline; cursor: pointer; padding: 0 0.25rem; }
 #face {
   grid-area: face; min-height: 10rem; border-radius: 1.2rem; background: var(--connecting);
   display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0.75rem;
 }
+/* The Turn's countdown (#691): the Talker's seconds left, large, beside TALKING. */
+#word-row { display: flex; align-items: baseline; justify-content: center; gap: 0.6em; }
+#count { font-size: 4.5rem; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+#count[hidden] { display: none; }
 #word { font-size: 3rem; font-weight: 800; letter-spacing: 0.02em; line-height: 1.1; }
 #who { font-size: 2.2rem; font-weight: 700; min-height: 1.2em; }
 #detail { opacity: 0.85; min-height: 1.3em; }
+/* Nothing to say under the state word (READY, CONNECTING): no empty lines under it, so the word sits in the middle (#595). */
+#who:empty, #detail:empty { display: none; }
 #face[data-state="NOT CONNECTED"] { background: var(--not-connected); }
 #face[data-state="READY"] { background: var(--ready); }
 #face[data-state="…"] { background: var(--asking); }
@@ -56,14 +66,41 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #members li { background: #333; border-radius: 99rem; padding: 0.25rem 0.75rem; }
 #members li.you { outline: 2px solid #e86a1c; }
 #members li.talking { background: var(--listening); }
+/* Open (RFC 0012): red, as an open Radio's light and band are. */
+#members li.open { box-shadow: inset 0 0 0 2px #e53935; }
 
+#talk-row { grid-area: talk; position: sticky; bottom: 1rem; box-shadow: 0 0 0 1rem #1c1c1c; display: flex; gap: 0.6rem; background: #1c1c1c; }
 #talk {
-  grid-area: talk; position: sticky; bottom: 1rem; box-shadow: 0 0 0 1rem #1c1c1c;
+  flex: 1;
   font: inherit; font-size: 1.6rem; font-weight: 800; min-height: 7rem; border: 0; border-radius: 1.2rem;
   background: #e86a1c; color: #fff; cursor: pointer;
   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 #talk.down { background: #b94f0f; transform: scale(0.98); }
+/* The 3 s hold at OPEN (#726, RFC 0014): a white bar fills along the button's foot over the 3 s,
+   --fill being how far (0 to 1, set by talk.js from the hold), with no sound. */
+#talk { position: relative; overflow: hidden; }
+#talk.holding::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 0.7rem; background: #fff;
+  transform-origin: left; transform: scaleX(var(--fill, 0));
+}
+/* In the Line (#725): "Tap to leave" beneath IN LINE. */
+#talk small { display: block; font-size: 1rem; font-weight: 600; opacity: 0.9; }
+/* The PUSH / OPEN switch (#653): two words, the one it's at lit; OPEN lit red. */
+#open-switch {
+  font: inherit; font-weight: 800; display: flex; flex-direction: column; justify-content: center; gap: 0.3rem;
+  min-width: 5.5rem; padding: 0.4rem; border: 2px solid #555; border-radius: 1.2rem; background: #2a2a2a; color: #fff; cursor: pointer;
+}
+#open-switch span { border-radius: 0.7rem; padding: 0.55rem 0.4rem; opacity: 0.55; }
+#open-switch[aria-checked="false"] .push { background: #4a4a4a; opacity: 1; }
+#open-switch[aria-checked="true"] { border-color: #e53935; }
+#open-switch[aria-checked="true"] .open { background: #c62828; opacity: 1; }
+#open-switch:disabled { cursor: default; opacity: 0.5; }
+#open-switch:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+/* Open (RFC 0012, #653): the red band, with the Channel's name, while open; never while paused. */
+#open-band { grid-area: band; margin: 0; padding: 0.7rem 1rem; border-radius: 0.8rem; background: #c62828; color: #fff; font-weight: 800; font-size: 1.3rem; letter-spacing: 0.04em; text-align: center; }
+#open-band[hidden] { display: none; }
+#face[data-state="PAUSED"] { background: var(--ready); }
 /* The Private control (#136), as the R1's chip: "Private: off" quiet, an outline and an open
    padlock; "Private: on" filled purple with a closed padlock. The longer words sit invisibly
    under the shown ones, so the chip is the same width both ways and the strip doesn't jump. */
@@ -82,6 +119,26 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 .chip:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #mode { flex-basis: 100%; margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-height: 1.6rem; }
 #mode[hidden] { display: none; }
+#mode > span:empty { display: none; } /* a flip's line or an open notice (#651), whichever is up */
+/* Settings (#614): a panel over the Channel, behind the gear, open until closed. */
+#settings {
+  width: min(28rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow-y: auto;
+  border: 1px solid #444; border-radius: 1rem; padding: 1.25rem; background: #242424; color: #fff;
+}
+#settings::backdrop { background: rgb(0 0 0 / 0.6); }
+#settings h2 { margin: 0 0 0.75rem; color: #e86a1c; }
+#settings > p { margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+#settings-where { font-size: 1.1rem; font-weight: 600; }
+#settings button.quiet { font: inherit; font-weight: 600; padding: 0.25rem 0; min-height: 44px; border: 0; background: none; color: inherit; text-decoration: underline; cursor: pointer; }
+#settings button.quiet[hidden] { display: none; }
+#settings .small { text-align: left; }
+#turns-portal { color: inherit; }
+#settings-close { width: 100%; font: inherit; font-weight: 700; font-size: 1.1rem; min-height: 44px; padding: 0.6rem; border: 0; border-radius: 0.8rem; background: #e86a1c; color: #fff; cursor: pointer; }
+/* Notifications (#482): a paired Radio's one notify setting, in settings. */
+#notify-box { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
+#notify-box[hidden] { display: none; }
+#notify { font: inherit; min-height: 44px; padding: 0 0.5rem; margin-left: 0.25rem; border-radius: 0.45rem; border: 1px solid #555; background: #2a2a2a; color: #fff; }
+#notify-note:empty { display: none; }
 /* The Transcript log: newest first and large, older ones smaller. */
 #transcripts { grid-area: log; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
 #transcripts:empty::before { content: "Transcripts show here"; opacity: 0.5; font-size: 0.9rem; }
@@ -90,6 +147,9 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #transcripts .head { display: flex; justify-content: space-between; gap: 0.5rem; font-size: 0.85rem; }
 #transcripts .who { font-weight: 700; color: #8fd694; }
 #transcripts li.you .who { color: #f0a46e; }
+/* A Note (#604): typed words, the pencil before the name, set apart from spoken ones. */
+#transcripts li.note { border-left: 3px solid #8fb8d6; }
+#transcripts li.note .said { font-style: italic; }
 #transcripts .at { opacity: 0.6; white-space: nowrap; }
 #transcripts .said { font-size: 1rem; overflow-wrap: anywhere; }
 #transcripts li:first-child .said, #transcripts li.steady + li .said { font-size: 1.25rem; }
@@ -97,17 +157,39 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #transcripts li.steady { background: none; padding: 0.25rem 0.75rem; opacity: 0.7; font-size: 0.9rem; }
 /* The end of the list while older ones may remain: scrolling to it loads them. */
 #transcripts #older { background: none; min-height: 1.5rem; padding: 0; font-size: 0.85rem; opacity: 0.6; text-align: center; }
+/* A Note written here, not yet come back (#605): greyed, "Sending…"; then "Not sent", a tap sends it again. */
+#transcripts li.pending { opacity: 0.55; }
+#transcripts li.pending.not-sent { opacity: 0.85; cursor: pointer; }
+#transcripts .state { font-size: 0.85rem; font-style: italic; opacity: 0.9; }
+#transcripts li.not-sent .state { color: #f0a46e; }
+#transcripts .resend { font: inherit; background: none; border: 0; padding: 0; color: inherit; cursor: pointer; text-decoration: underline; min-height: 44px; }
+
+/* Writing a Note (#605): one line under the Transcripts, above the talk button, which it sticks to. */
+#note-box {
+  grid-area: note; position: sticky; bottom: 8.8rem; z-index: 1; box-shadow: 0 0 0 0.4rem #1c1c1c; background: #1c1c1c;
+  display: flex; align-items: center; gap: 0.5rem;
+}
+#note { flex: 1; min-width: 0; font: inherit; min-height: 44px; padding: 0 0.75rem; border-radius: 0.5rem; border: 1px solid #555; background: #2a2a2a; color: #fff; }
+#note:disabled, #note-send:disabled { opacity: 0.5; }
+#note-left { font-size: 0.85rem; opacity: 0.8; font-variant-numeric: tabular-nums; }
+#note-left.over { color: #ff8a80; opacity: 1; }
+#note-left:empty { display: none; }
+#note-send { font: inherit; font-weight: 700; min-height: 44px; min-width: 44px; padding: 0 1rem; border: 0; border-radius: 0.5rem; background: #8fb8d6; color: #1c1c1c; cursor: pointer; }
+#note-send:disabled { cursor: default; }
+/* A label a screen reader reads, kept off the screen: the placeholder says it there. */
+.hidden-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Wide screens: the radio on the left, the Transcript log at full height on the right. */
 @media (min-width: 56rem) {
   main:has(#radio:not([hidden])) { max-width: 72rem; height: 100dvh; }
   #radio {
     grid-template-columns: minmax(0, 32rem) minmax(0, 1fr); column-gap: 1.5rem;
-    grid-template-areas: "strip log" "face log" "members log" ". log" "talk log";
-    grid-template-rows: auto auto auto 1fr auto; min-height: 0;
+    grid-template-areas: "strip log" "band log" "face log" "members log" ". log" "talk note";
+    grid-template-rows: auto auto auto auto 1fr auto; min-height: 0;
   }
   #transcripts { overflow-y: auto; min-height: 0; }
-  #talk { position: static; box-shadow: none; }
+  #note-box { position: static; box-shadow: none; align-self: end; }
+  #talk-row { position: static; box-shadow: none; }
 }
 /* The pairing screen (#284): the Pairing code large, in two groups of three, and its QR code. */
 #pairing { display: flex; flex-direction: column; align-items: center; gap: 0.9rem; margin-top: 2rem; text-align: center; }
@@ -123,6 +205,11 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 .small a { color: inherit; }
 
 /* Signing in (#324): beneath the Pairing code, a second way in, quieter than the code. */
+/* From a Channel's link (#503): who it's for, then the sign-in, then the Pairing code. */
+#for-channel { font-size: 1.3rem; font-weight: 700; margin: 0; overflow-wrap: anywhere; order: -3; }
+#pairing.from-link > h1 { order: -4; }
+#pairing.from-link #sign-in-box { order: -2; margin-top: 0; padding-top: 0; border-top: 0; padding-bottom: 1rem; border-bottom: 1px solid #333; }
+#for-channel[hidden] { display: none; }
 #sign-in-box { align-self: stretch; display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.5rem; padding-top: 1rem; border-top: 1px solid #333; text-align: left; }
 #sign-in-box .or { margin: 0; font-weight: 700; text-align: center; }
 #sign-in-box label { display: flex; flex-direction: column; gap: 0.3rem; font-weight: 600; font-size: 0.9rem; }
@@ -136,7 +223,7 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #accounts button { width: 100%; text-align: left; overflow-wrap: anywhere; }
 /* Signed in with no Channels. */
 #empty { display: flex; flex-direction: column; gap: 0.9rem; margin-top: 2rem; }
-#empty[hidden], #signed-in[hidden] { display: none; }
+#empty[hidden], #signed-in[hidden], #log-out-line[hidden] { display: none; }
 #empty h1 { margin: 0; color: #e86a1c; }
 #empty .ask { font-size: 1.3rem; font-weight: 700; margin: 0; overflow-wrap: anywhere; }
 /* Sign out: a plain link-like button, in the settings and on the empty screen. */

@@ -34,6 +34,12 @@ class ChannelClient(
     private val events: Events,
     private val source: FrameSource,
     private val sink: FrameSink,
+    /**
+     * Ask for the Channel's kept Turn from its start on the first join (`replay=1`, docs/protocol.md
+     * "Hearing a Turn from Its Start"), as when the R1's line for a Turn elsewhere is tapped (#507).
+     * A rejoin after a drop doesn't ask again, so nothing is heard twice.
+     */
+    private var replay: Boolean = false,
 ) {
     interface Events {
         fun onConnecting()
@@ -48,8 +54,16 @@ class ChannelClient(
         fun onEnd(who: Int, reason: String)
         /** The words of someone's Turn, our own included (`transcript`, #99). */
         fun onTranscript(t: Transcript)
-        /** The Channel's recent Transcripts, oldest first, straight after each `joined` (`transcripts`, #120). */
+        /** The Channel's recent Transcripts and Notes, oldest first, straight after each `joined` (`transcripts`, #120, #606). */
         fun onTranscripts(list: List<Transcript>)
+        /**
+         * A Member's Note, our own included (`note`, docs/protocol.md "Notes", #606), as a
+         * [Transcript] with [Transcript.note]. The phone shows it; the R1 does in #608, and till
+         * then ignores it live, as it would an unknown message.
+         */
+        fun onNote(n: Transcript) {}
+        /** The Notes we've written ([notes]) changed: one went, came back, or is now "Not sent" (#607). */
+        fun onOutbox() {}
         /** Someone flipped the Channel's Transcribe / Private switch (#124); [mode] has the new mode. */
         fun onPrivate(f: ChannelMode.Flip)
         /** The Account's Transcripts were paused, or resumed early (#371); [paused] has it now. */
@@ -66,10 +80,83 @@ class ChannelClient(
          * Transcript. Check again in [retryMs], never sooner. The join's and the close's stop the client.
          */
         fun onAccountClosed(retryMs: Long, why: String)
+        /**
+         * A Turn on another of the Radio's Channels (`elsewhere`, RFC 0009, #507). Only the R1 shows
+         * it; any other Radio ignores it, as it would an unknown message.
+         */
+        fun onElsewhere(m: JSONObject) {}
+        /**
+         * A Member went open, or stopped being open (`open`, RFC 0012, #654), this Radio included.
+         * Who was open at the join is [joinedOpen], read in [onJoined]. Feed both to [WhosOn].
+         */
+        fun onOpen(who: Int, on: Boolean) {}
+        /**
+         * `granted` for a Turn whose capture had already stopped (#656): its Pre-roll and `end`
+         * went at once, so it isn't live. An open Radio's machine still needs to hear it.
+         */
+        fun onGrantedSpent() {}
+        /**
+         * The Line changed (`line`, #694, RFC 0013; `joined`'s is in [turns] by [onJoined]): for "Next:
+         * Bob, Cat", "Bob is waiting" and this Radio's place. [lined] is what it means for this
+         * Radio's press: [TurnSender.Lined.JOINED] the first time its id is in it (the in-line
+         * tone, one soft tick, never the busy tone), [TurnSender.Lined.LEFT] when it is out with
+         * no answer (WAIT, silently, until let go), else null.
+         */
+        fun onLine(lined: TurnSender.Lined?) {}
+        /**
+         * Your turn from the Line (`granted` with `within`, #727, RFC 0014): two chirps, and
+         * TALKING. [live]: the button was held, so it talks at once, as [onGranted]. Otherwise
+         * "Your turn: hold to talk" with [TakingTurns.window]'s seconds, and a press talks.
+         */
+        fun onYourTurn(live: Boolean) {}
+        /**
+         * The turn from the Line was missed (#727): no press in the window, or a grant from a
+         * service with no `within` while let go. [TakingTurns.missedLine] shows for 5 s, with no sound.
+         */
+        fun onMissedTurn() {}
+        /** The Channel's Taking turns changed (`turns`): [turns] has it, and its [TakingTurns.notice] shows for 5 s, silently. */
+        fun onTakingTurns() {}
     }
+
+    /**
+     * The Members the last `joined` listed as open (RFC 0012), for [Events.onJoined] to pass to
+     * [WhosOn.joined]; [Events.onOpen] says what changes after. Main thread only.
+     */
+    var joinedOpen: Set<Int> = emptySet()
+        private set
 
     /** The Channel's Transcribe / Private mode, from `joined` and `private` (#124). Main thread only. */
     val mode = ChannelMode()
+
+    /**
+     * The Turn's countdown (#693, RFC 0013), from `limit` in `joined`, `granted` and `talking`,
+     * by [SystemClock.elapsedRealtime]: read it in the Events those bring, and in a tick at its
+     * [TurnCountdown.nextChange]. Cleared on `end` and off the Channel. Main thread only.
+     */
+    val countdown = TurnCountdown()
+
+    /**
+     * The Channel's Taking turns and its Line (#694, RFC 0013), from `joined`, `turns` and `line`,
+     * and who holds the Floor. Cleared off the Channel. Main thread only.
+     */
+    val turns = TakingTurns()
+
+    /**
+     * Whether this Radio shows the Line, so may wait in it (#694): a press on a Line up Channel
+     * sends `floor` with `line:true`, and one while another holds the Floor waits ([inLine]).
+     * Off, a press is as it was, as RFC 0013 asks of a Radio that doesn't show the Line yet.
+     * Main thread only.
+     */
+    var waitsInLine = false
+
+    /** Waiting in the Line, held or let go: LISTENING with its place, the button reading IN LINE, "Tap to leave". */
+    val inLine get() = turn.state == TurnSender.State.IN_LINE
+
+    /** Granted from the Line, the button up (#727): TALKING with "Your turn: hold to talk", until a press. */
+    val yourTurn get() = turn.state == TurnSender.State.YOUR_TURN
+
+    /** In the Line and next, for the network thread's `end`: its roger beep is left out (#694). */
+    @Volatile private var nextInLine = false
 
     /** Whether the Account's Transcripts are paused, from `paused` and /transcribe's 429 (#371). Main thread only. */
     val paused = TranscriptsPaused()
@@ -91,7 +178,11 @@ class ChannelClient(
     // What TurnSender sends passes through [own] on its way out, which keeps our Turn for
     // its Transcript (#99) and hands it to [transcribe] when the Turn ends.
     private val own = OwnTurnCollector(object : TurnSender.Out {
-        override fun floor() { framesSent = 0; mode.turnStarted(); Log.d(TAG, "→ floor"); send(JSONObject().put("t", "floor")) }
+        override fun floor(line: Boolean) {
+            framesSent = 0; mode.turnStarted()
+            Log.d(TAG, if (line) "→ floor, line" else "→ floor")
+            send(JSONObject().put("t", "floor").apply { if (line) put("line", true) })
+        }
         override fun end() { Log.d(TAG, "→ end, after $framesSent Frames"); send(JSONObject().put("t", "end")) }
         override fun frame(bytes: ByteArray, pcm: ByteArray) { framesSent++; socket?.send(bytes.toByteString()) }
     }) { transcribe(it) }
@@ -169,21 +260,122 @@ class ChannelClient(
         socket = null
     }
 
-    /** Talk button down: start the source (Pre-roll) and ask for the Floor. */
-    fun talkDown() {
+    /**
+     * Talk button down: start the source (Pre-roll) and ask for the Floor. With [waitsInLine], on
+     * a Line up Channel (#694) the `floor` has `line:true`, and while another Member holds the
+     * Floor nothing is captured: it waits in the Line ([inLine]). An [open] Turn (RFC 0012) never
+     * waits in the Line: its `floor` has no `line`, and is `denied` as before.
+     */
+    fun talkDown(open: Boolean = false) {
         if (!connected) return
-        turn.down()
+        val line = waitsInLine && !open && turns.lineUp
+        val was = turn.state
+        if (line && turns.othersFloor) turn.waitInLine() else turn.down(line)
+        when {
+            was == TurnSender.State.IN_LINE && turn.state == TurnSender.State.IDLE -> Log.i(TAG, "Leaving the Line")
+            turn.state == TurnSender.State.IN_LINE && was == TurnSender.State.IDLE -> Log.i(TAG, "Waiting in the Line")
+            // Your turn (#727): a press within the window talks from now.
+            was == TurnSender.State.YOUR_TURN -> {
+                Log.i(TAG, "Your turn: talking")
+                main.removeCallbacks(windowPassed)
+                main.removeCallbacks(frameTick)
+                main.postDelayed(frameTick, FrameHeader.FRAME_MS)
+            }
+        }
+        lineChanged()
     }
 
-    /** Talk button up: the rest of the Turn's audio goes, then `end`. */
+    /** Talk button up: the rest of the Turn's audio goes, then `end`. In the Line, it stays there (#727). */
     fun talkUp() {
         turn.up()
+        lineChanged()
+    }
+
+    /** The your-turn window passed by this Radio's clock with no press (#727): missed, with nothing sent. */
+    private val windowPassed = Runnable {
+        if (turn.windowPassed()) {
+            Log.i(TAG, "Missed our turn from the Line: no press in the window")
+            turns.missed(SystemClock.elapsedRealtime())
+            events.onMissedTurn()
+        }
+    }
+
+    /**
+     * An open Radio's tap on a Line up Channel while another talks (#728, RFC 0014): `floor` with
+     * `line:true`, nothing captured, and let go, so its turn from the Line waits for its voice.
+     */
+    fun openLineUp() {
+        if (!connected) return
+        if (turn.tapInLine()) Log.i(TAG, "Waiting in the Line (open)")
+        else Log.w(TAG, "Open tap: not lined up, the last Turn is still settling")
+        lineChanged()
+    }
+
+    /** An open Radio leaves the Line, or gives up its turn from it (#728): `end`, quietly. */
+    fun openLeaveLine() {
+        if (turn.leave()) {
+            Log.i(TAG, "Leaving the Line (open)")
+            main.removeCallbacks(windowPassed)
+        }
+        lineChanged()
+    }
+
+    private fun lineChanged() { nextInLine = turn.next }
+
+    /**
+     * An open Turn given up before its answer (#656): its Pre-roll is thrown away, and a
+     * `granted` that comes anyway sends only `end`.
+     */
+    fun talkAbandon() {
+        turn.abandon()
     }
 
     /** The Transcribe / Private switch (#124): ask for [private]. The mode changes when the service's `private` comes back. */
     fun setPrivate(private: Boolean) {
         Log.i(TAG, "→ private $private")
         send(JSONObject().put("t", "private").put("on", private))
+    }
+
+    /**
+     * Open mode (RFC 0012, #658): `{"t":"open","on":on}`. Only for a control the person with the
+     * Radio worked, or a pause: the service's own `open` back, through [Events.onOpen], is the receipt.
+     */
+    fun setOpen(on: Boolean) {
+        Log.i(TAG, "→ open $on")
+        send(JSONObject().put("t", "open").put("on", on))
+    }
+
+    /** The Notes written on this Channel and not yet come back (#607). Main thread only. */
+    val notes = NoteOutbox()
+
+    /**
+     * Writes a Note (#607, docs/protocol.md "Notes"): made one line, and sent as
+     * `{"t":"note","text":...}` unless 20 have gone in the last minute. Null, and nothing sent,
+     * if it isn't 1 to 500 characters. It waits in [notes] for its receipt.
+     */
+    fun sendNote(raw: String): NoteOutbox.Pending? = notes.write(raw, SystemClock.elapsedRealtime())?.also { went(it) }
+
+    /** A tap on a "Not sent" Note: it goes again. */
+    fun resendNote(id: Int) { notes.resend(id, SystemClock.elapsedRealtime())?.let { went(it) } }
+
+    private fun went(p: NoteOutbox.Pending) {
+        if (p.state == NoteOutbox.State.SENDING) {
+            Log.i(TAG, "→ note, ${p.text.length} characters")
+            send(JSONObject().put("t", "note").put("text", p.text))
+        } else Log.i(TAG, "Not sending a Note: 20 in the last minute")
+        watchNotes()
+        events.onOutbox()
+    }
+
+    /** Wakes when the next sending Note is due, to call it "Not sent". */
+    private val notesDue = Runnable {
+        if (notes.due(SystemClock.elapsedRealtime())) events.onOutbox()
+        watchNotes()
+    }
+
+    private fun watchNotes() {
+        main.removeCallbacks(notesDue)
+        notes.nextDue(SystemClock.elapsedRealtime())?.let { main.postDelayed(notesDue, it) }
     }
 
     /** While sending: every 20 ms, send what the source has ready. */
@@ -200,7 +392,8 @@ class ChannelClient(
         events.onConnecting()
         // Signed afresh for every try: a new nonce, by the service's clock as last seen.
         // TEMPORARY(hack day): the shared test token, inside the signed query.
-        val url = link.joinUrl(ref, token)
+        val url = link.joinUrl(ref, token, replay)
+        replay = false // the first join only
         // RFC 0001: offer overline.v1. OkHttp sends the header but doesn't check the answer, so onOpen does.
         val request = Request.Builder().url(url).header(Subprotocol.HEADER, Subprotocol.OFFER).build()
         socket = http.newWebSocket(request, Listener())
@@ -210,10 +403,12 @@ class ChannelClient(
         turn.reset()
         own.reset()
         sink.stop()
-        main.removeCallbacks(frameTick)
+        main.removeCallbacks(frameTick); main.removeCallbacks(windowPassed)
         main.removeCallbacks(ping); main.removeCallbacks(pongMissed) // the old socket's, so they can't touch the next
         socket = null
         you = 0
+        countdown.clear()
+        turns.clear(); nextInLine = false
         Log.i(TAG, "Disconnected: $why")
         events.onDisconnected(why)
         if (!running) return
@@ -266,16 +461,25 @@ class ChannelClient(
             // The sink hears about Turns here, on the network thread, in order with the Frames.
             when (m.optString("t")) {
                 "talking" -> Members.who(m)?.let(sink::talking) // without a `who`, handle ignores it too
-                "end" -> Members.who(m)?.let(sink::ended)
+                // Next in the Line (#694): `granted` follows, so no roger beep over the chirp.
+                "end" -> Members.who(m)?.let { if (nextInLine) sink.endedForLine(it) else sink.ended(it) }
+                "joined" -> replayLeft = 0
+                // A kept Turn that has already ended gets no `end`: its last kept Frame is the end (docs/protocol.md "replay").
+                "replay" -> if (m.has("ended")) Members.who(m)?.let { replayLeft = m.optInt("frames"); replayWho = it }
             }
             main.post { if (webSocket === socket) handle(m) }
         }
+
+        /** The kept Frames still to come of a replayed Turn that has ended, and its Talker. Network thread only. */
+        private var replayLeft = 0
+        private var replayWho = 0
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
             if (webSocket !== socket) return
             val frame = bytes.toByteArray()
             val header = FrameHeader.read(frame) ?: return
             sink.frame(header, frame.copyOfRange(FrameHeader.BYTES, frame.size))
+            if (replayLeft > 0 && --replayLeft == 0) sink.ended(replayWho)
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -334,6 +538,8 @@ class ChannelClient(
 
     private fun handle(m: JSONObject) {
         if (m.optString("t") != "pong") Log.d(TAG, "← $m")
+        countdown.read(m, SystemClock.elapsedRealtime()) // before the Events, so they see it
+        val turnsChange = turns.read(m, SystemClock.elapsedRealtime())
         when (m.optString("t")) {
             "pong" -> main.removeCallbacks(pongMissed)
             "joined" -> {
@@ -354,24 +560,55 @@ class ChannelClient(
                 if (members.size < listed) Log.w(TAG, "joined: read ${members.size} Members from $listed entries; the others aren't {id, name} or repeat an id")
                 mode.joined(ChannelMode.fromJoined(m))
                 paused.joined() // if the Account is still paused, a `paused` follows `transcripts`
+                joinedOpen = Members.joinedOpen(m)
                 events.onJoined(you, members, Members.talking(m))
+                if (turns.lineUp) Log.i(TAG, "Taking turns: Line up" + if (turns.line.isEmpty()) "" else ", ${turns.line.size} in the Line")
             }
             "member" -> Members.member(m)?.let { events.onMember(it.id, it.name, it.present) }
                 ?: ignored(m, "without an integer id, a string name and a boolean present")
-            "granted" -> if (turn.granted()) {
-                main.removeCallbacks(frameTick)
-                main.postDelayed(frameTick, FrameHeader.FRAME_MS)
-                events.onGranted()
+            "granted" -> {
+                val within = turns.yourTurn
+                val grant = turn.granted(within)
+                lineChanged()
+                when (grant) {
+                    TurnSender.Grant.LIVE, TurnSender.Grant.LIVE_FROM_LINE -> {
+                        main.removeCallbacks(frameTick)
+                        main.postDelayed(frameTick, FrameHeader.FRAME_MS)
+                        if (grant == TurnSender.Grant.LIVE_FROM_LINE) {
+                            Log.i(TAG, "Your turn from the Line, held: talking")
+                            events.onYourTurn(live = true)
+                        } else events.onGranted()
+                    }
+                    TurnSender.Grant.YOUR_TURN -> {
+                        Log.i(TAG, "Your turn from the Line: ${turns.window(SystemClock.elapsedRealtime())} s to press")
+                        main.removeCallbacks(windowPassed)
+                        turns.windowLeft(SystemClock.elapsedRealtime())?.let { main.postDelayed(windowPassed, it) }
+                        events.onYourTurn(live = false)
+                    }
+                    TurnSender.Grant.MISSED -> {
+                        Log.i(TAG, "Granted from the Line with no `within`, let go: gave it up")
+                        turns.missed(SystemClock.elapsedRealtime())
+                        events.onMissedTurn()
+                    }
+                    TurnSender.Grant.SPENT -> events.onGrantedSpent()
+                }
             }
             "denied" -> {
                 val who = Members.who(m) ?: return ignored(m, "without an integer who")
+                if (inLine) Log.i(TAG, "Denied in the Line")
                 turn.denied()
+                lineChanged()
                 Log.d(TAG, "denied: $framesSent Frames sent, the Pre-roll thrown away")
                 events.onDenied(who)
             }
             "talking" -> events.onTalking(Members.who(m) ?: return ignored(m, "without an integer who"))
             "transcript" -> Transcript.from(m)?.let { events.onTranscript(it) }
             "transcripts" -> Transcript.list(m)?.let { events.onTranscripts(it) }
+            "note" -> Transcript.note(m)?.let {
+                // Our own, with the same words, is the receipt of one we wrote (#607).
+                if (notes.receipt(it, you)) { watchNotes(); events.onOutbox() }
+                events.onNote(it)
+            }
             "private" -> ChannelMode.Flip.from(m)?.let {
                 mode.flipped(it, SystemClock.elapsedRealtime())
                 Log.i(TAG, it.line)
@@ -383,13 +620,40 @@ class ChannelClient(
                 events.onPaused()
             }
             "channels" -> events.onListChanged("the Channel list changed") // RFC 0004: fetch it again
+            "line" -> if (turnsChange != null) {
+                val lined = turn.line(turns.place())
+                lineChanged()
+                when (lined) {
+                    TurnSender.Lined.JOINED -> Log.i(TAG, "In the Line: ${turns.placeLine()}")
+                    TurnSender.Lined.LEFT -> Log.i(TAG, "Out of the Line with no answer")
+                    null -> Unit
+                }
+                events.onLine(lined)
+            } else ignored(m, "without an order array")
+            "turns" -> if (turnsChange != null) {
+                Log.i(TAG, turns.notice(SystemClock.elapsedRealtime()) ?: turns.settingsLine)
+                events.onTakingTurns()
+            }
+            "elsewhere" -> events.onElsewhere(m)
+            "replay" -> Log.i(TAG, "Replay: ${m.optInt("frames")} kept Frames" + if (m.has("name")) " of ${m.optString("name")}'s Turn" else "")
+            "open" -> Members.open(m)?.let {
+                Log.i(TAG, "Member ${it.who} is ${if (it.on) "open" else "not open"}")
+                events.onOpen(it.who, it.on)
+            } ?: ignored(m, "without an integer who and a boolean on")
+            // Any reason, `yield` (RFC 0012) included, reaches onEnd as it is.
             "end" -> {
-                val who = Members.who(m) ?: return ignored(m, "without an integer who")
+                val (who, reason) = Members.end(m) ?: return ignored(m, "without an integer who")
                 if (who == you) {
-                    turn.endedByService()
+                    main.removeCallbacks(windowPassed)
+                    if (turn.endedByService()) {
+                        // No Frame in the window (#727): out of the Line, with no sound.
+                        Log.i(TAG, "Missed our turn from the Line: ended with $reason")
+                        turns.missed(SystemClock.elapsedRealtime())
+                        events.onMissedTurn()
+                    }
                     own.ended() // ended by the service; after our own `end` nothing is left
                 }
-                events.onEnd(who, m.optString("reason"))
+                events.onEnd(who, reason)
             }
             else -> Unit // unknown types are ignored, so later versions can add them
         }

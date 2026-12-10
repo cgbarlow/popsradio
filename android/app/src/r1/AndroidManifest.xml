@@ -24,6 +24,12 @@
             android:name=".RadioService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <!-- The test settings (#557): only adb shell, which holds DUMP, can reach it; apps can't.
+             No intent filter, so it's reached only by name. -->
+        <receiver
+            android:name=".AdbSettingsReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
         <!-- The R1's home screen: big buttons for our radio and Zello. -->
         <activity
             android:name=".HomeActivity"

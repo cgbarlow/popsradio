@@ -5,7 +5,9 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=415-move";
+import { regionText } from "./region.js?v=689-turns";
+// Radio and Channel names go in the words as {name}, for the page to draw in a <bdi> (#559).
+import { named, nameList } from "../talk/talk-names.js?v=689-turns";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -21,6 +23,7 @@ const ME = "/portal/api/me"; // a Person's own view: My Channels, and signing th
 const QUOTA = "/portal/api/quota"; // today's use of the daily quota of transcribed minutes (#342)
 const DELETION = "/portal/api/account/deletion"; // deleting the Account, and cancelling that (#345)
 const REGION = "/portal/api/region"; // the Account's region, where its new Channels are made (#344)
+const SIGN_IN = "/portal/api/sign-in"; // whether the Account's people can sign in yet (#491)
 const NAME_RE = /^[a-z0-9-]{1,32}$/;
 
 /** What the Admin is told when Access's sign-in has run out. */
@@ -42,7 +45,8 @@ export class PortalError extends Error {
  */
 export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account = () => null) {
   async function call(method, path = "", body, base = API) {
-    const headers = body === undefined ? {} : { "Content-Type": "application/json" };
+    // Every change says JSON, with a body or without: the service takes a change no other way.
+    const headers = method === "GET" ? {} : { "Content-Type": "application/json" };
     const named = base === ACCOUNTS || base === ACCEPT || base === OPEN ? null : account();
     if (named) headers[ACCOUNT_HEADER] = named;
     let res;
@@ -72,6 +76,7 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     create: (name, region) => call("POST", "", { name, ...(region && { region }) }), // in the Account's region unless one is chosen (#414)
     rename: (ref, name) => call("PATCH", `/${ref}`, { name }),
     archive: (ref, archived) => call("PATCH", `/${ref}`, { archived }),
+    setTurns: (ref, turns) => call("PATCH", `/${ref}`, { turns }), // Taking turns, "break-in" or "line-up" (#689)
     move: (ref, region) => call("PUT", `/${ref}/region`, { region }), // to another region (#415)
     reorder: async (refs) => (await call("PUT", "/order", { refs })).list,
     remove: (ref) => call("DELETE", `/${ref}`),
@@ -111,6 +116,9 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     // The Account's region (#344): an Owner or Admin sees it; only an Owner changes it.
     region: async () => (await call("GET", "", undefined, REGION)).region,
     setRegion: (region) => call("PUT", "", { region }, REGION),
+    // Whether the Account's people can sign in yet (#491): {on, failed, waiting}; and an Owner's "Try again".
+    signIn: () => call("GET", "", undefined, SIGN_IN),
+    retrySignIn: () => call("POST", "/retry", undefined, SIGN_IN),
   };
 }
 
@@ -171,6 +179,22 @@ export function quotaText(q, now = new Date()) {
   const time = `${h % 12 || 12}:${String(t.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
   const tomorrow = t.toDateString() !== now.toDateString() ? " tomorrow" : "";
   return `Transcripts paused until ${time}${tomorrow}: ${Math.min(used, q.minutes)} of ${minutesText(q.minutes)} used`;
+}
+
+// Log out (#633): Cloudflare Access's own logout, on the Portal's host. It clears the
+// Access session (its CF_Authorization cookie), then goes back to the Portal, which asks
+// for sign-in again. It signs out no Radio and changes nothing in the Account.
+export const LOGOUT = "/cdn-cgi/access/logout";
+
+/** Where Log out goes: Access's logout, then back to the Portal at `origin`. */
+export function logoutHref(origin) {
+  return `${LOGOUT}?returnTo=${encodeURIComponent(`${origin}/portal/`)}`;
+}
+
+/** The header's signed-in part: who, and Log out; null when no Person is signed in. */
+export function signedInHeader(who, origin) {
+  if (!who || who.startsWith("service:")) return null;
+  return { who, text: "Log out", href: logoutHref(origin) };
 }
 
 // The Account switcher (#337): GET /portal/api/accounts gives {who, list}, each
@@ -244,6 +268,33 @@ export function inviteMadeText(inv) {
   return inv.emailed
     ? `Emailed an Invite to ${inv.email}. It works once, within 7 days. You can copy its link too:`
     : `Email isn't set up yet, so copy this link and send it to ${inv.email} yourself. It works once, within 7 days, and only for them:`;
+}
+
+// Whether each person can sign in yet (#491). Bringing someone in puts their email in the
+// Access group the service keeps (#490), a few seconds later; until then Access won't send
+// them a PIN. GET /portal/api/sign-in says whose emails the group hasn't taken yet.
+
+/** A Person's or an Invite's sign-in, as a badge: null while the sync is off or not known, or for a script. */
+export function signInState(email, status) {
+  if (!status?.on || !email.includes("@") || email.startsWith("service:")) return null;
+  return status.waiting.includes(email.toLowerCase()) ? { key: "waiting", text: "Setting up sign-in…" } : { key: "ready", text: "Can sign in" };
+}
+
+/** After a failed sync that someone here waits on: what to say, and whether to offer "Try again" (an Owner's). Null otherwise. */
+export function signInTrouble(status, role) {
+  if (!status?.on || !status.failed || status.waiting.length === 0) return null;
+  const owner = role === "owner";
+  return { text: `Setting up sign-in hasn't worked yet. It tries again by itself, or ${owner ? "you" : "an Owner"} can try now.`, retry: owner };
+}
+
+/** Whether anyone is still waiting, so the People tab looks again in a while. */
+export function stillSettingUp(status) {
+  return Boolean(status?.on && status.waiting.length > 0);
+}
+
+/** What the Owner or Admin is told once they've added someone: where and how they sign in. */
+export function addedText(email, portal, emailed) {
+  return `Added ${email}. They sign in at ${portal} with a one-time PIN sent to that email, once the list says they can. ${emailed ? "We've emailed them to say so." : "We couldn't email them, so tell them yourself."}`;
 }
 
 /** When an Invite runs out, plainly: "Expires today", "Expires tomorrow", "Expires in 6 days". */
@@ -340,7 +391,7 @@ export function myRadiosNote(radios) {
 
 /** The words of the sign-out confirm. */
 export function signOutWarning(name) {
-  return `Sign out ${name}? It comes off every Channel and goes back to its pairing screen. To use it again, pair it again with a new code.`;
+  return named`Sign out ${name}? It comes off every Channel and goes back to its pairing screen. To use it again, pair it again with a new code.`;
 }
 
 /** What the Admin typed, as a Channel name: names are lower case, so a capital never fails one. */
@@ -358,9 +409,9 @@ export function nameProblem(name) {
   return `A Channel name can't have ${bad}. Use a-z, 0-9 and -.`;
 }
 
-/** The Channel's talk.html link. It grants nothing: it only fills in the Channel name. */
+/** The Channel's talk.html link, with the Portal's mark (#522): it grants nothing, it only fills in the Channel name. */
 export function talkLink(name) {
-  return `https://popsradio.chrisbarlow.nz/talk.html?channel=${encodeURIComponent(name)}`;
+  return `https://popsradio.chrisbarlow.nz/talk.html?channel=${encodeURIComponent(name)}&from=portal`;
 }
 
 /** The Channels in order, live ones apart from archived ones. */
@@ -386,7 +437,40 @@ export function moved(list, ref, step) {
 
 /** The words of the delete confirm: what goes, for good. */
 export function deleteWarning(name) {
-  return `Delete ${name}? The Channel and all its Transcripts go for good. This can't be undone.`;
+  return named`Delete ${name}? The Channel and all its Transcripts go for good. This can't be undone.`;
+}
+
+// Taking turns (#689, RFC 0013): how a Channel's Floor is shared when two want it. An
+// Owner or Admin picks it on the Channel's card; anyone else sees it read only.
+
+const TURNS = [
+  { value: "break-in", text: "Break in", note: "Pressing the button cuts into hands-free talk." },
+  { value: "line-up", text: "Line up", note: "Pressing the button waits its turn." },
+];
+
+/** A Channel's Taking turns as the service gives it, or Break in, the default, for none or one this page doesn't know. */
+const turnsOf = (turns) => TURNS.find((t) => t.value === turns) ?? TURNS[0];
+
+/** The two choices, each with its line, the Channel's own checked. */
+export function turnsChoices(turns) {
+  const chosen = turnsOf(turns).value;
+  return TURNS.map((t) => ({ ...t, checked: t.value === chosen }));
+}
+
+/** "Break in" or "Line up". */
+export function turnsText(turns) {
+  return turnsOf(turns).text;
+}
+
+/** Taking turns read only, with what it does. */
+export function turnsLine(turns) {
+  const t = turnsOf(turns);
+  return `Taking turns: ${t.text}. ${t.note}`;
+}
+
+/** What saving it says, as parts with the Channel's name. */
+export function turnsSetText(name, turns) {
+  return [...named`Set ${name}`, `'s Taking turns to ${turnsText(turns)}. Its Radios show it at once.`];
 }
 
 // The recent changes (#253): GET /portal/api/changes gives entries newest first, each
@@ -405,7 +489,6 @@ export function moreLimit(limit, got) {
 const ROLE_GIVEN = { owner: " an Owner", admin: " an Admin" };
 
 /** A list of Channel names, as parts: a, b, c. */
-const nameList = (names) => names.flatMap((n, i) => (i ? [", ", { name: n }] : [{ name: n }]));
 
 /**
  * What the Admin did, as words, Channel names ({name}), Persons ({person}) and Radio
@@ -469,6 +552,8 @@ export function changeParts(e) {
       return ["created ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
     case "renamed":
       return ["renamed ", { name: e.from }, " to ", name];
+    case "turns changed": // Taking turns (#689), by an Owner or Admin
+      return ["set ", name, `'s Taking turns to ${turnsText(e.turns)}`];
     case "reordered": {
       if (!e.order?.length) return ["put the Channels in a new order"];
       return ["put the Channels in the order ", ...nameList(e.order)];
@@ -582,7 +667,7 @@ export function agoText(iso, now = new Date()) {
 
 /** What a live code belongs to, in words: a new Radio, or a paired one left with no Channels. */
 export function foundText(found, now = new Date()) {
-  if (found.name) return `This is ${found.name}, which has no Channels now. Tick its Channels to put it back.`;
+  if (found.name) return named`This is ${found.name}, which has no Channels now. Tick its Channels to put it back.`;
   return `A new ${found.model ?? "Radio"}, registered ${agoText(found.registered, now)}.`;
 }
 
@@ -593,12 +678,48 @@ export function tickedInOrder(list, ticked) {
 
 /** A Radio's Channels, as words. */
 export function radioChannelsText(radio) {
-  return radio.channels.length ? radio.channels.map((c) => c.name).join(", ") : "No Channels. It shows its pairing screen.";
+  return radio.channels.length ? nameList(radio.channels.map((c) => c.name)) : "No Channels. It shows its pairing screen.";
 }
 
 /** The words of the remove confirm. */
 export function removeWarning(name) {
-  return `Remove ${name}? It comes off every Channel and goes back to its pairing screen. Its key is refused from now on, so it has to be paired again with a new code. This can't be undone.`;
+  return named`Remove ${name}? It comes off every Channel and goes back to its pairing screen. Its key is refused from now on, so it has to be paired again with a new code. This can't be undone.`;
+}
+
+// More on a Radio's card (#595), so one browser Radio can be told from another: what it is
+// (a browser Radio's `model` is coarse, "Chrome on Android", and never its User-Agent), when
+// it was added, and, opened, who it follows and the Channels it is on now.
+
+/** The Channels the Radio is on now, by name, from each Channel's Members; null when they aren't known. */
+export function onNow(radio, members) {
+  if (!members) return null;
+  return radio.channels.filter((c) => members.get(c.ref)?.some((m) => m.ref === radio.ref && m.on)).map((c) => c.name);
+}
+
+/** What kind of Radio it is, in words. A browser that paired before it said which is plain "browser". */
+export function kindText(model) {
+  if (model == null) return "Not given";
+  if (model === "browser") return "A web browser. Which one wasn't kept when it paired";
+  return model;
+}
+
+/** A Radio opened: [term, words] rows. "On now" only when `on` (onNow's answer) is known. */
+export function radioFacts(radio, { on = null, now = new Date() } = {}) {
+  const facts = [
+    ["What it is", kindText(radio.model)],
+    ["Added", `${whenText(radio.addedAt, now)}, by ${adminText(radio.addedBy)}`],
+    ["Follows", radio.person ?? "No one: it has its own Channels"],
+  ];
+  if (on) facts.push(["On now", on.length ? nameList(on) : "Not on a Channel now"]);
+  return facts;
+}
+
+/**
+ * The small toggle on a Radio's Added line that opens radioFacts (#626): its words, its
+ * aria-label (every card has one, so it names the Radio) and its aria-expanded.
+ */
+export function moreToggle(open, name) {
+  return { text: open ? "Less" : "More", label: `More about ${name}`, expanded: String(open) };
 }
 
 // An Admin's changes to a paired Radio (#280): its Channels and its name, and a Channel's
@@ -643,8 +764,7 @@ export function linkChoices(people, radio) {
 /** The words of the link confirm. */
 export function linkConfirmText(radioName, who, extra) {
   const names = extra.map((c) => c.name);
-  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
-  return `Linking ${radioName} gives ${who} ${list} too, and every Radio linked to them follows. Give them ${names.length > 1 ? "these Channels" : "this Channel"}?`;
+  return [...named`Linking ${radioName} gives `, `${who} `, ...nameList(names, " and "), ` too, and every Radio linked to them follows. Give them ${names.length > 1 ? "these Channels" : "this Channel"}?`];
 }
 
 /** A Channel's Members in words: how many, and how many are on it now. */
@@ -655,6 +775,34 @@ export function membersText(members) {
   if (n === 1) return on ? "1 Radio, on it now." : "1 Radio, not on it now.";
   const now = on === 0 ? "none" : on === n ? (n === 2 ? "both" : "all") : String(on);
   return `${n} Radios, ${now} on it now.`;
+}
+
+/**
+ * A Member's presence on its row (#650): "on now", with "OPEN" beside it while the Radio is
+ * open on the Channel (RFC 0012), as the Radios show it. Only shown: the Portal can't open or close one.
+ */
+export function presenceParts(member) {
+  if (!member.on) return ["not on now"];
+  return member.open === true ? ["on now", "OPEN"] : ["on now"];
+}
+
+// Each Member carries `last` (#636): when it last took a Turn or sent a Note on the Channel,
+// in ms, or null if it never has.
+
+/** A Channel's Members by when each last used it, newest first; the never-used after, by name. */
+export function membersByLast(members) {
+  const used = (m) => (typeof m.last === "number" ? m.last : null);
+  return [...members].sort((a, b) => {
+    const [x, y] = [used(a), used(b)];
+    if (x !== null && y !== null) return y - x;
+    if (x !== null || y !== null) return x === null ? 1 : -1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/** A Member's last use in words: "last used Today, 3:33 pm", or "never used". */
+export function lastUsedText(member, now = new Date()) {
+  return typeof member.last === "number" ? `last used ${whenText(member.last, now)}` : "never used";
 }
 
 /** What the Channels editor says, given the Channels ticked: none takes the Radio to its pairing screen. */

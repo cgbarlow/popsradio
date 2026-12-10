@@ -24,6 +24,9 @@ const { Directory } = await import("../src/directory.ts");
 const worker = (await import("../src/index.ts")).default;
 
 export const TOKEN = "the-test-token";
+/** The service's sender, as the EMAIL_FROM var gives it, and stand-ins for the MAILJET_API_KEY and MAILJET_SECRET_KEY secrets (#496). */
+export const SENDER = "popsradio@example.com";
+export const MAILJET_KEYS = { MAILJET_API_KEY: "mj-test-key", MAILJET_SECRET_KEY: "mj-test-secret" };
 const TEAM = "team.cloudflareaccess.com";
 const AUD = "aud-of-the-portal-app";
 
@@ -84,11 +87,30 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     return stores.get(id);
   };
   const registers = new Map();
-  /** When each object's alarm is set for (#332: the directory's, for erasing Applications). */
-  const alarms = { directory: null };
+  /** When each object's alarm is set for (#332: the directory's, for erasing Applications; each Account's, by its id, for forgetting emails in its record of changes). */
+  const alarms = { directory: null, accounts: new Map() };
   let dir = null;
-  /** The outbox's recording stand-in (#338): every email the service would send, in order. */
-  const outbox = { sent: [], up: true, send: async (email) => (outbox.up ? (outbox.sent.push(email), true) : false) };
+  /**
+   * The recording stand-in for Mailjet's Send API (#338, #496): every email the outbox
+   * sent, in order, as {from, to, subject, text, html}, and each request as Mailjet got it
+   * in `requests`. While not `up`, it answers 201 with the message's Status "error", as
+   * Mailjet does for a message it won't send. `fetch` may be replaced, say to throw as a
+   * network failure does.
+   */
+  const outbox = {
+    sent: [],
+    requests: [],
+    up: true,
+    async fetch(url, init) {
+      const body = JSON.parse(init.body);
+      outbox.requests.push({ url, method: init.method, headers: init.headers, body });
+      if (!outbox.up) return Response.json({ Messages: [{ Status: "error", Errors: [{ ErrorCode: "send-0008", StatusCode: 403 }] }] }, { status: 201 });
+      for (const m of body.Messages) {
+        outbox.sent.push({ from: m.From.Email, to: m.To[0].Email, subject: m.Subject, text: m.TextPart, html: m.HTMLPart });
+      }
+      return Response.json({ Messages: body.Messages.map((m) => ({ Status: "success", To: [{ Email: m.To[0].Email, MessageUUID: "u", MessageID: 1 }] })) }, { status: 201 });
+    },
+  };
   /**
    * The stand-in clock for Invites (#338): `clock.ahead` ms past the real time, or `clock.at`
    * when set, for a quota's day (#342). Access tokens keep the real time.
@@ -98,7 +120,9 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
   const turnstile = { up: true, seen: [], verify: async (token, ip) => (turnstile.seen.push([token, ip]), turnstile.up ? token === "good" : null) };
   const env = {
     TURNSTILE: turnstile,
-    OUTBOX: outbox,
+    MAILJET: (url, init) => outbox.fetch(url, init),
+    ...MAILJET_KEYS,
+    EMAIL_FROM: SENDER,
     CLOCK: () => clock.at ?? Date.now() + clock.ahead,
     ACCESS_AUD: AUD,
     SIGN_IN_AUD,
@@ -117,7 +141,7 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
         assert.equal(typeof id, "string", "a register is reached by its Account's id");
         // The location hint each object was first got with (#336): only the first get() places it.
         if (!hints.has(id)) hints.set(id, options?.locationHint ?? null);
-        if (!registers.has(id)) registers.set(id, new Account({ storage: { sql: sql(id) } }, env));
+        if (!registers.has(id)) registers.set(id, new Account({ storage: { sql: sql(id), setAlarm: async (at) => void alarms.accounts.set(id, at) } }, env));
         return registers.get(id);
       },
     },
@@ -132,24 +156,34 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
         suspend: async (on) => void channelCalls.push(["suspend", object, on]),
         fetch: async (request) => (channelCalls.push(["join", object, new URL(request.url).searchParams.get("name")]), new Response(`joined ${object}`)),
         transcripts: async (before) => (transcripts.get(object) ?? []).filter((t) => t.at < before),
+        turn: async (id) => (channelCalls.push(["turn", object, id]), null),
         isPrivate: async () => false,
         channels: async (radios) => (channelCalls.push(["channels", object, radios]), 0),
         transcript: async (who, spurt, text) => (channelCalls.push(["transcript", object, who, spurt, text]), "sent"),
         setArchived: async (archived) => void channelCalls.push(["setArchived", object, archived]),
         erase: async () => (channelCalls.push(["erase", object]), void transcripts.delete(object)),
         radiosOn: async () => [],
+        radiosOpen: async () => [],
+        lastUsed: async () => ({}),
         closeRadio: async (radio) => (channelCalls.push(["closeRadio", object, radio]), 0),
         suspend: async (closed) => void channelCalls.push(["suspend", object, closed]),
       }),
     },
   };
 
-  /** The Worker's answer to `path`, as the test token, a Person (`as` an email) or a service token (`as` `service:<id>`). */
-  async function call(path, { method = "GET", body, rawBody, as, token, headers = {}, cf } = {}) {
+  /**
+   * The Worker's answer to `path`, as the test token, a Person (`as` an email) or a service token (`as` `service:<id>`).
+   * Sent to `host`, localhost unless given, as under `wrangler dev`: this world has the dev-only switches on (#572).
+   */
+  async function call(path, { method = "GET", body, rawBody, as, token, headers = {}, cf, host = "https://localhost" } = {}) {
     const h = { ...headers };
     if (as) h["Cf-Access-Jwt-Assertion"] = await accessToken(as.startsWith("service:") ? { common_name: as.slice(8) } : { email: as });
     if (body !== undefined) h["Content-Type"] = "application/json";
-    const url = new URL(`https://pops-api.chrisbarlow.nz${path}`);
+    // A change through the Portal says it's JSON, body or not, as the Portal does; a test
+    // that means to send none gives "Content-Type": undefined.
+    if (as && !["GET", "HEAD", "OPTIONS"].includes(method) && !("Content-Type" in headers)) h["Content-Type"] = "application/json";
+    for (const k of Object.keys(h)) if (h[k] === undefined) delete h[k];
+    const url = new URL(`${host}${path}`);
     if (token) url.searchParams.set("token", token);
     const sent = rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined);
     const request = new Request(url, { method, headers: h, ...(sent !== undefined && { body: sent }), ...(sent instanceof ReadableStream && { duplex: "half" }) });
@@ -194,6 +228,11 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
       sql("directory").exec("INSERT OR IGNORE INTO accounts (id, created) VALUES (?, 0)", account);
       sql("directory").exec("INSERT INTO persons (who, account, role) VALUES (?, ?, ?)", who.toLowerCase(), account, role);
     },
+    /**
+     * Evicts Account `id`'s object, as the runtime does to an idle one (#591): its next
+     * call gets a new instance over the same storage, with nothing kept in memory.
+     */
+    evict: (id) => void registers.delete(id),
     /** A fresh service over the same storage, as after a deploy. */
     restart: (more = {}) => world({ ...vars, ...more }, { stores, transcripts, channelCalls, hints, made }),
   };

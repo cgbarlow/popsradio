@@ -15,6 +15,8 @@ import java.util.TreeMap
  *   Pre-roll burst at the start of a Turn is never skipped: it's the first word.
  * - A new `sender` or `spurt` is a new Turn. It plays after the one before drains.
  * - After `end`, the Turn plays out what's left and stops.
+ * - A Turn ended with `roger = false` (#694: this Radio is next in the Line, so its chirp
+ *   follows) finishes with [lastRoger] false, and the player leaves its roger beep out.
  */
 class Playout(private val startDelayMs: Long = 80, private val catchUpMs: Long = 200) {
 
@@ -24,6 +26,7 @@ class Playout(private val startDelayMs: Long = 80, private val catchUpMs: Long =
         var started = false
         var ended = false
         var stallDebt = 0                       // Frames of delay stalls have added
+        var roger = true                        // its roger beep plays when it finishes
     }
 
     private val turns = ArrayDeque<Turn>()
@@ -40,6 +43,9 @@ class Playout(private val startDelayMs: Long = 80, private val catchUpMs: Long =
     var turnsStarted = 0; private set
     var turnsFinished = 0; private set
 
+    /** Whether the Turn that finished last wants its roger beep. */
+    var lastRoger = true; private set
+
     @Synchronized fun frame(header: FrameHeader, audio: ByteArray, now: Long) {
         val last = turns.lastOrNull()
         val turn = if (last != null && last.sender == header.sender && last.spurt == header.spurt) last
@@ -53,8 +59,8 @@ class Playout(private val startDelayMs: Long = 80, private val catchUpMs: Long =
     }
 
     /** `end` for [who]'s Turn: play out what's here, then stop. */
-    @Synchronized fun ended(who: Int) {
-        turns.lastOrNull { it.sender == who }?.ended = true
+    @Synchronized fun ended(who: Int, roger: Boolean = true) {
+        turns.lastOrNull { it.sender == who }?.let { it.ended = true; if (!roger) it.roger = false }
     }
 
     /** The next 20 ms to play at [now], or null when there's nothing to play. */
@@ -70,7 +76,7 @@ class Playout(private val startDelayMs: Long = 80, private val catchUpMs: Long =
             turn.frames.remove(turn.next)?.let { played++; turn.next++; return it }
             if (turn.frames.isNotEmpty()) { gaps++; turn.next++; return silence() }
             if (!turn.ended) { stalls++; turn.stallDebt++; return silence() }
-            turns.removeFirst() // drained: on to the next Turn, if one is waiting
+            lastRoger = turns.removeFirst().roger // drained: on to the next Turn, if one is waiting
             turnsFinished++
         }
     }

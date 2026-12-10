@@ -3,14 +3,17 @@ import Foundation
 /// Every Member sees each Turn's words (#304; docs/protocol.md "Transcripts", "Transcripts
 /// Paused"; docs/client-behaviour.md "Transcripts", "Transcripts paused"):
 ///
-/// - **The list**, newest first: `transcripts` on joining replaces it, each `transcript` goes on
-///   top, and `loadOlder()` fetches the ones before the oldest with `GET /transcripts` until an
+/// - **The list**, newest first, Transcripts and Notes together (RFC 0011): `transcripts` on
+///   joining replaces it, each `transcript` and `note` is placed by its `at`, so the list shown
+///   live is the list got on joining again, and `loadOlder()` fetches the ones before the oldest with `GET /transcripts` until an
 ///   empty list says there are no more.
 /// - **The Talker's side:** `turnEnded(_:)` POSTs this Radio's own Turn to `/transcribe`, once,
 ///   kept alive in the background. Not if the Channel was Private at any moment from the press
 ///   (`turnStarted()`) to the end (#305), nor while the Account's Transcripts are paused.
 ///   Whatever the answer, the Turn is never sent again.
 /// - **Private:** the Channel's mode, the chip's words and the 5 s line after a flip (`mode`).
+/// - **Notes:** each new `note` from another Member is told to `onNote`, for the notice tone
+///   (docs/client-behaviour.md, "Notes"). This Radio's own comes back as its receipt and tells nothing.
 /// - **Paused:** one piece of state, paused until `pausedUntil` or not. `paused` and a 429 set
 ///   it, `paused` off and every `joined` clear it, and it clears by itself at `resumes` by the
 ///   service's clock. Turns themselves never wait for it.
@@ -20,7 +23,7 @@ import Foundation
 /// the main actor.
 @MainActor
 public final class TranscriptsController {
-    /// Newest first.
+    /// Newest first, Transcripts and Notes together.
     public private(set) var list: [Transcript] = []
     /// While there may be older Transcripts to fetch.
     public private(set) var hasOlder = true
@@ -38,7 +41,9 @@ public final class TranscriptsController {
     public var service: TranscriptsService?
     /// Called after anything above changes.
     public var onChange: (() -> Void)?
-    /// A line for the log: each Transcript heard and sent, and why one wasn't.
+    /// Another Member's Note has arrived, new to the list: play the notice tone if READY.
+    public var onNote: ((Transcript) -> Void)?
+    /// A line for the log: each Transcript and Note heard and sent, and why one wasn't.
     public var onLog: ((String) -> Void)?
     /// A request got 423 `Account closed` (#450), with its wait in seconds: show CLOSED.
     public var onAccountClosed: ((Double) -> Void)?
@@ -50,6 +55,8 @@ public final class TranscriptsController {
     /// Counts lists from the service, so a fetch from before the last one is known and thrown away.
     private var generation = 0
     private var resumeTimer: Task<Void, Never>?
+    /// This Radio's sender id on the Channel, from `joined`: its own Note plays nothing.
+    private var you: UInt16?
 
     /// - Parameters:
     ///   - now: our clock; the service's is this plus the difference from the last `Date` it sent.
@@ -69,15 +76,20 @@ public final class TranscriptsController {
         switch message {
         case .joined(let j):
             mode.joined(isPrivate: j.isPrivate)
+            you = j.you
             setPaused(nil)
         case .transcripts(let oldestFirst):
             generation += 1
             list = oldestFirst.reversed()
             hasOlder = true
         case .transcript(let t):
-            guard !list.contains(where: { Self.same($0, t) }) else { return }
-            onLog?("Transcript heard: \(t.name ?? "Someone"), spurt \(t.spurt): \(t.text)")
-            list.insert(t, at: 0)
+            guard place(t) else { return }
+            onLog?("Transcript heard: \(t.name ?? "Someone"), spurt \(t.spurt.map(String.init) ?? "none"): \(t.text)")
+        case .note(let n):
+            guard place(n) else { return }
+            let own = n.who == you
+            onLog?("Note heard: \(n.name ?? "Someone"): \(n.text)\(own ? " (our own)" : "")")
+            if !own { onNote?(n) }
         case .paused(let resumes):
             setPaused(resumes)
         case .privateMode(let on, let who, let name):
@@ -193,10 +205,21 @@ public final class TranscriptsController {
 
     // MARK: - Inside
 
-    /// The same Transcript: `at` is unique within a Channel; without one, the same Turn.
+    /// The same Transcript or Note: `at` is unique within a Channel; without one, the same Turn,
+    /// or the same words from the same Member.
     private static func same(_ a: Transcript, _ b: Transcript) -> Bool {
         if let x = a.at, let y = b.at { return x == y }
-        return a.who == b.who && a.spurt == b.spurt && a.text == b.text
+        return a.who == b.who && a.spurt == b.spurt && a.text == b.text && a.isNote == b.isNote
+    }
+
+    /// Puts a new Transcript or Note in the list by its `at`, after every newer one; one without
+    /// an `at` goes on top. False if it's already there. A Note sent while a Turn's Transcript is
+    /// still being made arrives first but sorts after it (docs/protocol.md, "Notes").
+    private func place(_ t: Transcript) -> Bool {
+        guard !list.contains(where: { Self.same($0, t) }) else { return false }
+        let i = t.at.flatMap { at in list.firstIndex { ($0.at ?? .max) < at } } ?? (t.at == nil ? 0 : list.count)
+        list.insert(t, at: i)
+        return true
     }
 
     private func serviceNow() -> Int64 {

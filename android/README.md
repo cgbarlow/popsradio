@@ -18,16 +18,25 @@ The app for the flashed Rabbit R1s. It talks to the [channel service](../service
 - **Playback** (`PlaybackSink`, `Playout`, #43). Each heard Turn plays on the **media stream**, whose volume the home screen pins on every R1, so both R1s play at the same loudness. A Turn starts 80 ms after its first Frame arrives, gaps in `seq` play as silence, and a new `sender` or `spurt` is a new Turn, played once the one before has drained. If the network stalls, it plays silence and waits for the late Frame rather than skipping it, because Frames arrive in order over one WebSocket. After `end`, it plays out what's left and stops the AudioTrack. Each Turn's counts go to logcat: `adb logcat -s PopsPlayback` gives lines like `Turn played: 150 Frames, 0 gaps, 0 stalls, 0 underruns`.
 
 - **Capture** (`MicSource`, `PreRollBuffer`, #44). The microphone sends 16 kHz mono 16-bit Frames of 320 samples (20 ms) in place of silent Frames. It opens with the radio screen, because opening it takes about 200 ms on the R1, longer than `granted` takes to arrive. Audio is kept only from button down to button up (the first kept Frame is 1 to 20 ms after the press), and anything read while the button is up is thrown away at once. The kept Frames wait in the Pre-roll buffer, up to 50 of them, until `granted`. Then they go out from `seq` 0, or are thrown away on `denied`.
-  - **The microphone source** is VOICE_COMMUNICATION, with the platform's noise suppression and gain control. It came out about 4 dB louder than MIC, with an SNR of 23 to 34 dB against MIC's 14 to 20 dB on the R1. Change it with `--es mic mic` or `--es mic voice`.
+  - **The microphone source** is VOICE_COMMUNICATION, with the platform's noise suppression and gain control. It came out about 4 dB louder than MIC, with an SNR of 23 to 34 dB against MIC's 14 to 20 dB on the R1. Change it with `--es mic mic` or `--es mic voice`, over adb (below).
   - **The microphone permission** is granted at install (`adb install -g`, in `tools/r1/install-app.sh`), so nobody taps a dialog on the R1.
   - `adb logcat -s PopsCapture PopsChannel` shows each press: when the first Frame was kept, the Frames and level, and what went out (`→ end, after 254 Frames`, or `denied: 0 Frames sent`).
+  - **Test settings come only from adb** (`AdbSettings`, #557). The microphone source, the send codec and, in a debug build, the Channel service are set with a broadcast to `AdbSettingsReceiver`, which needs `android.permission.DUMP`: `adb shell` holds it, and apps don't. They're remembered. The radio screen is exported, as the launcher's, so the same extras on an intent to it are ignored, and logged: `Ignoring --es service on an intent to the radio screen`. So no app on the R1 can point it at another Channel service or swap its microphone for a tone.
+
+    ```
+    adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver --es mic tone       # or voice, mic
+    adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver --es codec 1        # or 0
+    adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver --es service wss://example.invalid   # debug builds; default goes back
+    ```
+
+    `adb logcat -s PopsRadio` shows `Set over adb: mic tone`, or `Refused --es …` for a value it doesn't take.
   - **A test tone in place of the microphone:** `--es mic tone` sends a 440 Hz tone for as long as the button is held, so a Turn can be sent from the laptop with `tools/r1/hold-talk.sh` without recording the room. `--es mic voice` puts the microphone back. It is remembered, so put it back.
 - **Opus, codec 1** (`TurnCapture`, `FrameDecoder`, `MediaCodecOpus.kt`, #55, RFC 0002). The R1 **plays both codecs whatever it sends**, and **sends codec 0 unless switched**, so nothing sends Opus until every Radio decodes it.
   - **The send-codec switch** is a remembered setting, changed over adb with no rebuild, and takes effect from the next press:
 
     ```
-    adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es codec 1   # send Opus (codec 1)
-    adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es codec 0   # back to raw PCM (codec 0), the default
+    adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver --es codec 1   # send Opus (codec 1)
+    adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver --es codec 0   # back to raw PCM (codec 0), the default
     ```
 
     `adb logcat -s PopsChannel` says which at every join (`Sending codec 1 (Opus); playing codec 0 and codec 1`) and when it changes (`Send codec: codec 0 (raw PCM), from the next press`).
@@ -48,9 +57,10 @@ The app for the flashed Rabbit R1s. It talks to the [channel service](../service
   - **Signing** (`SignedUrl`, checked against the spec's test vector) and the requests (`RadioLink`): `POST /radio/pair`, `GET /radio/channels` with `If-None-Match`, the join by reference (`/ref/<ref>/ws`, no name: the service takes the Admin's name for the Radio) and `/transcribe` with `ref`, all signed. Every answer's `Date` sets the clock; on 401 Clock it retries once; on 410 it makes a new key; 403 or an empty list is the pairing screen; 429 waits for `Retry-After`. What it does with each answer is `ChannelPlan`. All plain Kotlin with JVM tests.
   - **The pairing screen** (`PairingScreen`): the Pairing code as `K7P 2XM`, its QR code (the service's `qr`, made on the R1), and "Ask an Admin to add this Radio". It asks `POST /radio/pair` every 5 s while the screen is on, and once an Admin has added it, fetches the list and joins the first Channel.
   - **The Channel list** is fetched at start, after a `channels` message, after a join refused with 404, after the service closes the Channel as `archived` or `deleted`, and every hour. It stays on its Channel while that's listed (showing a new name), else joins the first; an empty list is the pairing screen. A join refused with 410 (the Radio was removed) makes a new key and goes back to the pairing screen.
-  - **To test against `wrangler dev` on the laptop** (debug builds only, remembered; `default` goes back): `adb -s <ip>:5555 reverse tcp:8803 tcp:8803`, then `--es service ws://127.0.0.1:8803`. The reverse tunnel goes through adb, so the laptop's firewall needn't open the port. Add the R1 through the local admin API: `POST /admin/radios {"code","name","channels"}` with the token.
+  - **To test against `wrangler dev` on the laptop** (debug builds only, remembered; `default` goes back): `adb -s <ip>:5555 reverse tcp:8803 tcp:8803`, then `adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver --es service ws://127.0.0.1:8803`. The R1 takes a `service` only if it's `wss://`, or `ws://127.0.0.1` for this route; anything else is refused, and a remembered one that isn't is not used. The reverse tunnel goes through adb, so the laptop's firewall needn't open the port. Add the R1 through the local admin API: `POST /admin/radios {"code","name","channels"}` with the token.
   - `adb logcat -s PopsRadio PopsKey PopsChannel` shows the key, the Pairing code, "Added as R1 A", the list and each join.
 - **Transcripts paused** (`TranscriptsPaused`, #371, RFC 0007). When the Account's daily quota of transcribed minutes is used up, the top of the Transcripts says "Transcripts paused until 13:00" (with "tomorrow" if it's the next day here), in the R1's own time. It comes from a `paused` message or from /transcribe's 429, which the R1 reads `resumes` from; the line goes at `resumes` by the service's clock, on `paused` with `on: false`, and on every `joined`. While it shows, the R1 doesn't POST its Turns to /transcribe, and a refused Turn is never sent again. Turns, sounds and the Private chip are as before, and the line makes no sound and doesn't brighten a dimmed screen. `adb logcat -s PopsChannel` shows `The Account's Transcripts are paused until …`.
+- **Turns on its other Channels** (`Elsewhere`, `ElsewhereLine`, #507, RFC 0009). The service sends `elsewhere` on the R1's connection for a Turn on another Channel of its list, and the R1 shows one line above the talk button, in docs/client-behaviour.md's words: "kitchen · Pat is talking", then "kitchen · Pat: Dinner's ready" or "kitchen · Pat spoke". The newest wins, whatever the Channel; it goes on a change of Channel or after 10 minutes. One that isn't quiet brightens a dimmed screen, and plays the notice tone (784 then 1047 Hz, the puck's) only while its own Channel is READY; a sleeping R1 isn't woken. A tap on the line joins that Channel with `replay=1`, so the Turn plays from its start. `adb logcat -s PopsRadio` shows `Elsewhere: kitchen · Pat is talking (notice tone)` and `Elsewhere line tapped: #family -> #kitchen, with replay=1`.
 - **Wi-Fi** is kept out of power save with a low-latency Wi-Fi lock while the radio screen is in front.
 
 To press the side button from the laptop, at the kernel so it goes through the Magisk remap: `tools/r1/hold-talk.sh <adb serial> <seconds>`.
@@ -139,7 +149,7 @@ The same Radio as the R1, laid out for a touch screen in portrait, from 320 dp w
 - **With the screen off** (#430): once on a Channel it stays on, with the screen off or the app in the background, until the person leaves. `RadioService`, a foreground service typed `microphone|mediaPlayback` (`mediaPlayback` alone until the microphone is allowed), keeps it going; `PhoneRadio` holds the Channel connection, and the screen draws it. Heard Turns play, holding the audio focus so music ducks under them, and not while another app has taken it, such as a phone call. The service's notification names the Channel and the Talker, with **Talk** (press, then press **End**) and **Leave**. Notifications are asked for the first time it's on a Channel.
 - **A headset's button** talks: a wired headset's button or a Bluetooth one's play/pause, through a MediaSession. Press to talk, press again to end. A Turn left talking ends at 60 s.
 
-A debug build takes the same `--es service` as the R1, and `--es mic tone` sends a 440 Hz tone in place of the microphone, for an emulator with none:
+A debug build takes `--es service` on its launch intent (`TestExtras`, #543; the R1 takes it only over adb), and `--es mic tone` sends a 440 Hz tone in place of the microphone, for an emulator with none:
 
 ```
 ./gradlew assemblePhoneDebug
@@ -173,7 +183,7 @@ To build one here with the real key, without printing it. The brackets are a sub
 tools/r1/install-app.sh <adb serial>
 ```
 
-This installs the APK, makes the two-button screen the home app, turns off the lock screen and LineageOS's "Discover Trust" hint, and stops the R1 waking itself after screen-off (Trust warnings and dozing off). It sets the display size and text size to small, as on R1 A and B, so more of a Transcript fits a line and the R1's small dialogs fit on screen, and turns on adb over Wi-Fi (below). It then opens the radio screen, which shows the pairing screen until an Admin adds the R1 in the Portal (#208), who names it then. The script takes no name or Channel. Restart the R1 afterwards to clear any Trust alert already showing.
+This installs the APK, makes the two-button screen the home app, turns off the lock screen and LineageOS's "Discover Trust" hint, and stops the R1 waking itself after screen-off (Trust warnings and dozing off). It sets the display size and text size to small, as on R1 A and B, so more of a Transcript fits a line and the R1's small dialogs fit on screen, and turns on adb over Wi-Fi, kept across restarts: switch it off once the R1 is set up, as "Update an R1 over Wi-Fi" says. It then opens the radio screen, which shows the pairing screen until an Admin adds the R1 in the Portal (#208), who names it then. The script takes no name or Channel. Restart the R1 afterwards to clear any Trust alert already showing.
 
 **While the radio screen is open, the R1 stays awake on purpose,** because the skeleton disconnects when its screen turns off. To save battery it dims to its lowest brightness after 30 s with nothing happening, and brightens at once when someone talks, a Member comes or goes, or the button, wheel or screen is touched (#96). Letting it sleep properly is #97. On the home buttons it sleeps after the normal 60 seconds. Its name and Channels are an Admin's, in the Portal (#208).
 
@@ -181,16 +191,25 @@ The R1 needs Wi-Fi first. To add a network without the password passing through 
 
 ## Update an R1 over Wi-Fi
 
-An R1's USB port and cables are unreliable (R1 B's own cable only charges), so each R1 can also take adb over Wi-Fi. Switch it on once, while the R1 is on USB:
+An R1's USB port and cables are unreliable (R1 B's own cable only charges), so an R1 can take adb over Wi-Fi **for an update**, and goes back to USB only after it. adb on an R1 has root, so its TCP port stays off the rest of the time (#557).
+
+**First, check that the R1 asks before it trusts a laptop:**
 
 ```
-adb -s <serial> shell su -c "'setprop persist.adb.tcp.port 5555'"   # kept across restarts
-adb -s <serial> tcpip 5555                                          # listen now, without a restart
+adb -s <serial> shell getprop ro.adb.secure   # 1: a new laptop needs a tap on the R1's screen; 0: any host on the network gets in
 ```
 
-There's no switch for it in Settings: the R1's Developer options page is hidden and won't scroll, and its adb was turned on at setup rather than there. So the first time needs a cable that carries data.
+An R1 with `ro.adb.secure` 0 (a GSI build can ship that way, #556) takes adb from anyone who reaches its port, with no prompt. Keep its port off except for the minutes of an update, on a network you trust.
 
-From then on, with the R1 and the laptop on **the same network** (an R1 on a phone's hotspot can't be reached from the home network), connect and install by address:
+**Switch the port on for the update,** while the R1 is on USB:
+
+```
+adb -s <serial> tcpip 5555          # listen now, until the R1 restarts or it's switched off
+```
+
+There's no switch for it in Settings: the R1's Developer options page is hidden and won't scroll, and its adb was turned on at setup rather than there. So it needs a cable that carries data. (`setprop persist.adb.tcp.port 5555` would keep it on across restarts: don't, except on an R1 that can't be reached by USB at all, and then only on a home network you trust.)
+
+With the R1 and the laptop on **the same network** (an R1 on a phone's hotspot can't be reached from the home network), connect and install by address:
 
 ```
 adb connect <ip>:5555
@@ -206,7 +225,14 @@ adb -s <ip>:5555 shell getprop ro.serialno
 
 A reserved address for each R1 in the router saves the search.
 
-**The trade-off:** anyone on the same network can reach the R1's adb, which has root. That's acceptable on a home network. On a network you don't trust, switch it off with `adb shell su -c "'setprop persist.adb.tcp.port \"\"'"` and restart the R1.
+**Switch the port off after the update:**
+
+```
+adb -s <ip>:5555 shell su -c "'setprop persist.adb.tcp.port \"\"'"   # forget any port kept across restarts
+adb -s <ip>:5555 usb                                                # stop listening now; adb is back on USB only
+```
+
+Then `adb devices` no longer lists `<ip>:5555`, and the scan above doesn't find it.
 
 Checked on 4 December 2026: R1 A, set up over USB, then reached and checked at `192.168.178.81:5555` with no cable.
 

@@ -6,6 +6,47 @@ This is the short version. Every pull request, with pictures, is in the [changes
 
 **Keeping it:** when a pull request changes what a Radio, the service or the site can do, or finishes a stage, add a line under today's date in the same pull request. Say what someone can now do, not what the code does. Fixes, refactors and review changes don't go here.
 
+## 10 December 2026
+
+- **The stages are reworked** on the site and in the README. Stage 1 now covers every stand-in Radio, the phone apps are part of it rather than "later", and a beta, with crowdfunding being looked at, is a stage of its own.
+
+## 9 December 2026
+
+- **Tap to line up.** On a Line up Channel, a tap while someone talks joins the Line, and two chirps say it's your turn. On the R1, the phones and the browser ([RFC 0014](docs/rfcs/0014-tap-to-line-up.md)).
+- **Hold for 3 seconds to pause OPEN,** on every Radio that has it. A quick tap no longer pauses.
+
+## 8 December 2026
+
+- **OPEN, hands-free.** A Radio switched to OPEN takes Turns by voice: on the R1 with a touch-and-hold on its screen, and with a PUSH / OPEN switch on the phones and the browser. The R1, the phones, the browser and the Portal show who is open. It pauses itself after 10 quiet minutes ([RFC 0012](docs/rfcs/0012-open-mode.md)).
+- **Taking turns.** An Admin sets each Channel to Break in or Line up in the Portal. On Line up, people wait in a Line for the Floor ([RFC 0013](docs/rfcs/0013-taking-turns.md)).
+- **The countdown.** Every Turn shows its last 10 seconds: a Turn lasts up to 60 s, or 30 s hands-free.
+- **Notes.** Type a few words onto a Channel from the phones or the browser. The R1, the phones and the browser show them among the Transcripts ([RFC 0011](docs/rfcs/0011-typed-messages.md)).
+- **The R1 shows a line** when someone talks on another of its Channels.
+- **A security review,** [published](docs/security-review-2026-12.md), with its fixes: limits on sizes and rates, less personal data kept, and a Radio reaches only its own Channels.
+
+## 7 December 2026
+
+- **Notifications, built in the service:** one path for phones and browsers ([RFC 0009](docs/rfcs/0009-notifications.md)), and the browser Radio can show them. None go out until the push keys are set (#478).
+- **A Channel link from the Portal** sets a browser up as a Radio and joins it.
+
+## 6 December 2026
+
+- **An Android phone app.** It pairs, holds to talk, stays on the Channel with the screen off, and works with a headset button. A signed copy is on GitHub Releases.
+- **Sign in** on the Android app and the browser Radio, beside pairing, and a signed-in Radio follows that person's Channels.
+- **CLOSED.** Every Radio says so when its family's Account is closed.
+- **The puck pairs** like any Radio, and sets up its Wi-Fi from a phone.
+- **The module radio's firmware has begun.** The puck and the radio build from one firmware, and the radio's 2.4 inch screen is drawn.
+- **The [architecture](docs/architecture.md) is written up:** the service, its stores, the sign-in and every Radio, with diagrams.
+
+## 5 December 2026
+
+- **Accounts.** A family's Account holds its Channels, its people and its Radios, with Owners and Admins.
+- **The Portal.** An Admin manages the Channels, sees what changed, invites people by email, and adds a Radio by the Pairing code it shows. The Portal is behind a sign-in.
+- **Pairing.** Each Radio has its own key and joins its Channels by reference, not by name ([RFC 0003](docs/rfcs/0003-radio-keys-and-pairing.md), [RFC 0004](docs/rfcs/0004-channel-list-and-join-by-reference.md)). The R1 shows its Pairing code.
+- **Channel regions.** Each Channel runs in a region, chosen when it is made.
+- **An iPhone app,** in a day: pairing, the Channel list, hold to talk, playback, Opus, Transcripts, Private and the sounds. It is built and tested on every change, but isn't signed or on TestFlight yet.
+- **Ready for a beta:** the service can take Applications, and we can review them and invite a family.
+
 ## 4 December 2026: hack day
 
 Stage 1c is done: the two R1s talk through our own app.

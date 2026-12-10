@@ -1,6 +1,7 @@
 // An Account's register of Channels (#203, spec #200, ADR 0001). Each Channel has an
 // opaque reference, which never changes; a Channel name, unique within the Account,
-// which an Admin can change; an order; and an archived flag.
+// which an Admin can change; an order; an archived flag; and its Taking turns (RFC 0013,
+// #687), which the Channel's object is told of by RPC, numbered as an archive change is.
 //
 // Each Account has its own register (#334, ADR 0002): one Durable Object, keyed by the
 // Account's id, with SQLite tables. The directory (src/directory.ts) says which Account
@@ -52,9 +53,14 @@
 // part way is started again from its row, to the same new object, and loses nothing.
 
 import { DurableObject } from "cloudflare:workers";
-import { DELETE_MS } from "./clock.ts";
+import { DELETE_MS, FORGET_MS } from "./clock.ts";
+import { EMAILS_A_DAY } from "./outbox.ts";
+import { CODE_MISSES_AN_HOUR, MOST_PERSONS } from "./limits.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
-import { Radios, type KeptPush, type PushToken, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
+import { ELSEWHERE_COUNTS_WITH_PUSHES, familyOf, isQuiet, PUSH_LIMIT, QUIET_MS, startsQuietTimer, wants, wantsElsewhere } from "./push-rules.ts";
+import type { PushEvent } from "./notifier.ts";
+import { isTurns, type Turns } from "./params.ts";
+import { Radios, type KeptPush, type PushKind, type PushToken, type WebPushSubscription, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
@@ -63,6 +69,8 @@ export interface ChannelEntry {
   archived: boolean;
   /** Where its Channel object was made (#414): one of src/region.ts's hints; null only in a register with no region yet. */
   region: string | null;
+  /** Its Taking turns (RFC 0013, #687): "break-in" unless an Owner or Admin set it. */
+  turns: Turns;
 }
 
 /** What a Channel name means in the Account: its Durable Object, or why there is none; "closed" while the Account is (#447). */
@@ -94,6 +102,7 @@ export type Action =
   | "quota changed"
   | "created Account"
   | "region changed"
+  | "turns changed"
   | "suspended"
   | "restored"
   | "deletion started"
@@ -158,6 +167,9 @@ export interface PersonEntry {
  * Channel moved to another region (#415), by the Owner or Admin who moved it, has the same
  * entry with the Channel's `ref` and `name`.
  *
+ * `turns changed` (#687), by the Owner or Admin who changed a Channel's Taking turns, has
+ * the Channel's `ref` and `name`, the setting before in `from` and after in `turns`.
+ *
  * `suspended` and `restored` (#343), by the Steward who did it, have `ref` and `name` null.
  *
  * `deletion started` and `deletion cancelled` (#345), by the Owner who did it, have `ref` and
@@ -175,6 +187,7 @@ export interface ChangeEntry {
   person?: string;
   minutes?: number;
   region?: string;
+  turns?: Turns;
 }
 
 /**
@@ -216,8 +229,8 @@ export interface Mine {
   radios: RadioEntry[];
 }
 
-/** Why adding a Person was refused (#338): they're in the Account already, or a Channel given isn't in it. */
-export type AddRefusal = "in already" | "bad channels";
+/** Why adding a Person was refused (#338): they're in the Account already, a Channel given isn't in it, or it has MOST_PERSONS. */
+export type AddRefusal = "in already" | "bad channels" | "full";
 
 // Today's Channels, moved into the first Account only, with the objects that hold their
 // Transcripts (moveIn). `puck-test` is the Channel the puck joins (firmware's
@@ -237,6 +250,10 @@ const DELETING = 2;
 const ACCOUNT_MOVED = "account:moved-in";
 // Who the record of changes names for what the service does by itself.
 const SYSTEM = "system";
+/** What the record of changes says, FORGET_DAYS on, in place of the email of someone no longer in the Account. */
+export const FORMER_PERSON = "a former Person";
+/** The entries whose `name` is a Person's email, or an Invite's: the rest name a Channel, a Radio or the Account. */
+const NAMES_A_PERSON: Action[] = ["added", "role changed", "left", "removed", "changed Person Channels", "invite made", "invite sent", "invite revoked", "invite used"];
 
 interface ChangeRow {
   at: number;
@@ -250,6 +267,7 @@ interface ChangeRow {
   person: string | null;
   minutes: number | null;
   region: string | null;
+  turns: string | null;
   [key: string]: SqlStorageValue;
 }
 
@@ -265,6 +283,7 @@ const changeEntry = (r: ChangeRow): ChangeEntry => ({
   ...(r.person !== null && { person: r.person }),
   ...(r.minutes !== null && { minutes: r.minutes }),
   ...(r.region !== null && { region: r.region }),
+  ...(r.turns !== null && { turns: r.turns as Turns }),
 });
 
 interface Row {
@@ -274,13 +293,14 @@ interface Row {
   archived: number;
   object: string;
   region: string | null;
+  turns: string;
   [key: string]: SqlStorageValue;
 }
 
-/** RFC 0005's limits: 10 Push token registrations a minute from a key, and 20 pushes a minute to a Radio. */
+/** RFC 0005's limit: 10 Push token registrations a minute from a key. The pushes' own are in push-rules.ts. */
 const REGISTER_LIMIT = 10;
-const PUSH_LIMIT = 20;
 const MINUTE = 60_000;
+const HOUR_MS = 60 * MINUTE;
 
 /**
  * Counts one more for `who` in `times` (the last minute's, by who) if it is under `limit`,
@@ -297,7 +317,7 @@ function overLimit(times: Map<string, number[]>, who: string, limit: number, now
   return null;
 }
 
-const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE, region: r.region });
+const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE, region: r.region, turns: isTurns(r.turns) ? r.turns : "break-in" });
 
 export class Account extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -306,8 +326,8 @@ export class Account extends DurableObject<Env> {
   private lastList = new Map<string, number>();
   /** When each key registered a Push token, in the last minute (#312). */
   private registrations = new Map<string, number[]>();
-  /** When each Radio was pushed to, in the last minute (#312). */
-  private pushes = new Map<string, number[]>();
+  /** When each Radio was told `elsewhere`, in the last minute, if that isn't counted with its pushes (#505). */
+  private elsewheres = new Map<string, number[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -318,7 +338,7 @@ export class Account extends DurableObject<Env> {
       position INTEGER NOT NULL,
       archived INTEGER NOT NULL DEFAULT 0,
       object TEXT NOT NULL UNIQUE)`);
-    // One number for every archive change, so each Channel's object can tell the newest (#256).
+    // One number for every archive change, and Taking turns change (#687), so each Channel's object can tell the newest (#256).
     this.sql.exec("CREATE TABLE IF NOT EXISTS changes (n INTEGER NOT NULL)");
     // The record of Admins' changes, newest last (#252). Not `changes`, which #256 took for
     // its counter. Added after the register: CREATE TABLE IF NOT EXISTS adds it to an
@@ -348,6 +368,10 @@ export class Account extends DurableObject<Env> {
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "region")) {
       this.sql.exec("ALTER TABLE audit ADD COLUMN region TEXT");
     }
+    // The Taking turns a `turns changed` entry set (#687).
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "turns")) {
+      this.sql.exec("ALTER TABLE audit ADD COLUMN turns TEXT");
+    }
     // Today's use of the quota (#342): the UTC day, by its first ms, and the ms of audio transcribed on it.
     this.sql.exec("CREATE TABLE IF NOT EXISTS usage (day INTEGER PRIMARY KEY, ms INTEGER NOT NULL)");
     // How many Turns were transcribed each day (#343): added to a table made before it.
@@ -366,6 +390,10 @@ export class Account extends DurableObject<Env> {
       this.sql.exec("ALTER TABLE channels ADD COLUMN region TEXT");
       this.sql.exec("UPDATE channels SET region = (SELECT value FROM settings WHERE key = 'region') WHERE region IS NULL");
     }
+    // Each Channel's Taking turns (RFC 0013, #687): Break in for every Channel until an Owner or Admin sets it.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(channels)").toArray().some((c) => c.name === "turns")) {
+      this.sql.exec("ALTER TABLE channels ADD COLUMN turns TEXT NOT NULL DEFAULT 'break-in'");
+    }
     // A Person's Channels (#338), by ref: for a Person with no role.
     this.sql.exec("CREATE TABLE IF NOT EXISTS person_channels (who TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (who, ref))");
     // Each Channel's move to another region while it is under way (#415): one row a Channel.
@@ -375,6 +403,16 @@ export class Account extends DurableObject<Env> {
       to_object TEXT NOT NULL,
       region TEXT NOT NULL,
       switched INTEGER NOT NULL DEFAULT 0)`);
+    // When each of the Account's emails was sent, for the outbox's limit (#496): the last day's only.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS emails (at INTEGER NOT NULL)");
+    // When the Account's Admins tried a Pairing code that matched no Radio, for codeWait(): the last hour's only.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS code_misses (at INTEGER NOT NULL)");
+    // When each Radio last had an alerting push or `elsewhere` for a Channel: RFC 0009's quiet
+    // rule (#591). Kept here, not in memory, so the minute outlives the object being evicted.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS quiet (radio TEXT NOT NULL, ref TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (radio, ref))");
+    // When each Radio was pushed to, for its 20 a minute (#312): the last minute's only. Kept
+    // here, not in memory, so the count outlives the object being evicted (#593).
+    this.sql.exec("CREATE TABLE IF NOT EXISTS pushes (radio TEXT NOT NULL, at INTEGER NOT NULL)");
     // The Account's Radios (#206), in the same storage so their Channels are these.
     this.radios = new Radios(this.sql, (admin, action, c) => this.record(admin, action, c));
   }
@@ -442,6 +480,23 @@ export class Account extends DurableObject<Env> {
    */
   peekCode(code: string): CodeEntry | Refused {
     return this.radios.peek(code, true);
+  }
+
+  /**
+   * The whole seconds until the Account's Admins may try another Pairing code, or null if
+   * they may now: they have tried CODE_MISSES_AN_HOUR codes in the last hour that matched
+   * no Radio. So no Account can guess its way to another Account's waiting Radio.
+   */
+  codeWait(now: number): number | null {
+    this.sql.exec("DELETE FROM code_misses WHERE at <= ?", now - HOUR_MS);
+    const misses = this.sql.exec<{ at: number }>("SELECT at FROM code_misses ORDER BY at").toArray();
+    if (misses.length < CODE_MISSES_AN_HOUR) return null;
+    return Math.max(1, Math.ceil((misses[misses.length - CODE_MISSES_AN_HOUR].at + HOUR_MS - now) / 1000));
+  }
+
+  /** Counts a Pairing code an Admin tried at `now` that matched no Radio, for codeWait(). */
+  codeMissed(now: number): void {
+    this.sql.exec("INSERT INTO code_misses (at) VALUES (?)", now);
   }
 
   /** An Admin gives one of this Account's Radios with a code its name and Channels again; "no code" for any other code. */
@@ -514,12 +569,12 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
-   * POST /radio/push from the paired Radio `radio`, signed with `key` (#312, RFC 0005): its
-   * Push token registered, replacing any it had, or cleared with null. "no channel" if the
-   * token's Channel isn't on its list; `retryAfter` (seconds) past 10 a minute from the key.
-   * The limit is kept in memory, as allowList()'s is.
+   * POST /radio/push from the paired Radio `radio`, signed with `key` (#312, RFC 0005; RFC
+   * 0009): its token registered for its family, replacing any it had of that family, or
+   * cleared with null. "no channel" if a Channel it names isn't on its list; `retryAfter`
+   * (seconds) past 10 a minute from the key. The limit is kept in memory, as allowList()'s is.
    */
-  registerPush(radio: string, key: string, push: PushToken | null): "registered" | "cleared" | "no channel" | "unknown" | { retryAfter: number } {
+  registerPush(radio: string, key: string, push: PushToken | { kind: PushKind; token: null }): "registered" | "cleared" | "no channel" | "unknown" | { retryAfter: number } {
     const wait = overLimit(this.registrations, key, REGISTER_LIMIT, Date.now());
     if (wait !== null) return { retryAfter: wait };
     return this.radios.setPush(radio, push);
@@ -531,26 +586,112 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
-   * The Push tokens to push to for a Turn granted on the Channel `channel` (#312): each one
-   * registered for it, but not those of the Radios `on` it now, nor of a Radio pushed to 20
-   * times in the last minute, whose push is dropped. `count`: false while there is no way to
-   * send, so pushes that never went don't use up a Radio's 20.
+   * The tokens to push to for `event` on the Channel `channel` (RFC 0009, push-rules.ts),
+   * each with whether it is a quiet update; none while the Account is closed. Never to a
+   * Radio `on` the Channel now or to the `talker`'s Radio. Only kinds this deployment can
+   * send (`ready`) are chosen, counted against a Radio's 20 a minute, and start its quiet
+   * timer; the others are only counted in `unready`, by kind, for the log. Past 20 a minute
+   * to a Radio, its push is dropped. `note`: the event is a Note's (RFC 0011), which goes to
+   * `turns` and `words` tokens and never a `wake` one (push-rules.ts wants()).
    */
-  toWake(channel: string, on: string[], count = true): KeptPush[] {
-    if (this.closed()) return []; // no push while the Account is closed (#447)
+  pushTargets(event: PushEvent, channel: string, on: string[], talker: string | null, ready: PushKind[], note = false): { targets: { target: KeptPush; quiet: boolean }[]; unready: Partial<Record<PushKind, number>> } {
+    const targets: { target: KeptPush; quiet: boolean }[] = [];
+    const unready: Partial<Record<PushKind, number>> = {};
+    if (this.closed()) return { targets, unready }; // no push while the Account is closed (#447)
     const now = Date.now();
-    const all = this.radios.pushFor(channel, on);
-    return count ? all.filter((t) => overLimit(this.pushes, t.radio, PUSH_LIMIT, now) === null) : all;
+    const all = this.radios.pushForChannel(channel);
+    const skip = new Set(on);
+    if (talker !== null) skip.add(talker);
+    const woken = new Set(all.filter((t) => familyOf(t.kind) === "wake" && t.ref === channel).map((t) => t.radio));
+    for (const target of all) {
+      if (skip.has(target.radio) || !wants(target, event, channel, woken, note)) continue;
+      if (!ready.includes(target.kind)) {
+        unready[target.kind] = (unready[target.kind] ?? 0) + 1;
+        continue;
+      }
+      if (!this.pushed(target.radio, now)) continue;
+      const quiet = isQuiet(target.kind, this.lastAlert(target.radio, channel), now);
+      if (startsQuietTimer(target.kind, quiet)) this.alerted(target.radio, channel, now);
+      targets.push({ target, quiet });
+    }
+    return { targets, unready };
   }
 
-  /** Forgets the Radio `radio`'s Push token if it is still `token`: APNs said it is no good. */
-  forgetPush(radio: string, token: string): void {
+  /**
+   * The paired Radios `elsewhere` for a Turn on `channel` would go to (#505, push-rules.ts
+   * wantsElsewhere()), before the limits; none while the Account is closed. Counts nothing,
+   * so the notifier can ask which have a connection open before it spends anything.
+   */
+  elsewhereCandidates(channel: string, on: string[], talker: string | null): string[] {
+    if (this.closed()) return [];
+    const skip = new Set(on);
+    if (talker !== null) skip.add(talker);
+    const notified = new Set(this.radios.pushTokens().filter((t) => familyOf(t.kind) === "notify").map((t) => t.radio));
+    return this.radios
+      .store()
+      .paired()
+      .filter((r) => wantsElsewhere(r.ref, r.channels, notified.has(r.ref), channel, skip))
+      .map((r) => r.ref);
+  }
+
+  /**
+   * Of the `connected` Radios, which `elsewhere` for a Turn on `channel` goes to now, each
+   * with whether it is a quiet update (#505). The same rules as pushTargets(): each still a
+   * candidate, at most 20 a minute to a Radio (with its pushes, as push-rules.ts says),
+   * dropped past that, and the one quiet timer per Radio and Channel that pushes share.
+   */
+  elsewhereTargets(channel: string, connected: string[], on: string[], talker: string | null): { radio: string; quiet: boolean }[] {
+    const still = new Set(this.elsewhereCandidates(channel, on, talker));
+    const now = Date.now();
+    const targets: { radio: string; quiet: boolean }[] = [];
+    for (const radio of new Set(connected)) {
+      if (!still.has(radio)) continue;
+      const counted = ELSEWHERE_COUNTS_WITH_PUSHES ? this.pushed(radio, now) : overLimit(this.elsewheres, radio, PUSH_LIMIT, now) === null;
+      if (!counted) continue;
+      const quiet = isQuiet("elsewhere", this.lastAlert(radio, channel), now);
+      if (startsQuietTimer("elsewhere", quiet)) this.alerted(radio, channel, now);
+      targets.push({ radio, quiet });
+    }
+    return targets;
+  }
+
+  /**
+   * Counts a push to the Radio `radio` at `now` against its 20 a minute (#312), and is true;
+   * or false, counting nothing, if it has had 20 in the last minute. Forgets pushes a minute
+   * old. In the Account's storage, so the count outlives the object being evicted (#593).
+   */
+  private pushed(radio: string, now: number): boolean {
+    this.sql.exec("DELETE FROM pushes WHERE at <= ?", now - MINUTE);
+    const n = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pushes WHERE radio = ?", radio).one().n;
+    if (n >= PUSH_LIMIT) return false;
+    this.sql.exec("INSERT INTO pushes (radio, at) VALUES (?, ?)", radio, now);
+    return true;
+  }
+
+  /** When the Radio `radio` last had an alerting push or `elsewhere` for the Channel `ref`, if it has (#591). */
+  private lastAlert(radio: string, ref: string): number | undefined {
+    return this.sql.exec<{ at: number }>("SELECT at FROM quiet WHERE radio = ? AND ref = ?", radio, ref).toArray()[0]?.at;
+  }
+
+  /** Starts the Radio `radio`'s quiet timer for the Channel `ref` at `now`, and forgets timers a minute old. */
+  private alerted(radio: string, ref: string, now: number): void {
+    this.sql.exec("DELETE FROM quiet WHERE at <= ?", now - QUIET_MS);
+    this.sql.exec("INSERT OR REPLACE INTO quiet (radio, ref, at) VALUES (?, ?, ?)", radio, ref, now);
+  }
+
+  /** Forgets the Radio `radio`'s Push token if it is still `token`: the kind said it is gone. */
+  forgetPush(radio: string, token: string | WebPushSubscription): void {
     this.radios.forgetPush(radio, token);
   }
 
   /** Forgets the Push tokens whose Channel has left their Radio's list, after an Admin's change (#312). */
   prunePush(): void {
     this.radios.prunePush();
+  }
+
+  /** The objects of the Channels in use other than `ref`'s, for telling a Radio there about a Turn on `ref` (#505). */
+  otherObjects(ref: string): string[] {
+    return this.sql.exec<Row>("SELECT * FROM channels WHERE archived = 0 AND ref != ? ORDER BY position", ref).toArray().map((r) => r.object);
   }
 
   /** The objects of the Channels in use, for telling their Members something (#207). */
@@ -571,18 +712,25 @@ export class Account extends DurableObject<Env> {
   /**
    * Adds `who` with `role` and, for a Person with no role, `channels` (#338), for `by`: one
    * entry, `added`, or `invite used` when `by` accepted an Invite. Refused, writing
-   * nothing, if they're in the Account already or a Channel isn't one of its live ones
-   * (archived, being deleted, or not there). Who may give which role is the caller's check.
+   * nothing, if they're in the Account already, a Channel isn't one of its live ones
+   * (archived, being deleted, or not there), or the Account has MOST_PERSONS ("full").
+   * Who may give which role is the caller's check.
    */
   add(who: string, role: Role, channels: string[], by: string, action: "added" | "invite used" = "added"): PersonEntry | AddRefusal {
     who = who.toLowerCase();
     if (this.roleOf(who) !== null) return "in already";
     const given = role === "none" ? channels : [];
     if (given.some((ref) => this.byRef(ref)?.archived !== IN_USE)) return "bad channels";
+    if (this.full()) return "full";
     this.sql.exec("INSERT INTO people (who, role) VALUES (?, ?)", who, role);
     for (const ref of given) this.sql.exec("INSERT OR IGNORE INTO person_channels (who, ref) VALUES (?, ?)", who, ref);
     this.record(by, action, { name: who, role });
     return { who, role, channels: this.channelsOf(who) };
+  }
+
+  /** Whether the Account has MOST_PERSONS, so no one more can be added or invited. */
+  full(): boolean {
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM people").one().n >= MOST_PERSONS;
   }
 
   /** Those of `refs` that are still live Channels: an Invite's Channels, when it is used (#338). */
@@ -593,6 +741,22 @@ export class Account extends DurableObject<Env> {
   /** One entry about an Invite (#338): `email` is who it is for, `role` the role it gives. */
   noteInvite(by: string, action: InviteAction, email: string, role: Role): void {
     this.record(by, action, { name: email.toLowerCase(), role });
+    this.scheduleForget(); // an email that never joins leaves the record of changes FORGET_DAYS on
+  }
+
+  /**
+   * Whether the Account may send another email at `now` (#496): it has sent fewer than
+   * EMAILS_A_DAY in the 24 hours before. So the Portal can't be used to flood anyone, or
+   * to spend all of the service's. Only emails that went count (`emailSent`).
+   */
+  mayEmail(now: number): boolean {
+    this.sql.exec("DELETE FROM emails WHERE at <= ?", now - DAY_MS);
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM emails").one().n < EMAILS_A_DAY;
+  }
+
+  /** Counts an email the Account sent at `now`, for mayEmail(). */
+  emailSent(now: number): void {
+    this.sql.exec("INSERT INTO emails (at) VALUES (?)", now);
   }
 
   /** `who`'s role in the Account, or null if they aren't in it. The directory only indexes this (#337). */
@@ -633,7 +797,9 @@ export class Account extends DurableObject<Env> {
     this.sql.exec("DELETE FROM people WHERE who = ?", who);
     this.sql.exec("DELETE FROM person_channels WHERE who = ?", who);
     this.record(by, by === who ? "left" : "removed", by === who ? { name: who } : { name: who, role: was });
-    return { radios: this.radios.removeOf(who, by) };
+    const radios = this.radios.removeOf(who, by);
+    this.scheduleForget(); // their email leaves the record of changes FORGET_DAYS on
+    return { radios };
   }
 
   /**
@@ -854,10 +1020,30 @@ export class Account extends DurableObject<Env> {
     if (row.archived === DELETING) return "deleting";
     if (this.moveOf(ref)) return "moving"; // its objects are changing hands (#415): finish the move first
     this.sql.exec("UPDATE channels SET archived = ? WHERE ref = ?", archived ? ARCHIVED : IN_USE, ref);
-    this.sql.exec("INSERT INTO changes (n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM changes)");
-    const change = this.sql.exec<{ n: number }>("UPDATE changes SET n = n + 1 RETURNING n").one().n;
+    const change = this.nextChange();
     this.record(admin, archived ? "archived" : "brought back", { ref, name: row.name });
     return { entry: entry(this.byRef(ref)!), object: row.object, change };
+  }
+
+  /**
+   * Sets a Channel's Taking turns (RFC 0013, #687), archived or in use; not one being deleted
+   * or moved. Returns its object and this change's number, from the same count as archiving,
+   * which the caller passes on: the object applies only the newest, as setArchived()'s (#256).
+   */
+  setTurns(ref: string, turns: Turns, admin: string): { entry: ChannelEntry; object: string; change: number } | "unknown" | "deleting" | "moving" {
+    const row = this.byRef(ref);
+    if (!row) return "unknown";
+    if (row.archived === DELETING) return "deleting";
+    if (this.moveOf(ref)) return "moving"; // its objects are changing hands (#415): finish the move first
+    this.sql.exec("UPDATE channels SET turns = ? WHERE ref = ?", turns, ref);
+    this.record(admin, "turns changed", { ref, name: row.name, from: entry(row).turns, turns });
+    return { entry: entry(this.byRef(ref)!), object: row.object, change: this.nextChange() };
+  }
+
+  /** The next number in the count of changes a Channel's object is told of (#256). */
+  private nextChange(): number {
+    this.sql.exec("INSERT INTO changes (n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM changes)");
+    return this.sql.exec<{ n: number }>("UPDATE changes SET n = n + 1 RETURNING n").one().n;
   }
 
   /** The new order: every Channel's reference, each once. */
@@ -1105,7 +1291,7 @@ export class Account extends DurableObject<Env> {
     this.sql.exec("INSERT INTO settings (key, value) VALUES ('erased', ?)", String(now));
     this.lastList.clear();
     this.registrations.clear();
-    this.pushes.clear();
+    this.elsewheres.clear();
     console.log("account erased");
     return true;
   }
@@ -1147,9 +1333,9 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Writes one entry in the record of changes, and a line in the Worker's logs. */
-  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role; person?: string; minutes?: number; region?: string }): void {
+  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role; person?: string; minutes?: number; region?: string; turns?: Turns }): void {
     this.sql.exec(
-      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role, person, minutes, region) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role, person, minutes, region, turns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       Date.now(),
       admin,
       action,
@@ -1161,17 +1347,46 @@ export class Account extends DurableObject<Env> {
       c.person ?? null,
       c.minutes ?? null,
       c.region ?? null,
+      c.turns ?? null,
     );
-    const what = c.region !== undefined
-      ? c.name === undefined ? `${c.from ?? "none"} -> ${c.region}` : c.from !== undefined ? `${c.ref} ${c.name} ${c.from} -> ${c.region}` : `${c.name} in ${c.region}`
-      : c.minutes !== undefined
-      ? `${c.from} -> ${c.minutes} minutes`
-      : c.order
-      ? `${c.ref ? `${c.ref} ${c.name}: ` : ""}${c.order.join(", ")}`
-      : c.role !== undefined
-        ? c.from !== undefined ? `${c.name} ${c.from} -> ${c.role}` : `${c.name} as ${c.role}`
-        : [c.ref, c.from !== undefined ? `${c.from} -> ${c.name}` : c.name, c.person && `of ${c.person}`].filter((x) => x !== undefined).join(" ");
-    console.log(`portal change: ${admin} ${action}${what ? ` ${what}` : ""}`);
+    // The log says what was done and to which ref, never who did it or any name or email:
+    // those stay in the record, which only the Account's Owners and Admins read.
+    console.log(`portal change: ${action}${c.ref ? ` ${c.ref}` : ""}`);
+  }
+
+  /**
+   * Forgets the emails of those no longer in the Account (removed, left, or invited and
+   * never joined) in every entry of the record of changes FORGET_DAYS old or more: each
+   * becomes FORMER_PERSON. What was done, and to which Channel or Radio, stays.
+   */
+  private forgetFormer(now: number): void {
+    const before = now - FORGET_MS;
+    const gone = "NOT IN (SELECT who FROM people)";
+    this.sql.exec(`UPDATE audit SET admin = ? WHERE at <= ? AND admin LIKE '%@%' AND lower(admin) ${gone}`, FORMER_PERSON, before);
+    this.sql.exec(`UPDATE audit SET person = ? WHERE at <= ? AND person LIKE '%@%' AND lower(person) ${gone}`, FORMER_PERSON, before);
+    this.sql.exec(
+      `UPDATE audit SET name = ? WHERE at <= ? AND action IN (${NAMES_A_PERSON.map(() => "?").join(", ")}) AND name LIKE '%@%' AND lower(name) ${gone}`,
+      FORMER_PERSON, before, ...NAMES_A_PERSON,
+    );
+  }
+
+  /** Sets the alarm for when the next email of someone no longer in the Account is due to go from the record of changes, if any is. */
+  private scheduleForget(): void {
+    const gone = "NOT IN (SELECT who FROM people)";
+    const first = this.sql
+      .exec<{ at: number | null }>(
+        `SELECT MIN(at) AS at FROM audit WHERE (admin LIKE '%@%' AND lower(admin) ${gone}) OR (person LIKE '%@%' AND lower(person) ${gone})
+           OR (action IN (${NAMES_A_PERSON.map(() => "?").join(", ")}) AND name LIKE '%@%' AND lower(name) ${gone})`,
+        ...NAMES_A_PERSON,
+      )
+      .one().at;
+    if (first !== null) void this.ctx.storage.setAlarm(first + FORGET_MS);
+  }
+
+  /** The alarm: forgets the emails that are due to go from the record of changes, then waits for the next. */
+  async alarm(): Promise<void> {
+    this.forgetFormer(Date.now());
+    this.scheduleForget();
   }
 
   private byName(name: string): Row | undefined {

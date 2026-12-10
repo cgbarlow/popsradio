@@ -10,9 +10,14 @@ import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from 
 import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js";
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
 import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
+import { membersByLast, lastUsedText, presenceParts } from "./portal.js";
 import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText, onNow, kindText, radioFacts, moreToggle } from "./portal.js";
+import { plain } from "../talk/talk-names.js";
 import { quotaText, deletionTarget, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js";
+import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js";
+import { logoutHref, signedInHeader, LOGOUT } from "./portal.js";
+import { turnsChoices, turnsText, turnsLine, turnsSetText } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -113,8 +118,8 @@ test("a Channel name's problem says what's wrong with it", () => {
   assert.match(nameProblem("the_shed"), /"_"/);
 });
 
-test("the talk.html link names the Channel and nothing else", () => {
-  assert.equal(talkLink("family"), "https://popsradio.chrisbarlow.nz/talk.html?channel=family");
+test("the talk.html link names the Channel and the Portal's mark, and nothing else (#522)", () => {
+  assert.equal(talkLink("family"), "https://popsradio.chrisbarlow.nz/talk.html?channel=family&from=portal");
 });
 
 test("inOrder splits the list by position into live and archived", () => {
@@ -138,7 +143,7 @@ test("moved at either end gives null: nothing to do", () => {
 });
 
 test("the delete confirm names the Channel and its Transcripts", () => {
-  const w = deleteWarning("shed");
+  const w = plain(deleteWarning("shed"));
   assert.match(w, /shed/);
   assert.match(w, /Transcripts/);
   assert.match(w, /can't be undone/i);
@@ -169,6 +174,44 @@ test("each change says what happened to which Channel, by name", () => {
 test("the Channel names are marked out, so the page can set them as names", () => {
   assert.deepEqual(changeParts(change("renamed", "hello-dave", { from: "dave" })), ["renamed ", { name: "dave" }, " to ", { name: "hello-dave" }]);
   assert.deepEqual(changeParts(change("reordered", null, { ref: null, order: ["a", "b"] })), ["put the Channels in the order ", { name: "a" }, ", ", { name: "b" }]);
+});
+
+// Taking turns (#689, RFC 0013): Break in or Line up, on each Channel's card.
+
+test("Taking turns is sent as turns, on its own, to the Channel", async () => {
+  const ref = "c".repeat(32);
+  const f = fakeFetch({ body: { ...ch(ref, "kitchen", 0), turns: "line-up" } });
+  assert.equal((await portalApi(f).setTurns(ref, "line-up")).turns, "line-up");
+  assert.deepEqual(f.calls, [{ url: `/portal/api/channels/${ref}`, method: "PATCH", body: { turns: "line-up" } }]);
+});
+
+test("Taking turns: two choices, each with a line saying what it does, the Channel's chosen", () => {
+  assert.deepEqual(turnsChoices("line-up"), [
+    { value: "break-in", text: "Break in", note: "Pressing the button cuts into hands-free talk.", checked: false },
+    { value: "line-up", text: "Line up", note: "Pressing the button waits its turn.", checked: true },
+  ]);
+  // A Channel the service gives no turns for is Break in, the default.
+  assert.deepEqual(turnsChoices(undefined).map((c) => c.checked), [true, false]);
+  assert.deepEqual(turnsChoices("something-newer").map((c) => c.checked), [true, false]);
+});
+
+test("Taking turns read only, for anyone who can't change it", () => {
+  assert.equal(turnsText("line-up"), "Line up");
+  assert.equal(turnsText("break-in"), "Break in");
+  assert.equal(turnsText(undefined), "Break in");
+  assert.equal(turnsLine("line-up"), "Taking turns: Line up. Pressing the button waits its turn.");
+  assert.equal(turnsLine("break-in"), "Taking turns: Break in. Pressing the button cuts into hands-free talk.");
+});
+
+test("saving Taking turns says what it set, by name", () => {
+  assert.equal(plain(turnsSetText("kitchen", "line-up")), "Set kitchen's Taking turns to Line up. Its Radios show it at once.");
+  assert.deepEqual(turnsSetText("kitchen", "break-in")[1], { name: "kitchen" });
+});
+
+test("the record says whose Taking turns was set, and to what", () => {
+  assert.equal(changeText(change("turns changed", "kitchen", { from: "break-in", turns: "line-up" })), "set kitchen's Taking turns to Line up");
+  assert.equal(changeText(change("turns changed", "kitchen", { from: "line-up", turns: "break-in" })), "set kitchen's Taking turns to Break in");
+  assert.deepEqual(changeParts(change("turns changed", "kitchen", { turns: "line-up" })), ["set ", { name: "kitchen" }, "'s Taking turns to Line up"]);
 });
 
 test("an action the page doesn't know yet is still shown, as the service words it", () => {
@@ -471,9 +514,9 @@ test("a Radio's name is 1 to 32 characters with no control characters", () => {
 
 test("what a code belongs to, in words", () => {
   const now = new Date("2026-12-05T01:10:00Z");
-  assert.equal(foundText({ model: "R1", name: null, registered: "2026-12-05T01:08:00Z" }, now), "A new R1, registered 2 minutes ago.");
-  assert.equal(foundText({ model: null, name: null, registered: "2026-12-05T01:09:59Z" }, now), "A new Radio, registered just now.");
-  assert.match(foundText({ model: "R1", name: "Kitchen R1", registered: "2026-12-05T01:00:00Z" }, now), /^This is Kitchen R1, which has no Channels now/);
+  assert.equal(plain(foundText({ model: "R1", name: null, registered: "2026-12-05T01:08:00Z" }, now)), "A new R1, registered 2 minutes ago.");
+  assert.equal(plain(foundText({ model: null, name: null, registered: "2026-12-05T01:09:59Z" }, now)), "A new Radio, registered just now.");
+  assert.match(plain(foundText({ model: "R1", name: "Kitchen R1", registered: "2026-12-05T01:00:00Z" }, now)), /^This is Kitchen R1, which has no Channels now/);
   assert.equal(agoText("2026-12-05T01:09:00Z", now), "a minute ago");
 });
 
@@ -484,9 +527,9 @@ test("the ticked Channels go in the Account's order, without archived ones", () 
 });
 
 test("a Radio's Channels and the remove warning, in words", () => {
-  assert.equal(radioChannelsText({ channels: [{ ref: "a", name: "family" }, { ref: "b", name: "kitchen" }] }), "family, kitchen");
-  assert.match(radioChannelsText({ channels: [] }), /pairing screen/);
-  assert.match(removeWarning("Kitchen R1"), /^Remove Kitchen R1\? It comes off every Channel and goes back to its pairing screen\. Its key is refused/);
+  assert.equal(plain(radioChannelsText({ channels: [{ ref: "a", name: "family" }, { ref: "b", name: "kitchen" }] })), "family, kitchen");
+  assert.match(plain(radioChannelsText({ channels: [] })), /pairing screen/);
+  assert.match(plain(removeWarning("Kitchen R1")), /^Remove Kitchen R1\? It comes off every Channel and goes back to its pairing screen\. Its key is refused/);
 });
 
 // An Admin's changes to a paired Radio, and a Channel's Members (#280).
@@ -529,6 +572,32 @@ test("a Channel's Members in words: how many Radios, and how many are on it now"
   assert.equal(membersText([{ on: true }, { on: true }]), "2 Radios, both on it now.");
   assert.equal(membersText([{ on: true }, { on: true }, { on: true }]), "3 Radios, all on it now.");
   assert.equal(membersText([{ on: false }, { on: false }]), "2 Radios, none on it now.");
+});
+
+test("a Channel's Members by when each last used it (#636): newest first, then the never-used by name", () => {
+  const m = (name, last) => ({ ref: name, name, last });
+  const given = [m("R1 B", null), m("Puck", 1_000), m("R1 A", 3_000), m("browser", null), m("chrome", 2_000), m("Attic", undefined)];
+  assert.deepEqual(membersByLast(given).map((r) => r.name), ["R1 A", "chrome", "Puck", "Attic", "browser", "R1 B"]);
+  assert.equal(given[0].name, "R1 B", "the list given is left as it was");
+  assert.deepEqual(membersByLast([]), []);
+});
+
+test("a Member's presence (#650): OPEN, beside on now, only while it is on and open", () => {
+  assert.deepEqual(presenceParts({ on: false, open: false }), ["not on now"]);
+  assert.deepEqual(presenceParts({ on: true, open: false }), ["on now"]);
+  assert.deepEqual(presenceParts({ on: true, open: true }), ["on now", "OPEN"]);
+  assert.deepEqual(presenceParts({ on: false, open: true }), ["not on now"], "never OPEN when not on");
+  assert.deepEqual(presenceParts({ on: true }), ["on now"], "a service without `open` yet");
+});
+
+test("a Member's last use in words, in the Portal's date style (#636)", () => {
+  process.env.TZ = "Pacific/Auckland";
+  const now = new Date("2026-12-05T03:00:00Z"); // Sat 5 Dec, 4 pm in Auckland
+  assert.equal(lastUsedText({ last: Date.parse("2026-12-05T02:33:00Z") }, now), "last used Today, 3:33 pm");
+  assert.equal(lastUsedText({ last: Date.parse("2026-12-04T10:00:00Z") }, now), "last used Yesterday, 11:00 pm");
+  assert.equal(lastUsedText({ last: Date.parse("2026-12-02T23:05:00Z") }, now), "last used Thu 3 Dec, 12:05 pm");
+  assert.equal(lastUsedText({ last: null }, now), "never used");
+  assert.equal(lastUsedText({}, now), "never used", "a service without `last` yet");
 });
 
 test("the Channels editor warns when no Channel is ticked", () => {
@@ -585,7 +654,7 @@ test("the remove and sign-out confirms say what goes, and what stays", () => {
     "Remove nan@x.nz from the Account? Their Radios in this Account are removed too and go back to their pairing screen. Their Radios in other Accounts carry on.",
   );
   assert.equal(
-    signOutWarning("Pat's R1"),
+    plain(signOutWarning("Pat's R1")),
     "Sign out Pat's R1? It comes off every Channel and goes back to its pairing screen. To use it again, pair it again with a new code.",
   );
 });
@@ -662,11 +731,11 @@ test("the Persons a Radio can be linked to: everyone but the one it follows, Own
 
 test("the link confirm names the Channels the Person would gain", () => {
   assert.equal(
-    linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }, { name: "loft" }]),
+    plain(linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }, { name: "loft" }])),
     "Linking Spare gives pat@x.nz shed and loft too, and every Radio linked to them follows. Give them these Channels?",
   );
   assert.equal(
-    linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }]),
+    plain(linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }])),
     "Linking Spare gives pat@x.nz shed too, and every Radio linked to them follows. Give them this Channel?",
   );
 });
@@ -749,4 +818,148 @@ test("starting and cancelling a deletion are worded in Recent changes", () => {
   const e = (action) => ({ at: "2026-12-05T01:00:00.000Z", admin: "bea@x.nz", action, ref: null, name: null });
   assert.equal(changeText(e("deletion started")), "started deleting the Account");
   assert.equal(changeText(e("deletion cancelled")), "cancelled deleting the Account");
+});
+
+// Whether each person can sign in yet (#491): the service's sync of the Access group (#490).
+
+const waitingFor = (...waiting) => ({ on: true, failed: false, waiting });
+
+test("the sign-in status and an Owner's retry go to their routes, naming the chosen Account", async () => {
+  const f = fakeFetch({ body: waitingFor("nan@x.nz") }, { body: { ...waitingFor("nan@x.nz"), failed: true } });
+  const api = portalApi(f, () => "acct-1");
+  assert.deepEqual(await api.signIn(), waitingFor("nan@x.nz"));
+  assert.equal((await api.retrySignIn()).failed, true);
+  assert.deepEqual(f.calls, [
+    { url: "/portal/api/sign-in", method: "GET", body: undefined, account: "acct-1" },
+    { url: "/portal/api/sign-in/retry", method: "POST", body: undefined, account: "acct-1" },
+  ]);
+});
+
+test("each person: Can sign in once the group has them; Setting up sign-in… while it's pending or retrying", () => {
+  assert.deepEqual(signInState("pat@x.nz", waitingFor("nan@x.nz")), { key: "ready", text: "Can sign in" });
+  assert.deepEqual(signInState("Nan@X.nz", waitingFor("nan@x.nz")), { key: "waiting", text: "Setting up sign-in…" });
+  assert.deepEqual(signInState("nan@x.nz", { on: true, failed: true, waiting: ["nan@x.nz"] }), { key: "waiting", text: "Setting up sign-in…" }, "retrying");
+  assert.equal(signInState("nan@x.nz", { on: false, failed: false, waiting: [] }), null, "the sync is off: nothing to say");
+  assert.equal(signInState("nan@x.nz", null), null, "not known yet");
+  assert.equal(signInState("service:a-script.access", waitingFor()), null, "a script signs in its own way");
+});
+
+test("after a failed sync with someone waiting, the Owner gets Try again; an Admin is told an Owner can", () => {
+  const failed = { on: true, failed: true, waiting: ["nan@x.nz"] };
+  assert.deepEqual(signInTrouble(failed, "owner"), { text: "Setting up sign-in hasn't worked yet. It tries again by itself, or you can try now.", retry: true });
+  assert.deepEqual(signInTrouble(failed, "admin"), { text: "Setting up sign-in hasn't worked yet. It tries again by itself, or an Owner can try now.", retry: false });
+  assert.equal(signInTrouble(waitingFor("nan@x.nz"), "owner"), null, "pending, not failed");
+  assert.equal(signInTrouble({ on: true, failed: true, waiting: [] }, "owner"), null, "nobody here waits on it");
+  assert.equal(signInTrouble({ on: false, failed: false, waiting: [] }, "owner"), null);
+  assert.equal(signInTrouble(null, "owner"), null);
+});
+
+test("the People tab looks again while someone waits, and stops once everyone can sign in", () => {
+  assert.equal(stillSettingUp(waitingFor("nan@x.nz")), true);
+  assert.equal(stillSettingUp({ on: true, failed: true, waiting: ["nan@x.nz"] }), true);
+  assert.equal(stillSettingUp(waitingFor()), false);
+  assert.equal(stillSettingUp({ on: false, failed: false, waiting: [] }), false);
+  assert.equal(stillSettingUp(null), false);
+});
+
+test("after adding someone, the Portal says where and how they sign in", () => {
+  const portal = "https://popsradio.chrisbarlow.nz/portal/";
+  assert.equal(addedText("nan@x.nz", portal, true),
+    "Added nan@x.nz. They sign in at https://popsradio.chrisbarlow.nz/portal/ with a one-time PIN sent to that email, once the list says they can. We've emailed them to say so.");
+  assert.equal(addedText("nan@x.nz", portal, false),
+    "Added nan@x.nz. They sign in at https://popsradio.chrisbarlow.nz/portal/ with a one-time PIN sent to that email, once the list says they can. We couldn't email them, so tell them yourself.");
+});
+
+test("every change says its body is JSON, with a body or without, as the service asks; a read says nothing", async () => {
+  const seen = [];
+  const f = async (url, init = {}) => {
+    seen.push([init.method, init.headers?.["Content-Type"]]);
+    return { status: 204, ok: true, headers: { get: () => null } };
+  };
+  const api = portalApi(f);
+  const ref = "c".repeat(32);
+  await api.remove(ref);
+  await api.removePerson("pat@example.com");
+  await api.signOut(ref);
+  await api.revoke(ref);
+  await api.removeRadio(ref);
+  await api.addMember(ref, ref);
+  await api.takeOff(ref, ref);
+  await api.unlinkRadio(ref);
+  await api.cancelDeletion();
+  await api.retrySignIn();
+  await api.rename(ref, "shed");
+  await api.me();
+  await api.accounts();
+  assert.deepEqual(seen.filter(([m]) => m !== "GET").map(([, t]) => t), Array(11).fill("application/json"));
+  assert.deepEqual(seen.filter(([m]) => m === "GET").map(([, t]) => t), [undefined, undefined]);
+});
+
+test("Radio and Channel names in the Portal's words are names, for the page to draw in a <bdi> (#559)", () => {
+  const rlo = "Shed\u202E 2";
+  const names = (parts) => parts.filter((p) => typeof p !== "string").map((p) => p.name);
+  assert.deepEqual(names(removeWarning(rlo)), [rlo]);
+  assert.deepEqual(names(signOutWarning(rlo)), [rlo]);
+  assert.deepEqual(names(deleteWarning(rlo)), [rlo]);
+  assert.deepEqual(names(foundText({ model: "R1", name: rlo, registered: "2026-12-05T01:00:00Z" })), [rlo]);
+  assert.deepEqual(names(radioChannelsText({ channels: [{ ref: "a", name: rlo }, { ref: "b", name: "kitchen" }] })), [rlo, "kitchen"]);
+  assert.deepEqual(names(linkConfirmText(rlo, "pat@x.nz", [{ name: "shed" }, { name: rlo }])), [rlo, "shed", rlo]);
+});
+
+// More on a Radio's card (#595): which browser Radio is which, at a glance and opened.
+
+test("the Channels a Radio is on now, from each Channel's Members; unknown without them", () => {
+  const r = { ref: "r1", channels: [{ ref: "k", name: "kitchen" }, { ref: "f", name: "family" }] };
+  const members = new Map([["k", [{ ref: "r1", on: true }, { ref: "r2", on: true }]], ["f", [{ ref: "r1", on: false }]]]);
+  assert.deepEqual(onNow(r, members), ["kitchen"]);
+  assert.deepEqual(onNow(r, new Map()), []);
+  assert.equal(onNow(r, null), null);
+});
+
+test("what kind of Radio, in words: a browser that said which, one that paired before it could, and none said", () => {
+  assert.equal(kindText("Chrome on Android"), "Chrome on Android");
+  assert.equal(kindText("R1"), "R1");
+  assert.equal(kindText("browser"), "A web browser. Which one wasn't kept when it paired");
+  assert.equal(kindText(null), "Not given");
+});
+
+test("a Radio opened: what it is, when and by whom it was added, who it follows, and where it is now", () => {
+  process.env.TZ = "Pacific/Auckland";
+  const now = new Date("2026-12-05T03:00:00Z");
+  const r = { ref: "r1", name: "Pat's laptop", model: "Firefox on Windows", channels: [{ ref: "k", name: "kitchen" }], addedBy: "chris@x.nz", addedAt: "2026-12-05T01:02:03Z", person: "pat@x.nz" };
+  const facts = radioFacts(r, { on: ["kitchen"], now }).map(([term, value]) => [term, plain(value)]);
+  assert.deepEqual(facts, [
+    ["What it is", "Firefox on Windows"],
+    ["Added", "Today, 2:02 pm, by chris@x.nz"],
+    ["Follows", "pat@x.nz"],
+    ["On now", "kitchen"],
+  ]);
+  const own = radioFacts({ ...r, person: null, model: null }, { on: [], now }).map(([term, value]) => [term, plain(value)]);
+  assert.deepEqual(own.slice(2), [["Follows", "No one: it has its own Channels"], ["On now", "Not on a Channel now"]]);
+  assert.equal(radioFacts(r, { on: null, now }).some(([t]) => t === "On now"), false, "left out when the Members aren't known");
+});
+
+// A compact Radio card (#626): "More" is a small toggle on the Added line, not a row of its own.
+
+test("a Radio's More toggle: says More closed and Less open, and names the Radio for a screen reader", () => {
+  assert.deepEqual(moreToggle(false, "Pat's laptop"), { text: "More", label: "More about Pat's laptop", expanded: "false" });
+  assert.deepEqual(moreToggle(true, "Pat's laptop"), { text: "Less", label: "More about Pat's laptop", expanded: "true" });
+});
+
+// Log out (#633): ends the Person's Cloudflare Access session, then back to the Portal, which asks for sign-in.
+test("Log out goes to Access's logout on the Portal's host, and back to the Portal", () => {
+  assert.equal(LOGOUT, "/cdn-cgi/access/logout");
+  assert.equal(logoutHref("https://popsradio.chrisbarlow.nz"),
+    "/cdn-cgi/access/logout?returnTo=https%3A%2F%2Fpopsradio.chrisbarlow.nz%2Fportal%2F");
+});
+
+test("the header shows who is signed in, and Log out, only when someone is", () => {
+  const origin = "https://popsradio.chrisbarlow.nz";
+  assert.deepEqual(signedInHeader("nan@example.com", origin),
+    { who: "nan@example.com", text: "Log out", href: logoutHref(origin) });
+  assert.equal(signedInHeader("", origin), null);
+  assert.equal(signedInHeader(undefined, origin), null);
+  assert.equal(signedInHeader(null, origin), null);
+  // A script's service token is not a Person: it has no browser session to end.
+  assert.equal(signedInHeader("service:abc123", origin), null);
 });

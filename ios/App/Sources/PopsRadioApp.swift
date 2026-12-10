@@ -49,7 +49,7 @@ struct RadioView: View {
             VStack(spacing: 24) {
                 HStack {
                     if paired && !radio.channels.isEmpty {
-                        Button { if radio.talk == nil { showingChannels = true } } label: {
+                        Button { if radio.talk == nil && !radio.openSwitch { showingChannels = true } } label: {
                             HStack(spacing: 6) {
                                 Text(title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.6)
                                 Image(systemName: "chevron.down").font(.headline)
@@ -68,11 +68,34 @@ struct RadioView: View {
                     }
                     .accessibilityLabel("Settings")
                 }
+                // This iPhone open (#661): the red band with the Channel's name, or PAUSED.
+                if radio.openBand || radio.openPaused {
+                    OpenBand(paused: !radio.openBand, channel: title)
+                }
+                if let said = radio.openSaid {
+                    Text(said)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("open-said")
+                }
                 if let line = radio.privateLine {
                     Text(line)
                         .font(.headline)
                         .multilineTextAlignment(.center)
                         .accessibilityIdentifier("private-line")
+                }
+                if let line = radio.openLine {
+                    Text(line)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("open-line")
+                }
+                // The Channel's Taking turns changed, for 5 s, with no sound (#698).
+                if let notice = radio.turnsNotice {
+                    Text(notice)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("turns-notice")
                 }
                 if paired && radio.channels.count > 1 {
                     ChannelDots(channels: radio.channels, current: radio.current)
@@ -81,10 +104,21 @@ struct RadioView: View {
                 // The closed Account's line shows even before any Channel was joined (#450).
                 if radio.closedLine != nil || canTalk && (!radio.transcripts.isEmpty || radio.pausedLine != nil) {
                     TranscriptsView(radio: radio)
-                        .frame(maxHeight: 260)
+                        .frame(maxHeight: radio.openSwitch ? 100 : 260) // room for the band and the switch at OPEN
                 }
+                // The talk button and what sits by it are laid out first, so a crowded screen
+                // (#744) never pushes them off the bottom: the state area and the Transcripts
+                // above them scroll in what's left.
                 if canTalk {
-                    TalkButton(press: { radio.press() }, release: { radio.release() })
+                    VStack(spacing: 24) {
+                        NoteField(radio: radio)
+                        OpenSwitch(open: radio.openSwitch) { radio.setOpen($0) }
+                        TalkButton(title: talkTitle, subtitle: radio.inLine ? "Tap to leave" : nil,
+                                   height: radio.openSwitch ? 90 : 180, holdStart: radio.openHoldStart,
+                                   press: { radio.press() }, release: { radio.release() })
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                 }
             }
             .foregroundStyle(textColour)
@@ -93,7 +127,7 @@ struct RadioView: View {
             .padding()
         }
         .sheet(isPresented: $showingSettings) {
-            SettingsView(settings: radio.settings, radio: radio) { radio.update($0) }
+            SettingsView(settings: radio.settings, radio: radio, turns: radio.takingTurns) { radio.update($0) }
         }
         .sheet(isPresented: $showingChannels) {
             ChannelListView(channels: radio.channels, current: radio.current?.ref) { radio.choose($0) }
@@ -110,37 +144,18 @@ struct RadioView: View {
     }
 
     /// The state, the Talker and who's on: swiped left for the next Channel, right for the one before.
+    /// Centred in its room while it fits; scrolled, from its top, when the Members are too many (#744).
     private var stateArea: some View {
-        VStack(spacing: 24) {
-            Spacer()
-            // The state word stays big whatever the text size, and on one line: NOT CONNECTED
-            // shrinks to fit a narrow iPhone, as it does on the R1. The names follow Dynamic Type.
-            Text(radio.state.look.word)
-                .font(.system(size: wordSize, weight: .heavy))
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .layoutPriority(1)
-                .multilineTextAlignment(.center)
-                .accessibilityIdentifier("state")
-            if let talker = radio.state.talkerLine {
-                Text(talker).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
-            }
-            if let detail {
-                Text(detail).font(.body).multilineTextAlignment(.center)
-            }
-            if radio.screen == .ready {
-                VStack(spacing: 8) {
-                    Text("\(radio.members.count) on").font(.headline)
-                    ForEach(radio.members, id: \.id) { member in
-                        Text(member.name).font(.title3)
-                    }
-                }
-            }
-            Spacer()
+        ViewThatFits(in: .vertical) {
+            stateLines
+            ScrollView { stateLines }
+                .scrollIndicators(.visible)
+                .accessibilityIdentifier("state-area-scroll")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-        .gesture(
+        // Alongside, not in place of, the scroll's own drag, so a crowded list still scrolls.
+        .simultaneousGesture(
             DragGesture(minimumDistance: 30)
                 .onEnded { drag in
                     guard paired, abs(drag.translation.width) > max(60, abs(drag.translation.height)) else { return }
@@ -151,8 +166,74 @@ struct RadioView: View {
         .accessibilityAction(named: "Channel before") { radio.swipe(by: -1) }
     }
 
+    /// The state area's lines, with room above and below while there's room.
+    private var stateLines: some View {
+        VStack(spacing: 24) {
+            Spacer(minLength: 0)
+            // The state word stays big whatever the text size, and on one line: NOT CONNECTED
+            // shrinks to fit a narrow iPhone, as it does on the R1. The names follow Dynamic Type.
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                Text(radio.state.look.word)
+                    .font(.system(size: wordSize, weight: .heavy))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .layoutPriority(1)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("state")
+                // The Talker's countdown from 10 s left, in large figures beside TALKING (#697).
+                if case .figures(let seconds)? = radio.countdown {
+                    Text("\(seconds)")
+                        .font(.system(size: wordSize * 1.6, weight: .heavy))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .accessibilityLabel("\(seconds) seconds left")
+                        .accessibilityIdentifier("countdown")
+                }
+            }
+            // A listener's countdown, "Pop · 8 s left", in place of "Pop is talking" (#697).
+            if case .line(let line)? = radio.countdown {
+                Text(line).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("countdown-line")
+            } else if let talker = radio.state.talkerLine {
+                Text(talker).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
+            }
+            // The Line (#698): "You're next", "Next: Bob, Cat", "Bob is waiting", your turn, or missed.
+            if let line = radio.lineLine {
+                Text(line).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("line-line")
+            }
+            // READY's line while another Member is open (RFC 0012).
+            if radio.state == .ready, let open = radio.openReadyLine {
+                Text(open).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("open-ready-line")
+            }
+            if let detail {
+                Text(detail).font(.body).multilineTextAlignment(.center)
+            }
+            if radio.screen == .ready {
+                VStack(spacing: 8) {
+                    Text("\(radio.members.count) on").font(.headline)
+                    ForEach(radio.members, id: \.id) { member in
+                        Text(OpenMembers.listed(member)).font(.title3)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     private var title: String {
         radio.channel.isEmpty ? Radio.name : "#\(radio.channel)"
+    }
+
+    /// HOLD TO TALK at PUSH; at OPEN, how to pause while open, or to carry on while not. IN LINE
+    /// while waiting in the Line, PUSH or OPEN (#698).
+    private var talkTitle: String {
+        if radio.inLine { return "IN LINE" }
+        guard radio.openSwitch else { return "HOLD TO TALK" }
+        // At OPEN a tap only shows a hint: the button says how long to hold (RFC 0014, #730).
+        return radio.openBand ? "HOLD 3 S TO PAUSE" : "HOLD 3 S TO CARRY ON"
     }
 
     private var canTalk: Bool {
@@ -208,6 +289,27 @@ struct PrivateChip: View {
     }
 }
 
+/// The red OPEN band with the Channel's name while this iPhone is open, for as long as it is
+/// (docs/client-behaviour.md, "Open mode"); never while paused, when it reads PAUSED in grey.
+struct OpenBand: View {
+    let paused: Bool
+    let channel: String
+
+    var body: some View {
+        Text(paused ? "PAUSED" : "OPEN · \(channel)")
+            .font(.title2.weight(.heavy))
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(Color(hex: paused ? 0x555555 : RadioState.talking.look.background),
+                        in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.8), lineWidth: 2))
+            .accessibilityLabel(paused ? "Paused" : "Open on \(channel). Everyone on this channel can hear you")
+            .accessibilityIdentifier("open-band")
+    }
+}
+
 /// One dot for each of a paired iPhone's Channels, in the Portal's order, the one it's on filled.
 struct ChannelDots: View {
     let channels: [ListedChannel]
@@ -257,10 +359,13 @@ struct ChannelListView: View {
     }
 }
 
-/// The settings sheet: who is signed in, with Sign out (#325); the Member name, the Channel name and the token.
+/// The settings sheet: who is signed in, with Sign out (#325); the Member name, the Channel name
+/// and the token, and the Channel's Taking turns, read only (docs/client-behaviour.md, "Settings").
 struct SettingsView: View {
     @State var settings: RadioSettings
     let radio: RadioModel
+    /// The Channel's Taking turns: only an Owner or Admin changes it, in the Portal.
+    var turns: TakingTurns = .breakIn
     var save: (RadioSettings) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -285,6 +390,14 @@ struct SettingsView: View {
                 } footer: {
                     // TEMPORARY(hack day): joining by name goes with #289.
                     Text("For the hack day: with a name, a Channel and the token, this iPhone joins that Channel by name instead of the Channels an Admin gave it.")
+                }
+                Section {
+                    Text(turns.settingsLine)
+                        .accessibilityIdentifier("taking-turns")
+                } header: {
+                    Text("Taking turns")
+                } footer: {
+                    Text(TakingTurns.settingsNote)
                 }
                 Section {
                     SecureField("Token", text: $settings.token)

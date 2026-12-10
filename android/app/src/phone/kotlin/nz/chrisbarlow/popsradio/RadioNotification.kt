@@ -9,13 +9,17 @@ package nz.chrisbarlow.popsradio
  */
 data class RadioNotification(val title: String, val text: String, val talk: String, val closed: Boolean = false) {
     companion object {
-        fun of(channel: String, state: RadioState?, talker: String?, on: Int): RadioNotification {
+        /**
+         * [open]: the talk button's words while the switch is at OPEN ([OpenSwitch.button], #656),
+         * so Talk reads Pause or Carry on; null at PUSH.
+         */
+        fun of(channel: String, state: RadioState?, talker: String?, on: Int, open: String? = null): RadioNotification {
             val who = talker ?: "Someone"
             val text = when (state) {
                 null, RadioState.CONNECTING -> "Connecting…"
                 RadioState.NOT_CONNECTED -> "Not connected"
                 RadioState.CLOSED -> "CLOSED. ${AccountClosed.LINE}"
-                RadioState.READY -> "$on on"
+                RadioState.READY -> if (open == OpenSwitch.PAUSE) "Open: $on on can hear you" else "$on on"
                 RadioState.ASKING -> "Asking for the Floor…"
                 RadioState.TALKING -> "You're talking"
                 RadioState.WAIT -> "Wait: $who is talking"
@@ -25,7 +29,11 @@ data class RadioNotification(val title: String, val text: String, val talk: Stri
             return RadioNotification(
                 title = if (channel.isEmpty()) "Pop's Radio" else "#$channel",
                 text = text,
-                talk = if (ending) "End" else "Talk",
+                talk = when (open) {
+                    OpenSwitch.PAUSE -> "Pause"
+                    OpenSwitch.CARRY_ON -> "Carry on"
+                    else -> if (ending) "End" else "Talk"
+                },
                 closed = state == RadioState.CLOSED,
             )
         }

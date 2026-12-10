@@ -11,6 +11,7 @@
 #define BUSY_SAMPLES MS((PR_BUSY_TONES - 1) * PR_BUSY_EVERY_MS + PR_BUSY_MS)
 #define NO_LINK_SAMPLES MS((PR_NO_LINK_BUZZES - 1) * PR_NO_LINK_EVERY_MS + PR_NO_LINK_MS)
 #define ROGER_SAMPLES MS(PR_ROGER_MS + PR_ROGER_TAIL_MS)
+#define NOTICE_SAMPLES MS(2 * PR_NOTICE_MS + PR_NOTICE_GAP_MS)
 
 /* Retuning a length must not outgrow the buffer size the callers were told. */
 _Static_assert(CHIRP_SAMPLES <= PR_SOUND_MAX_SAMPLES, "chirp is longer than PR_SOUND_MAX_SAMPLES");
@@ -18,6 +19,7 @@ _Static_assert(KERCHUNK_SAMPLES <= PR_SOUND_MAX_SAMPLES, "kerchunk is longer tha
 _Static_assert(BUSY_SAMPLES <= PR_SOUND_MAX_SAMPLES, "busy is longer than PR_SOUND_MAX_SAMPLES");
 _Static_assert(NO_LINK_SAMPLES <= PR_SOUND_MAX_SAMPLES, "no-link is longer than PR_SOUND_MAX_SAMPLES");
 _Static_assert(ROGER_SAMPLES <= PR_SOUND_MAX_SAMPLES, "roger is longer than PR_SOUND_MAX_SAMPLES");
+_Static_assert(NOTICE_SAMPLES <= PR_SOUND_MAX_SAMPLES, "notice is longer than PR_SOUND_MAX_SAMPLES");
 
 /* Loudness of sample i of n, 0 to 1: a straight fade in, then flat with a straight fade out. The
  * first and last samples are silent. With fade_away the sound instead fades to silence over
@@ -35,13 +37,17 @@ static int16_t sample(float x, size_t i, size_t n, int fade_away) {
     return (int16_t)(x * envelope(i, n, fade_away) * PR_SOUND_GAIN * 32767.0f);
 }
 
-static void tone(int16_t *out, size_t n, int hz, int square) {
+static void tone_at(int16_t *out, size_t n, int hz, int square, float level) {
     for (size_t i = 0; i < n; i++) {
         size_t phase = i * (size_t)hz % PR_SOUND_RATE; /* where in the cycle, in 1/PR_SOUND_RATE of a turn */
         float x = square ? (phase < PR_SOUND_RATE / 2 ? 1.0f : -1.0f)
                          : sinf(TWO_PI * (float)phase / PR_SOUND_RATE);
-        out[i] = sample(x, i, n, 0);
+        out[i] = (int16_t)(sample(x, i, n, 0) * level);
     }
+}
+
+static void tone(int16_t *out, size_t n, int hz, int square) {
+    tone_at(out, n, hz, square, 1.0f);
 }
 
 /* White noise through a band-pass at hz. The generator starts from the same seed every time, so
@@ -73,6 +79,7 @@ size_t pr_sound_samples(pr_sound s) {
     case PR_SOUND_BUSY: return BUSY_SAMPLES;
     case PR_SOUND_NO_LINK: return NO_LINK_SAMPLES;
     case PR_SOUND_ROGER: return ROGER_SAMPLES;
+    case PR_SOUND_NOTICE: return NOTICE_SAMPLES;
     default: return 0;
     }
 }
@@ -99,6 +106,10 @@ size_t pr_sound_make(pr_sound s, int16_t *out, size_t cap) {
     case PR_SOUND_ROGER:
         tone(out, MS(PR_ROGER_MS), PR_ROGER_HZ, 0);
         noise(out + MS(PR_ROGER_MS), MS(PR_ROGER_TAIL_MS), PR_ROGER_TAIL_HZ, 1);
+        break;
+    case PR_SOUND_NOTICE:
+        tone_at(out, MS(PR_NOTICE_MS), PR_NOTICE_HZ_LOW, 0, PR_NOTICE_LEVEL);
+        tone_at(out + MS(PR_NOTICE_MS + PR_NOTICE_GAP_MS), MS(PR_NOTICE_MS), PR_NOTICE_HZ_HIGH, 0, PR_NOTICE_LEVEL);
         break;
     default:
         break;

@@ -3,6 +3,7 @@ package nz.chrisbarlow.popsradio
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -66,20 +67,34 @@ class ManagedOAuth(private val http: RadioLink.Http) {
         }
     }
 
-    /** The authorization server for [signInUrl], from its 401's `resource_metadata`. */
+    /**
+     * The authorization server for [signInUrl], from its 401's `resource_metadata`. Every URL
+     * it follows must be `https`, and the server's metadata must name as its `issuer` the URL
+     * it was fetched for (RFC 8414 section 3.3). Only a sign-in URL that is itself plain `http`
+     * (a debug build's local stand-in for Access) lets plain `http` through, and then only to
+     * the sign-in URL's own host and port.
+     */
     fun discover(signInUrl: String): Server {
+        fun secure(url: String, what: String): String {
+            if (!allowed(url, signInUrl)) throw IOException("$what isn't https")
+            return url
+        }
         val challenge = get(signInUrl)
         val metadataUrl = resourceMetadata(challenge.headers["www-authenticate"])
             ?: throw IOException("the sign-in URL didn't say where to sign in (HTTP ${challenge.status})")
-        val resource = json(get(metadataUrl), "the sign-in's resource metadata")
+        val resource = json(get(secure(metadataUrl, "the sign-in's resource metadata")), "the sign-in's resource metadata")
         val issuer = resource.optJSONArray("authorization_servers")?.optString(0)?.trimEnd('/')?.ifEmpty { null }
             ?: throw IOException("the sign-in's resource metadata names no authorization server")
+        secure(issuer, "the authorization server")
         val m = json(get("$issuer/.well-known/oauth-authorization-server"), "the authorization server's metadata")
+        if (m.optString("issuer").trimEnd('/') != issuer) {
+            throw IOException("the authorization server's metadata names another issuer")
+        }
         val methods = m.optJSONArray("code_challenge_methods_supported")
         if (methods != null && (0 until methods.length()).none { methods.optString(it) == "S256" }) {
             throw IOException("the authorization server doesn't offer PKCE S256")
         }
-        fun endpoint(k: String) = m.optString(k).ifEmpty { null }
+        fun endpoint(k: String) = m.optString(k).ifEmpty { null }?.let { secure(it, "the $k") }
         return Server(
             resource = resource.optString("resource").ifEmpty { signInUrl },
             authorize = endpoint("authorization_endpoint") ?: throw IOException("no authorization endpoint"),
@@ -155,6 +170,19 @@ class ManagedOAuth(private val http: RadioLink.Http) {
         const val CLIENT_NAME = "Pop's Radio for Android"
         /** How long a sign-in waits for its callback: long enough to fetch a one-time PIN, as talk.html's. */
         const val PENDING_MS = 15 * 60 * 1_000L
+
+        /**
+         * Whether discovery may follow [url] when signing in at [signInUrl]: `https` with a
+         * host, or plain `http` to the same host and port as a sign-in URL that is plain `http`.
+         */
+        fun allowed(url: String, signInUrl: String): Boolean {
+            val u = runCatching { URI(url) }.getOrNull() ?: return false
+            if (u.host.isNullOrEmpty() || u.rawUserInfo != null) return false
+            if (u.scheme.equals("https", ignoreCase = true)) return true
+            val s = runCatching { URI(signInUrl) }.getOrNull() ?: return false
+            return u.scheme.equals("http", ignoreCase = true) && s.scheme.equals("http", ignoreCase = true) &&
+                u.host.equals(s.host, ignoreCase = true) && u.port == s.port
+        }
 
         /** `resource_metadata` from a `WWW-Authenticate: Bearer ...` challenge. */
         fun resourceMetadata(header: String?): String? =

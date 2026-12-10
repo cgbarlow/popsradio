@@ -1,5 +1,6 @@
 // The browser Radio's Transcript log: the newest Transcript first, each with the time
-// its Turn ended (`at`, ms since 1970), which is unique within a Channel.
+// its Turn ended (`at`, ms since 1970), which is unique within a Channel. Notes (RFC 0011)
+// are lines too, placed by their own `at` among the Transcripts.
 // No DOM, so node --test can check it; talk.js draws it.
 
 /** `lines` and `more` as one log, newest first. A line whose `at` is already there is left out. */
@@ -9,9 +10,16 @@ export function mergeLines(lines, more) {
   return [...byAt.values()].sort((a, b) => b.at - a.at);
 }
 
-/** The Talker's name, marked when it's you. */
-export function who({ name, you }) {
-  return you ? `${name} (you)` : name;
+/** The pencil before a Note's name, so typed words are never taken for spoken ones (RFC 0011). */
+export const PENCIL = "✎";
+
+/**
+ * The Talker's name, marked when it's you: words and a name (talk-names.js), the name drawn
+ * in a <bdi> (#559). A Note's has the pencil before it: "✎ Bob".
+ */
+export function who({ name, you, note }) {
+  const parts = note ? [`${PENCIL} `, { name }] : [{ name }];
+  return you ? [...parts, " (you)"] : parts;
 }
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

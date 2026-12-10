@@ -23,11 +23,11 @@ const reachable = await fetch(BASE).then(() => true, () => false);
 const access = reachable ? await playAccess({ certsPort: Number(process.env.CERTS_PORT ?? 8798) }).catch(() => null) : null;
 after(() => access?.close());
 
-/** The Portal API as the first Account's Owner. */
+/** The Portal API as the first Account's Owner. Every change says JSON, body or not, as the Portal does. */
 async function portal(path, method = "GET", body) {
   const r = await fetch(`${BASE}/portal/api${path}`, {
     method,
-    headers: { "Cf-Access-Jwt-Assertion": await access.token(access.PORTAL_AUD, access.OWNER), ...(body !== undefined && { "Content-Type": "application/json" }) },
+    headers: { "Cf-Access-Jwt-Assertion": await access.token(access.PORTAL_AUD, access.OWNER), ...(method !== "GET" && { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
@@ -84,7 +84,9 @@ test("signed in: the Person's Channels, following them, then signed out with a n
   assert.equal(got.state, "list");
   assert.deepEqual(got.list.map((c) => c.ref), [kitchen, hall]);
   assert.equal(got.radio, name);
-  assert.deepEqual(screenFor(got, signedIn), { screen: "setup", line: `Signed in as ${PAT}, in ${step.account.name}` });
+  // The first Account has no name, so the service gives its id, which the line leaves out (#503).
+  assert.equal(step.account.name, step.account.id);
+  assert.deepEqual(screenFor(got, signedIn), { screen: "setup", line: `Signed in as ${PAT}` });
 
   // Signing out: the key goes, a new one is made, and that one is no one's.
   const old = (await service.key()).pub;

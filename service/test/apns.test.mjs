@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 
-const { apnsSender, TOPIC } = await import("../src/apns.ts");
+const { apnsSender, apnsAlertSender, TOPIC, ALERT_TOPIC } = await import("../src/apns.ts");
 
 /** A .p8 key as Apple gives it: a P-256 private key, PKCS #8 in PEM. */
 function p8() {
@@ -142,4 +142,46 @@ test("nothing the sender logs carries the key or the JWT", async () => {
     assert.ok(!l.includes(jwt) && !l.includes(jwt.split(".")[2]), "no JWT");
     assert.ok(!l.includes(body), "no key");
   }
+});
+
+// apns-alert (#479, protocol "Each Kind's Request"): an ordinary notification, beside Push to Talk.
+const REF = "3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21";
+
+test("an apns-alert push is an alert to the bundle id, collapsed by the Channel, with a fallback that says nothing private", async () => {
+  const apns = fakeFetch();
+  const now = 1_800_000_000_000;
+  const send = apnsAlertSender(config(p8()), apns.fn, () => now);
+  const payload = { ref: REF, event: "turn", turn: "9b2e4c1d7a3f5e60" };
+  assert.deepEqual(await send.send({ token: DEVICE, env: "sandbox", payload }), { status: 200 });
+  const [r] = apns.seen;
+  assert.equal(r.url, `https://api.sandbox.push.apple.com/3/device/${DEVICE}`);
+  assert.equal(r.headers.get("apns-push-type"), "alert");
+  assert.equal(r.headers.get("apns-topic"), "nz.chrisbarlow.popsradio");
+  assert.equal(ALERT_TOPIC, "nz.chrisbarlow.popsradio");
+  assert.equal(r.headers.get("apns-priority"), "10");
+  assert.equal(r.headers.get("apns-expiration"), String(now / 1000 + 3600));
+  assert.equal(r.headers.get("apns-collapse-id"), REF);
+  assert.deepEqual(JSON.parse(r.body), {
+    aps: { alert: { title: "Pop's Radio", body: "Someone is talking" }, "mutable-content": 1, "thread-id": REF, sound: "default" },
+    ...payload,
+  });
+});
+
+test("an apns-alert quiet update has priority 5, no sound and a passive interruption level; a transcript says Someone spoke", async () => {
+  const apns = fakeFetch();
+  const send = apnsAlertSender(config(p8(), { APNS_ALERT_TOPIC: "nz.example.other" }), apns.fn);
+  const payload = { ref: REF, event: "transcript", turn: "9b2e4c1d7a3f5e60", quiet: true };
+  await send.send({ token: DEVICE, env: "production", payload });
+  const [r] = apns.seen;
+  assert.equal(r.headers.get("apns-topic"), "nz.example.other");
+  assert.equal(r.headers.get("apns-priority"), "5");
+  assert.deepEqual(JSON.parse(r.body), {
+    aps: { alert: { title: "Pop's Radio", body: "Someone spoke" }, "mutable-content": 1, "thread-id": REF, "interruption-level": "passive" },
+    ...payload,
+  });
+});
+
+test("an apns-alert refusal comes back with APNs' reason, for the notifier to judge", async () => {
+  const send = apnsAlertSender(config(p8()), fakeFetch(410, "Unregistered").fn);
+  assert.deepEqual(await send.send({ token: DEVICE, env: "production", payload: { ref: REF, event: "turn", turn: "0".repeat(16) } }), { status: 410, reason: "Unregistered" });
 });

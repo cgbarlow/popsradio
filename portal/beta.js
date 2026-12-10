@@ -3,8 +3,8 @@
 // check it without a browser. The API (service/src/beta.ts) is at /portal/api/beta, at
 // this origin, behind the same Access sign-in as the rest of the Portal. Anyone but a
 // Steward gets 404 there, as if it weren't.
-import { countryName, RADIOS, WIFI } from "../beta/form.js?v=332-review";
-import { expiresText, inviteMadeText } from "./portal.js?v=415-move";
+import { countryName, RADIOS, WIFI } from "../beta/form.js?v=689-turns";
+import { expiresText, inviteMadeText } from "./portal.js?v=689-turns";
 
 const API = "/portal/api/beta";
 
@@ -28,7 +28,8 @@ export function betaApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
       res = await fetchImpl(API + path, {
         method,
         credentials: "same-origin",
-        headers: body === undefined ? {} : { "Content-Type": "application/json" },
+        // Every change says JSON, with a body or without: the service takes a change no other way.
+        headers: method === "GET" ? {} : { "Content-Type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch {

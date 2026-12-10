@@ -1,6 +1,7 @@
 /* The five Radio sounds, protocol v0.1 (docs/protocol.md, "What clients show and play"), made in
  * code as 16 kHz mono signed 16-bit samples: the same form as codec 0 audio. The values follow
- * service/public/sounds.js, so the ESP32 Radio sounds like the browser.
+ * service/public/sounds.js, so the ESP32 Radio sounds like the browser. The notice tone is not a
+ * protocol sound: the R1 and the puck play it for a Turn on another Channel (RFC 0009).
  * Plain C11, no allocation: the caller supplies the buffer. */
 #ifndef PR_SOUNDS_H
 #define PR_SOUNDS_H
@@ -34,6 +35,12 @@
 #define PR_ROGER_TAIL_HZ 2000
 #define PR_ROGER_TAIL_MS 150
 
+#define PR_NOTICE_HZ_LOW 784 /* notice: a soft two-note chime, rising a fourth, for a Turn elsewhere */
+#define PR_NOTICE_HZ_HIGH 1047
+#define PR_NOTICE_MS 90
+#define PR_NOTICE_GAP_MS 40
+#define PR_NOTICE_LEVEL 0.5f /* half the other sounds' gain: a chime, not a signal */
+
 #define PR_SOUND_RATE 16000
 #define PR_SOUND_MAX_SAMPLES 12000 /* the longest sound (busy): a buffer this big holds any of them */
 
@@ -43,6 +50,7 @@ typedef enum {
     PR_SOUND_BUSY,     /* `denied` */
     PR_SOUND_NO_LINK,  /* button down with no connection */
     PR_SOUND_ROGER,    /* `end` of someone else's Turn */
+    PR_SOUND_NOTICE,   /* a Turn on another Channel: RFC 0009's notice tone */
     PR_SOUND_COUNT
 } pr_sound;
 

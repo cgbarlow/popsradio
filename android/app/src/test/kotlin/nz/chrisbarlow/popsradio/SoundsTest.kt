@@ -14,6 +14,7 @@ class SoundsTest {
         "chirp" to Sounds.chirp(), "buzz" to Sounds.buzz(), "busy" to Sounds.busy(),
         "kerchunk" to Sounds.kerchunk(), "roger" to Sounds.roger(), "tick" to Sounds.tick(),
         "chime private" to Sounds.chime(private = true), "chime transcribe" to Sounds.chime(private = false),
+        "notice" to Sounds.notice(), "in line" to Sounds.inLine(), "chirp twice" to Sounds.chirpTwice(),
     )
 
     private fun ms(s: ShortArray) = s.size * 1000 / Sounds.RATE
@@ -38,8 +39,8 @@ class SoundsTest {
 
     @Test fun everySoundIsShortAndNeverClips() = all.forEach { (name, s) ->
         assertTrue("$name is ${ms(s)} ms", ms(s) in 40..700)
-        // Loud enough to hear, except the kerchunk, which is meant to be faint (#92).
-        val floor = if (name == "kerchunk") 1500 else 3000
+        // Loud enough to hear, except the kerchunk and the in-line tick, which are meant to be faint (#92, #694).
+        val floor = if (name == "kerchunk" || name == "in line") 1500 else 3000
         assertTrue("$name peaks at ${peak(s)}", peak(s) in floor..Sounds.PEAK)
     }
 
@@ -105,6 +106,25 @@ class SoundsTest {
             assertTrue("no pitch at $f Hz", share(s, f, 0, 8) < 0.3)
     }
 
+    /** The in-line tone (#694): one soft tick, never the busy tone. */
+    @Test fun theInLineToneIsASoftTick() {
+        val s = Sounds.inLine()
+        assertTrue("short: ${ms(s)} ms", ms(s) <= 50)
+        assertTrue("all over in a few ms", rms(s, 8, ms(s)) < rms(s, 0, 4) / 20)
+        assertTrue("softer than the tick", peak(s) < peak(Sounds.tick()) / 2)
+    }
+
+    /** Your turn from the Line (#727, RFC 0014): the squelch chirp twice, 120 ms apart. */
+    @Test fun yourTurnIsTheChirpTwice() {
+        val s = Sounds.chirpTwice()
+        val c = Sounds.chirp()
+        assertEquals(c.size * 2 + 120 * Sounds.RATE / 1000, s.size)
+        assertTrue("the first chirp", c.indices.all { s[it] == c[it] })
+        assertTrue("120 ms of quiet", (c.size until c.size + 120 * Sounds.RATE / 1000).all { s[it] == 0.toShort() })
+        val second = s.size - c.size
+        assertTrue("the second chirp", c.indices.all { s[second + it] == c[it] })
+    }
+
     /**
      * The mode chime (#124, docs/protocol.md "Private"): two short notes, falling for
      * Private, rising for Transcribe, quieter than the chirp.
@@ -127,6 +147,17 @@ class SoundsTest {
         val chime = rms(s, 0, ms(s)); val chirp = rms(Sounds.chirp(), 0, ms(Sounds.chirp()))
         assertTrue("quieter than the chirp: $chime vs $chirp", chime < chirp)
         assertTrue("not the roger beep's pitch", share(s, Sounds.ROGER_HZ, 20, Sounds.CHIME_NOTE_MS - 20) < 0.1)
+    }
+
+    /** The notice tone (#606, docs/client-behaviour.md "Notes"): 784 then 1047 Hz, soft and short, like the puck's. */
+    @Test fun theNoticeToneRisesAFourthQuietly() {
+        val s = Sounds.notice()
+        val n = Sounds.NOTICE_NOTE_MS; val second = n + Sounds.NOTICE_GAP_MS
+        assertEquals("90 + 40 + 90 ms", 220, ms(s))
+        assertTrue("starts at 784 Hz", share(s, Sounds.NOTICE_LOW_HZ, 10, n - 10) > 0.5)
+        assertTrue("and ends at 1047 Hz", share(s, Sounds.NOTICE_HIGH_HZ, second + 10, second + n - 10) > 0.5)
+        assertTrue("a gap between the notes", rms(s, n + 5, second - 5) < 1)
+        assertTrue("at the mode chime's level", peak(s) <= (Sounds.CHIME_LEVEL * Sounds.PEAK).toInt())
     }
 
     @Test fun pcmBytesAreLittleEndian() {

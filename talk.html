@@ -7,9 +7,11 @@
 <meta name="description" content="A browser Radio for Pop's Radio: join a Channel and hold to talk.">
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
-<!-- ?v=: bump when talk/talk.css or talk/talk.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page. -->
-<link rel="stylesheet" href="talk/talk.css?v=449">
-<script type="module" src="talk/talk.js?v=449"></script>
+<!-- ?v=: bump when anything in talk/ or talk-sw.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page.
+     Every module imports the next with this same ?v= (#625), so a deploy loads as one set:
+     node talk/module-versions.mjs talk.html <new> bumps them all, and talk/module-versions.test.mjs checks it. -->
+<link rel="stylesheet" href="talk/talk.css?v=743">
+<script type="module" src="talk/talk.js?v=743"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -24,6 +26,8 @@
        and QR code until an Admin adds it in the Portal. -->
   <section id="pairing" hidden>
     <h1>Pop's Radio</h1>
+    <!-- A Channel's link from the Portal (?channel=, #503): which Channel, and that signing in gets there. -->
+    <p id="for-channel" hidden></p>
     <p class="ask">Ask an Admin to add this Radio</p>
     <div id="qr" role="img" aria-label="QR code of the Pairing code"></div>
     <p id="code" aria-label="Pairing code">…</p>
@@ -32,7 +36,7 @@
     <!-- Signing in (#324, RFC 0006): the second way in, beneath the Pairing code. The browser
          goes through the site's sign-in (a one-time PIN by email) and comes back here. -->
     <div id="sign-in-box">
-      <p class="or">Or sign in, if an Admin has added you</p>
+      <p id="sign-in-or" class="or">Or sign in, if an Admin has added you</p>
       <label>Name for this Radio <span class="optional">(optional)</span> <input id="sign-in-name" maxlength="32" autocomplete="nickname" placeholder="Pat's laptop"></label>
       <button id="sign-in" type="button">Sign in</button>
       <div id="choose" hidden>
@@ -41,7 +45,6 @@
       </div>
       <p id="sign-in-note" class="small" role="status"></p>
     </div>
-    <p class="small"><a id="by-name" href="talk.html?channel=family">Join a Channel by name</a> instead, for now.</p>
   </section>
 
   <!-- Signed in with no Channels (#324): no Pairing code, which would give this one Radio
@@ -60,35 +63,81 @@
     <label id="name-label">Your name <input id="name" name="name" maxlength="32" required autocomplete="nickname"></label>
     <label id="channel-label">Channel <input id="channel" name="channel" maxlength="32" required pattern="[a-z0-9\-]{1,32}" value="family"></label>
     <label id="pick-label" hidden>Channel <select id="pick" name="pick"></select></label>
-    <!-- TEMPORARY(hack day): the shared test token, kept in this browser's localStorage only. -->
-    <label>Test token <input id="token" name="token" type="password" required autocomplete="off"></label>
-    <button type="submit">Join</button>
-    <p class="small">The token stays in this browser. Ask Chris for it.</p>
-    <p id="signed-in" class="small" hidden><span id="signed-in-line"></span> · <button class="sign-out quiet" type="button">Sign out</button></p>
+    <!-- TEMPORARY(hack day): the shared test token, kept in this browser's localStorage only.
+         Only joining by name asks for it: a paired or signed-in Radio's signature is enough (#503). -->
+    <label id="token-label">Test token <input id="token" name="token" type="password" required autocomplete="off"></label>
+    <button id="join" type="submit">Join</button>
+    <!-- From "change" on the Channel (#623): the Radio stays on its Channel while this shows,
+         and Back (or Escape) goes back to it. Join moves to the Channel picked. -->
+    <button id="back" class="quiet" type="button" hidden>Back to the Channel</button>
+    <p id="token-note" class="small">The token stays in this browser. Ask Chris for it.</p>
   </form>
 
   <section id="radio" hidden>
     <header id="strip">
       <span id="where"></span>
       <button id="change" type="button">change</button>
+      <!-- Settings (#614, #510): the gear opens them. Material Icons "settings", Apache 2.0. -->
+      <button id="gear" type="button" aria-label="Settings" title="Settings" aria-haspopup="dialog">
+        <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+      </button>
       <!-- The Private control (#136): the R1's chip. Both padlocks are here; the mode shows one.
            Material Icons "lock_open" and "lock", Apache 2.0. -->
       <button id="private" class="chip" type="button" data-icon="open" title="Private is off: tap for Private" disabled>
         <svg class="open" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10z"/></svg>
         <svg class="locked" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
-        <span class="words"><span id="private-text">Private: off</span><span class="sizer" aria-hidden="true" style="visibility: hidden">Private: off</span></span>
+        <span class="words"><span id="private-text">Private: off</span><span class="sizer" aria-hidden="true">Private: off</span></span>
       </button>
-      <p id="mode" hidden><span id="flip" role="status"></span></p>
+      <p id="mode" hidden><span id="flip" role="status"></span><span id="opened" role="status"></span></p>
     </header>
+    <!-- Settings (#614, docs/client-behaviour.md "Settings"): what was on the strip and the setup
+         screen, in one place. Open until closed; a Turn coming in closes them and shows LISTENING;
+         nothing here starts a Turn, the space bar included. -->
+    <dialog id="settings" aria-labelledby="settings-title">
+      <h2 id="settings-title">Settings</h2>
+      <p id="settings-where"></p>
+      <p><button id="settings-change" class="quiet" type="button">Change Channel</button></p>
+      <!-- Notifications (#482, RFC 0009): a paired Radio's one setting. Choosing "each Turn" or
+           "what was said" asks the browser's permission then, and only then, and subscribes
+           through the service worker, talk-sw.js. -->
+      <p id="notify-box" hidden>
+        <label>Notify me of <select id="notify"><option value="turns">each Turn</option><option value="words">what was said</option><option value="off">nothing</option></select></label>
+        <span id="notify-note" class="small" role="status"></span>
+      </p>
+      <p id="signed-in" hidden><span id="signed-in-line"></span> <button class="sign-out quiet" type="button">Sign out</button></p>
+      <!-- Logging out of this Radio (#595): a paired Radio that isn't signed in. Paired by code,
+           only an Admin removes it from the Account, so this browser forgets its key. -->
+      <p id="log-out-line" hidden><button id="log-out" class="quiet" type="button">Log out of this Radio</button></p>
+      <!-- Taking turns (RFC 0013, #692): the Channel's, read only; the Portal changes it. -->
+      <p id="turns-line" hidden><span id="turns-setting"></span><br><a id="turns-portal" class="small" href="portal/#channels">An Owner or Admin can change this in the Portal</a></p>
+      <p id="version" class="small"></p>
+      <button id="settings-close" type="button" autofocus>Done</button>
+    </dialog>
+    <!-- Open (RFC 0012, #653): the red band, with the Channel's name, while this Radio is open. -->
+    <p id="open-band" role="status" hidden></p>
     <div id="face">
-      <div id="word">CONNECTING</div>
+      <div id="word-row"><div id="word">CONNECTING</div><div id="count" hidden></div></div>
       <div id="who"></div>
       <div id="detail"></div>
     </div>
     <p id="codec-note" class="small" role="status" hidden></p>
     <ul id="members" aria-label="Members"></ul>
     <ol id="transcripts" aria-label="Transcripts" aria-live="polite"></ol>
-    <button id="talk" type="button">HOLD TO TALK</button>
+    <!-- Writing a Note (#605, RFC 0011): one line, Return or Send sends it. Disabled off the
+         Channel or while the Account is closed. The countdown shows once 50 are left. -->
+    <form id="note-box" autocomplete="off">
+      <label for="note" class="hidden-label">Write a note</label>
+      <input id="note" type="text" placeholder="Write a note" enterkeyhint="send" spellcheck="true" disabled>
+      <span id="note-left" aria-live="polite"></span>
+      <button id="note-send" type="submit" disabled>Send</button>
+    </form>
+    <!-- The PUSH / OPEN switch (#653, docs/client-behaviour.md "Open mode"): this page's own,
+         never kept, so each visit starts at PUSH. At OPEN a 3 s hold of the talk button pauses and
+         carries on, and a tap lines up on a Line up Channel (#726, RFC 0014). -->
+    <div id="talk-row">
+      <button id="open-switch" type="button" role="switch" aria-checked="false" aria-label="Open: talk hands-free" title="PUSH: hold to talk. OPEN: talk hands-free" disabled><span class="push">PUSH</span><span class="open">OPEN</span></button>
+      <button id="talk" type="button">HOLD TO TALK</button>
+    </div>
   </section>
 </main>
 </body>

@@ -52,11 +52,15 @@
 //                                   in "region" (#414), or with none the Account's region. 400
 //                                   for a region not one of src/region.ts's; 409 if taken
 //   PATCH  /channels/<ref>          {"name"} renames; {"archived": true|false}                  Owner, Admin
+//                                   archives or brings back; {"turns": "break-in"|"line-up"}
+//                                   sets its Taking turns (RFC 0013, #687): recorded, and every
+//                                   Member is told with `turns`. 400 for any other value; 409
+//                                   while it is moving. One of the three only: 400 otherwise
 //   PUT    /channels/order          {"refs": [every Channel's ref, each once]} → {"list"}       Owner, Admin
 //   DELETE /channels/<ref>          204; 409 unless archived. Removes its Transcripts           Owner, Admin
 //   PUT    /channels/<ref>/region   {"region"} → Channel: moves the Channel in use to another     Owner, Admin
 //                                   region (#415). Its new object there keeps its reference, name,
-//                                   Transcripts and Private; its Members are closed and join again
+//                                   Transcripts, Private and Taking turns; its Members are closed and join again
 //                                   at once. 400 for a region not one of src/region.ts's; 409 if
 //                                   it is in that region already, archived, or still moving to
 //                                   another region; 503 if the move stopped part way: send it
@@ -64,18 +68,24 @@
 //                                   then
 //   GET    /changes?limit=N         {"list": [ChangeEntry, …]} newest first; N 1 to 500, def. 50 Owner, Admin
 //   GET    /people                  {"list": [{"who", "role", "channels"}, …]}                  Owner, Admin
-//   POST   /people                  {"who", "role", "channels"} → 201 {"who", "role", "channels"}: Owner, Admin
+//   POST   /people                  {"who", "role", "channels"} → 201 {"who", "role", "channels", "emailed"}: Owner, Admin
 //                                   adds a Person by email (#338). 409 if they're in the Account
 //   GET    /invites                 {"list": [Invite, …]} the pending ones, oldest first         Owner, Admin
 //   POST   /invites                 {"email", "role", "channels"} → 201 Invite with "link" and    Owner, Admin
 //                                   "emailed": made, and emailed through the outbox. 409 if
 //                                   they're in the Account, or have a pending Invite to it
 //   DELETE /invites/<id>             204: revoked. 409 if used, revoked or expired already         Owner, Admin
+//   GET    /sign-in                 {"on", "failed", "waiting": [email, …]}: whether its Persons   Owner, Admin
+//                                   and pending Invites can sign in yet (#491): "waiting" are
+//                                   those the Access group didn't take at its last good sync
+//                                   (#490); "failed" if the last sync failed; "on" false, and
+//                                   nobody waiting, while the sync is off
+//   POST   /sign-in/retry           → the same: after a failed sync, the next try is now          Owner
 //
 // An Invite (#338, spec #327 "Invites") is {"id", "email", "role", "channels", "by",
 // "made", "expires"}: one use, for 7 days. Its link, /portal/?invite=<token>, is in the
 // answer that makes it and in its email, and nowhere else: the service keeps only the
-// token's SHA-256. "emailed" is false when the outbox couldn't send it (until #329, always),
+// token's SHA-256. "emailed" is false when the outbox didn't send it (src/outbox.ts),
 // and the Portal shows the link to copy.
 //
 // Accepting an Invite names no Account, like /accounts: any Person signed in may try.
@@ -116,9 +126,10 @@
 //                                   today's use (the UTC day), and the next 00:00 UTC. Only a
 //                                   Steward sets the quota
 //
-// A Channel is {"ref", "name", "position", "archived", "region"}: "region" is where its
+// A Channel is {"ref", "name", "position", "archived", "region", "turns"}: "region" is where its
 // object is (#414), which changes only when an Owner or Admin moves it (#415); Channels
-// made before #414 have the Account's region then. Names follow the join URL's rule: 1 to 32 of a-z, 0-9 and '-'.
+// made before #414 have the Account's region then. "turns" is its Taking turns, "break-in"
+// (the default) or "line-up" (RFC 0013), kept through archiving and moves. Names follow the join URL's rule: 1 to 32 of a-z, 0-9 and '-'.
 // 400 for a bad body, 404 for an unknown ref or Person, 405 for a method a path doesn't have. <who> is the Person's email (or
 // `service:<client id>`), URL-encoded. An Account always has an Owner: making the last
 // Owner anything else, or the last Owner leaving, is 409.
@@ -154,8 +165,10 @@
 //
 //   PATCH  /radios/<ref>           {"name"} renames it; {"channels": [ref, …]} sets the Channels   Owner, Admin
 //                                  it is on → Radio. 409 if another Radio has the name
-//   GET    /channels/<ref>/members {"list": [{"ref", "name", "model", "on"}, …]}: the paired       Owner, Admin
-//                                  Radios with the Channel, by name; `on` if on it now
+//   GET    /channels/<ref>/members {"list": [{"ref", "name", "model", "on", "open", "last"}, …]}: the Owner, Admin
+//                                  paired Radios with the Channel, by name; `on` if on it now;
+//                                  `open` if open on it now, by its own `open` (RFC 0012, #650);
+//                                  `last` when it last took a Turn or sent a Note there, ms or null (#636)
 //   PUT    /channels/<ref>/members/<radio ref>  adds the Radio to the Channel → Radio            Owner, Admin
 //   DELETE /channels/<ref>/members/<radio ref>  takes the Radio off the Channel → Radio          Owner, Admin
 //
@@ -200,13 +213,16 @@
 
 import type { Account, AddRefusal, Change, ChannelEntry, Deleting, Move, MoveRefusal, PersonRefusal, Role } from "./account.ts";
 import type { Refused } from "./radios.ts";
-import { CHANNEL_RE } from "./params.ts";
+import { paired } from "./radio.ts";
+import { CHANNEL_RE, isTurns, plainText } from "./params.ts";
+import { MOST_INVITES, MOST_PERSONS } from "./limits.ts";
 import { hasTestToken, identify } from "./identity.ts";
+import { notFromSite } from "./from-site.ts";
 import { ACCOUNT_HEADER, accountOf, directory, registerOf, seatOf } from "./which-account.ts";
 import { changed } from "./channel-list.ts";
 import type { Invite, InviteState } from "./directory.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
-import { outboxOf } from "./outbox.ts";
+import { EMAILS_A_DAY, letter, outboxOf, redacted, type Email } from "./outbox.ts";
 import { hashOf, newId, newToken } from "./random.ts";
 import { isRegion, regionFrom, REGIONS, type Whereabouts } from "./region.ts";
 
@@ -228,6 +244,7 @@ const REFUSED: Record<Exclude<Change, object> | PersonRefusal | AddRefusal | Exc
   "last owner": [409, "An Account always has an Owner: make someone else an Owner first"],
   "in already": [409, "They're already in the Account"],
   "bad channels": [400, "Give channels: a list of the Account's Channel refs, each once"],
+  full: [409, `The Account has ${MOST_PERSONS} Persons, the most it can: take someone out first`],
 };
 
 function answer(result: Change): Response {
@@ -316,6 +333,9 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: /^\/invites$/, roles: ADMINS, run: async (c) => json({ list: (await directory(c.env).invitesOf(c.account, now(c.env))).map(shown) }) },
   { method: "POST", path: /^\/invites$/, roles: ADMINS, run: makeInvite },
   { method: "DELETE", path: new RegExp(`^/invites/${REF}$`), roles: ADMINS, run: revokeInvite },
+  // Whether its people can sign in yet (#491), and an Owner's "Try again" after a failed sync.
+  { method: "GET", path: /^\/sign-in$/, roles: ADMINS, run: signIn },
+  { method: "POST", path: /^\/sign-in\/retry$/, roles: OWNERS, run: retrySignIn },
   { method: "PATCH", path: /^\/people\/([^/]+)$/, roles: OWNERS, run: setRole },
   { method: "DELETE", path: /^\/people\/([^/]+)$/, roles: ANYONE, run: removePerson },
   { method: "GET", path: /^\/me$/, roles: ANYONE, run: async (c) => json(await c.reg.mine(c.by)) },
@@ -357,6 +377,9 @@ export async function admin(request: Request, env: Env, url: URL): Promise<Respo
 export async function portalApi(request: Request, env: Env, url: URL, routes: readonly Route[] = ROUTES): Promise<Response> {
   const who = await identify(request, env);
   if (who.kind !== "person" && who.kind !== "steward") return json({ error: "Sign in through the Portal" }, 401);
+  // A change comes only from the site's own pages, or a script, as JSON (src/from-site.ts).
+  const notOurs = notFromSite(request, env);
+  if (notOurs) return json({ error: notOurs[1] }, notOurs[0]);
   const path = url.pathname.replace(/^\/portal\/api/, "");
   if (path === "/accounts") return request.method === "GET" ? accounts(env, who.who, who.kind === "steward") : json({ error: "Only GET" }, 405);
   if (path === "/invites/accept") return request.method === "POST" ? accept(request, env, who.who) : json({ error: "Only POST" }, 405);
@@ -454,6 +477,9 @@ async function addRadio(c: Ctx): Promise<Response> {
   if (typeof b?.code !== "string" || typeof b.name !== "string" || !Array.isArray(chosen) || !chosen.every((x) => typeof x === "string")) {
     return json({ error: "Give code, name and channels: a list of Channel refs" }, 400);
   }
+  const wait = await codeWait(c);
+  if (wait) return wait;
+  const noRadio = (why: keyof typeof RADIO_REFUSED) => missed(c, why).then(() => refusedRadio(why));
   const own = await c.reg.addRadio(b.code, b.name, chosen, c.by);
   if (typeof own !== "string") {
     // Added again with Channels of its own, it follows no Person now (#340).
@@ -463,13 +489,16 @@ async function addRadio(c: Ctx): Promise<Response> {
   if (own !== "no code") return refusedRadio(own);
   const dir = directory(c.env);
   const peeked = await dir.peekCode(b.code);
-  if (typeof peeked === "string") return refusedRadio(peeked);
+  if (typeof peeked === "string") return noRadio(peeked);
   const unfit = await c.reg.checkClaim(b.name, chosen);
   if (unfit !== null) return refusedRadio(unfit);
   const waiting = await dir.claimCode(b.code, c.account);
-  if (typeof waiting === "string") return refusedRadio(waiting);
+  if (typeof waiting === "string") return noRadio(waiting);
   const added = await c.reg.adopt(waiting, b.name, chosen, c.by);
-  if (typeof added !== "string") return json(added, 201);
+  if (typeof added !== "string") {
+    paired(waiting.key); // this Worker may have just found the key in no Account
+    return json(added, 201);
+  }
   await dir.unclaim(waiting);
   return refusedRadio(added);
 }
@@ -482,10 +511,29 @@ async function peekCode(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response>
   } catch {
     return refusedRadio("bad code");
   }
+  const wait = await codeWait(c);
+  if (wait) return wait;
   const own = await c.reg.peekCode(code);
   if (own !== "no code") return typeof own === "string" ? refusedRadio(own) : json(own);
   const waiting = await directory(c.env).peekCode(code);
-  return typeof waiting === "string" ? refusedRadio(waiting) : json(waiting);
+  if (typeof waiting !== "string") return json(waiting);
+  await missed(c, waiting);
+  return refusedRadio(waiting);
+}
+
+/** 429 with Retry-After while the Account's Admins have tried too many codes that matched no Radio (CODE_MISSES_AN_HOUR); else null. */
+async function codeWait(c: Ctx): Promise<Response | null> {
+  const wait = await c.reg.codeWait(now(c.env));
+  if (wait === null) return null;
+  return new Response(JSON.stringify({ error: "Too many Pairing codes that matched no Radio in the last hour: try again later" }), {
+    status: 429,
+    headers: { "Content-Type": "application/json", "Retry-After": String(wait) },
+  });
+}
+
+/** Counts a code that matched no Radio against the Account; one that isn't well formed costs nothing. */
+async function missed(c: Ctx, why: keyof typeof RADIO_REFUSED): Promise<void> {
+  if (why === "no code") await c.reg.codeMissed(now(c.env));
 }
 
 /**
@@ -594,12 +642,19 @@ async function setPersonChannels(c: Ctx, [, encoded]: RegExpExecArray): Promise<
   return typeof done === "string" ? refused(done) : json(done);
 }
 
-/** A Channel's Members (#280): the paired Radios with it, and which are on it now. */
+/** A Channel's Members (#280): the paired Radios with it, which are on it now, which are open on it now (#650), and when each last used it (#636). */
 async function members(c: Ctx, [, channel]: RegExpExecArray): Promise<Response> {
   const found = await c.reg.members(channel);
   if (found === "unknown") return refused("unknown");
-  const on = new Set(await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(found.object)).radiosOn().catch(() => [] as string[]));
-  return json({ list: found.radios.map((r) => ({ ...r, on: on.has(r.ref) })) });
+  const object = c.env.CHANNEL.get(c.env.CHANNEL.idFromName(found.object));
+  const [radiosOn, radiosOpen, last] = await Promise.all([
+    object.radiosOn().catch(() => [] as string[]),
+    object.radiosOpen().catch(() => [] as string[]),
+    object.lastUsed().catch(() => ({}) as Record<string, number>),
+  ]);
+  const on = new Set(radiosOn);
+  const open = new Set(radiosOpen);
+  return json({ list: found.radios.map((r) => ({ ...r, on: on.has(r.ref), open: open.has(r.ref), last: last[r.ref] ?? null })) });
 }
 
 /** Adds a paired Radio to a Channel, or takes it off (#280). */
@@ -676,7 +731,8 @@ async function reorder(c: Ctx): Promise<Response> {
 
 async function patchChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
   const b = await body(c.request);
-  if (!b || (b.name === undefined) === (b.archived === undefined)) return json({ error: "Give one of name or archived" }, 400);
+  if (!b || [b.name, b.archived, b.turns].filter((v) => v !== undefined).length !== 1) return json({ error: "Give one of name, archived or turns" }, 400);
+  if (b.turns !== undefined) return setTurns(c, ref, b.turns);
   if (b.name !== undefined) return goodName(b.name) ? answer(await c.reg.rename(ref, b.name, c.by)) : json({ error: "Give a name: 1 to 32 of a-z, 0-9 and -" }, 400);
   if (typeof b.archived !== "boolean") return json({ error: "archived is true or false" }, 400);
   const done = await c.reg.setArchived(ref, b.archived, c.by);
@@ -686,6 +742,19 @@ async function patchChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response>
   // only the newest change, so two requests that cross leave it as the register is
   // (#256). Brought back, joins are refused until this call lands: a Radio tries again.
   await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(done.object)).setArchived(b.archived, done.change);
+  return json(done.entry);
+}
+
+/**
+ * Sets a Channel's Taking turns (RFC 0013, #687): the register keeps it and records it, then
+ * the object keeps it and tells every Member with `turns`. Numbered as an archive change, so
+ * the object applies only the newest, and two requests that cross leave it as the register is.
+ */
+async function setTurns(c: Ctx, ref: string, turns: unknown): Promise<Response> {
+  if (!isTurns(turns)) return json({ error: 'turns is "break-in" or "line-up"' }, 400);
+  const done = await c.reg.setTurns(ref, turns, c.by);
+  if (typeof done === "string") return done === "moving" ? refused(done) : answer(done);
+  await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(done.object)).setTurns(turns, done.change);
   return json(done.entry);
 }
 
@@ -704,7 +773,7 @@ async function deleteChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response
  *
  * 1. The register names the new object (once: a move started again gets the same one).
  * 2. The new object, got first with the region as its hint so it is made there, takes over
- *    what the old one keeps: its Transcripts, Private and Account. The Channel stays on the
+ *    what the old one keeps: its Transcripts, Private, Taking turns and Account. The Channel stays on the
  *    air meanwhile, in the old object.
  * 3. The register switches the Channel's row to the new object, with its `region changed`
  *    entry: joins and Transcripts go there from now.
@@ -784,7 +853,45 @@ async function addPerson(c: Ctx): Promise<Response> {
   await dir.index(done.who, c.account, done.role);
   // They're in now, so a pending Invite of theirs to the Account is no use: revoked, with its entry.
   for (const gone of await dir.revokeInvitesFor(c.account, done.who, now(c.env))) await c.reg.noteInvite(c.by, "invite revoked", gone.email, gone.role);
-  return json(done, 201);
+  // They're told (#496); one that didn't go changes nothing: they're in either way.
+  const emailed = await emailFrom(c, async () => addedEmail(c, done.who, done.role, await c.reg.accountName()));
+  return json({ ...done, emailed }, 201);
+}
+
+/**
+ * Sends one of the Account's emails through the outbox, if the Account is under its limit
+ * (EMAILS_A_DAY, src/outbox.ts): whether it went. Over the limit, or failing anywhere on
+ * the way, it didn't, and the caller carries on without it: the action is done already.
+ */
+async function emailFrom(c: Ctx, make: () => Email | Promise<Email>): Promise<boolean> {
+  try {
+    const email = await make();
+    const t = now(c.env);
+    if (!(await c.reg.mayEmail(t))) {
+      console.log(`outbox: not sent, the Account has sent ${EMAILS_A_DAY} emails in 24 hours: to ${redacted(email.to)}`);
+      return false;
+    }
+    const sent = await outboxOf(c.env).send(email);
+    if (sent) await c.reg.emailSent(t);
+    return sent;
+  } catch (e) {
+    console.log(`outbox: not sent (${(e as Error).name})`);
+    return false;
+  }
+}
+
+/** The Account as an email names it: by its name, or "their Account" for the first, which has none. */
+const accountWords = (name: string | null) => (name === null ? "their Account" : `the Account "${name}"`);
+
+/** "You've been added" (#496): who added them, to which Account, as what, and how to sign in. */
+function addedEmail(c: Ctx, who: string, role: Role, name: string | null): Email {
+  return letter(who, "You've been added to Pop's Radio", [
+    `${c.by} has added you to ${accountWords(name)} on Pop's Radio, as ${ROLE_WORDS[role]}.`,
+    "To see it, open the Portal:",
+    { link: new URL("/portal/", c.url.origin).href },
+    `Sign in there as ${who}. There's no password: each time, a one-time PIN is sent to this email.`,
+    "If you weren't expecting this, you can ignore it, or ask whoever added you to take you out.",
+  ]);
 }
 
 /** An Invite as the Portal sees it: its target Account and state are the route's to say. */
@@ -793,19 +900,26 @@ const shown = ({ id, email, role, channels, by, made, expires }: Invite) => ({ i
 const ROLE_WORDS: Record<Role, string> = { owner: "an Owner", admin: "an Admin", none: "a Person with their Channels" };
 
 /** The Invite's email: who sent it, what it gives, and its link. */
-function inviteEmail(i: Invite, link: string) {
-  return {
-    to: i.email,
-    subject: "You're invited to Pop's Radio",
-    text: [
-      `${i.by} has invited you into their Account on Pop's Radio, as ${ROLE_WORDS[i.role]}.`,
-      "",
-      `To accept, open this link and sign in as ${i.email}. It works once, within ${INVITE_DAYS} days:`,
-      link,
-      "",
-      "If you weren't expecting this, you can ignore it.",
-    ].join("\n"),
-  };
+function inviteEmail(i: Invite, link: string): Email {
+  return letter(i.email, "You're invited to Pop's Radio", [
+    `${i.by} has invited you into their Account on Pop's Radio, as ${ROLE_WORDS[i.role]}.`,
+    `To accept, open this link and sign in as ${i.email}. It works once, within ${INVITE_DAYS} days:`,
+    { link },
+    "If you weren't expecting this, you can ignore it.",
+  ]);
+}
+
+/** Whether the Account's Persons and pending Invites can sign in yet (#491). */
+async function signIn(c: Ctx): Promise<Response> {
+  const dir = directory(c.env);
+  const [people, invites] = await Promise.all([c.reg.people(), dir.invitesOf(c.account, now(c.env))]);
+  return json(await dir.signInOf([...people.map((p) => p.who), ...invites.map((i) => i.email)]));
+}
+
+/** An Owner's "Try again" (#491): after a failed sync, the next try is now. Answers the status, as GET /sign-in. */
+async function retrySignIn(c: Ctx): Promise<Response> {
+  await directory(c.env).retryAccess();
+  return signIn(c);
 }
 
 /**
@@ -820,16 +934,18 @@ async function makeInvite(c: Ctx): Promise<Response> {
   if (g instanceof Response) return g;
   if ((await c.reg.roleOf(b.email)) !== null) return refused("in already");
   if (g.channels.length !== (await c.reg.stillHere(g.channels)).length) return refused("bad channels");
+  if (await c.reg.full()) return refused("full");
   const token = newToken();
   const made = await directory(c.env).makeInvite(
     { id: newId(), hash: await hashOf(token), account: c.account, email: b.email, role: g.role, channels: g.channels, by: c.by },
     now(c.env),
   );
   if (made === "pending") return json({ error: "They have a pending Invite already: revoke it to make another" }, 409);
+  if (made === "full") return json({ error: `The Account has ${MOST_INVITES} pending Invites, the most it can: revoke one, or wait for one to be used or run out` }, 409);
   await c.reg.noteInvite(c.by, "invite made", made.email, made.role);
   const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
-  // An outbox that fails outright is one that didn't send: the link is still there to copy.
-  const emailed = await outboxOf(c.env).send(inviteEmail(made, link)).catch(() => false);
+  // An email that didn't go leaves the link to copy.
+  const emailed = await emailFrom(c, () => inviteEmail(made, link));
   if (emailed) await c.reg.noteInvite(c.by, "invite sent", made.email, made.role);
   return json({ ...shown(made), link, emailed }, 201);
 }
@@ -882,11 +998,11 @@ async function openInvite(request: Request, env: Env, who: string): Promise<Resp
   return json({ newAccount: true, email, role, expires, region: regionFrom(request.cf as Whereabouts | undefined) });
 }
 
-/** An Account's name as given, trimmed; or null if it isn't 1 to 60 characters with no control characters. */
+/** An Account's name as given, trimmed; or null if it isn't 1 to 60 characters of plain text, as a name is (src/params.ts). */
 function accountName(n: unknown): string | null {
   if (typeof n !== "string") return null;
   const name = n.trim();
-  return name.length >= 1 && name.length <= ACCOUNT_NAME_MAX && !/\p{Cc}/u.test(name) ? name : null;
+  return name.length >= 1 && name.length <= ACCOUNT_NAME_MAX && plainText(name) ? name : null;
 }
 
 /**

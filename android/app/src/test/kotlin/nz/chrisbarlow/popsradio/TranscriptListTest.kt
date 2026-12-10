@@ -51,6 +51,36 @@ class TranscriptListTest {
         assertEquals(25, list.items.first().spurt)
     }
 
+    // #606: Notes go in among the Transcripts by `at` (docs/protocol.md "Notes", "Order").
+
+    private fun at(spurt: Int?, at: Long) = Transcript(1, spurt, "Words", at = at, note = spurt == null)
+
+    @Test fun aNoteSentWhileATranscriptWasBeingMadeSortsAfterIt() {
+        list.add(at(1, 100))
+        list.add(at(null, 300)) // the Note arrives first
+        list.add(at(2, 200)) // then the Transcript of the Turn that ended before it
+        assertEquals(listOf(300L, 200L, 100L), list.items.map { it.at })
+    }
+
+    @Test fun theLiveListIsTheJoinList() {
+        val joined = listOf(at(1, 100), at(2, 200), at(null, 300), at(3, 400))
+        listOf(joined[0], joined[2], joined[1], joined[3]).forEach(list::add)
+        assertEquals(TranscriptList().apply { replace(joined) }.items, list.items)
+    }
+
+    @Test fun oneOlderThanAFullListFallsOff() {
+        list.replace((1..20).map { at(it, it * 100L) })
+        list.add(at(null, 50))
+        assertEquals(20, list.items.size)
+        assertEquals(100L, list.items.last().at)
+    }
+
+    @Test fun oneWithoutATimeGoesOnTop() {
+        list.add(at(1, 100))
+        list.add(t(2))
+        assertEquals(listOf(2, 1), list.items.map { it.spurt })
+    }
+
     @Test fun anEmptyJoinListEmptiesIt() {
         list.add(t(1))
         list.replace(emptyList())

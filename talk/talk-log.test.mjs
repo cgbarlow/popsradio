@@ -3,8 +3,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { who } from "./talk-log.js";
+import { plain } from "./talk-names.js";
 
 test("who marks your own lines", () => {
-  assert.equal(who({ name: "Nana", you: false }), "Nana");
-  assert.equal(who({ name: "Chris", you: true }), "Chris (you)");
+  assert.equal(plain(who({ name: "Nana", you: false })), "Nana");
+  assert.equal(plain(who({ name: "Chris", you: true })), "Chris (you)");
+});
+
+test("who keeps the name apart from (you), for the page to draw in a <bdi> (#559)", () => {
+  assert.deepEqual(who({ name: "Chris", you: true }), [{ name: "Chris" }, " (you)"]);
+  assert.deepEqual(who({ name: "Nana", you: false }), [{ name: "Nana" }]);
 });

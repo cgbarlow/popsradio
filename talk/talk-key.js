@@ -6,7 +6,7 @@
 //   const key = await radioKey(store);      // { privateKey, pub }: made the first time
 //   const fresh = await newRadioKey(store); // after 410 removed: forget the old, make a new one
 
-import { b64url } from "./talk-sign.js";
+import { b64url } from "./talk-sign.js?v=743";
 
 async function make() {
   const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
@@ -29,8 +29,12 @@ export async function radioKey(store) {
   return newRadioKey(store);
 }
 
-/** The key's place in this browser: IndexedDB `popsradio-talk`, store `keys`, entry `radio`. */
-export function idbStore(indexedDB = globalThis.indexedDB) {
+/**
+ * The key's place in this browser: IndexedDB `popsradio-talk`, store `keys`, entry `radio`.
+ * Another `entry` keeps something else beside it: `notify`, the notifications' state (#482),
+ * which talk.html's service worker reads along with the key.
+ */
+export function idbStore(indexedDB = globalThis.indexedDB, entry = "radio") {
   const open = () =>
     new Promise((resolve, reject) => {
       const req = indexedDB.open("popsradio-talk", 1);
@@ -52,7 +56,7 @@ export function idbStore(indexedDB = globalThis.indexedDB) {
     }
   };
   return {
-    get: () => run("readonly", (s) => s.get("radio")),
-    set: (v) => run("readwrite", (s) => s.put(v, "radio")),
+    get: () => run("readonly", (s) => s.get(entry)),
+    set: (v) => run("readwrite", (s) => s.put(v, entry)),
   };
 }

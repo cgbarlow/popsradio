@@ -5,6 +5,7 @@
   "description": "Pop's Radio channel service (Cloudflare Workers and Durable Objects)",
   "scripts": {
     "dev": "wrangler dev",
+    "predeploy": "node test/dev-only-vars.mjs",
     "deploy": "wrangler deploy",
     "types": "wrangler types",
     "typecheck": "wrangler types && tsc -p .",
@@ -20,7 +21,7 @@
     "node": ">=22.18.0"
   },
   "devDependencies": {
-    "typescript": "5.9.3",
-    "wrangler": "4.169.0"
+    "typescript": "7.0.2",
+    "wrangler": "4.171.0"
   }
 }

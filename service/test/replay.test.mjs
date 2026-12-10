@@ -21,13 +21,20 @@ const heard = (ws) => ws.sent.map((m) => (m instanceof ArrayBuffer ? `#${seqOf(m
 const framesOf = (ws) => ws.sent.filter((m) => m instanceof ArrayBuffer).map(seqOf);
 const range = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
 
-/** A Channel with Pop talking: granted, and `n` Frames sent of spurt 7. */
+/**
+ * A Channel with Pop talking: granted, and `n` Frames sent of spurt 7, the clock moving on
+ * 20 ms a Frame as a Radio's does, so the Frame rate (RFC 0010) drops none.
+ */
 async function talking(n) {
   const c = await channel(new Map());
   const pop = await c.join("Pop");
   await c.ch.webSocketMessage(pop, '{"t":"floor"}');
+  const time = clock();
   const send = async (from, to) => {
-    for (const seq of range(from, to)) await c.ch.webSocketMessage(pop, f(1, 7, seq));
+    for (const seq of range(from, to)) {
+      time.tick(20);
+      await c.ch.webSocketMessage(pop, f(1, 7, seq));
+    }
   };
   await send(0, n);
   return { ...c, pop, send };

@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: make -C core test
         run: make -C core test
@@ -51,7 +51,7 @@ jobs:
         shell: bash
         working-directory: firmware
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: idf.py build
         run: |
@@ -79,9 +79,9 @@ jobs:
       WRANGLER_SEND_METRICS: "false"
       BASE: http://127.0.0.1:8787
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -97,6 +97,10 @@ jobs:
           echo "TEST_TOKEN=$token" > .dev.vars
 
       - run: npm run typecheck
+
+      # wrangler.jsonc's vars never set ADMIN_PLACEHOLDER, ACCESS_CERTS_URL or FAKE_TRANSCRIPT (#572).
+      - name: No dev-only switches in wrangler.jsonc
+        run: node test/dev-only-vars.mjs
 
       - name: Start wrangler dev
         run: |
@@ -129,6 +133,34 @@ jobs:
         working-directory: .
         run: node --test talk/*.test.mjs portal/*.test.mjs beta/*.test.mjs android-page/*.test.mjs
 
+      # talk.html end to end in the runner's Google Chrome, headless (#527): paired by Pairing
+      # code (#284), a Channel link joining at once before the microphone is answered and the
+      # first press opening it (#521), a paired Radio's Join on the Portal's link (#522), and
+      # signed in for a Person (#324), with the Portal's link signing in and joining, and
+      # notifications through Web Push (#482), and writing a Note (#605). Before the
+      # CLOSED check, which suspends the Account these use. About three minutes.
+      - name: talk.html end to end (pairing, sign-in, Channel links)
+        working-directory: .
+        env:
+          SHOTS: talk-e2e
+        run: |
+          mkdir -p talk-e2e
+          export CHROME="$(command -v google-chrome || command -v chromium)"
+          python3 -m http.server 8091 --bind 127.0.0.1 > /dev/null 2>&1 &
+          node talk/talk-pairing-e2e.mjs
+          node talk/talk-sign-in-e2e.mjs
+          # Notifications through Web Push (#482): its own wrangler dev on 8797, with throwaway VAPID keys.
+          node talk/talk-notify-e2e.mjs
+          # Writing and sending a Note (#605): two browsers by name on one Channel.
+          node talk/talk-notes-e2e.mjs
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: talk-e2e
+          path: talk-e2e/
+          if-no-files-found: warn
+
       # talk.html with its Account closed (#449, #450): a Steward suspends the first Account
       # through the local Steward API, and talk.html, by name and paired by reference, shows
       # CLOSED with the line; restored, it rejoins by itself. It suspends the Account every
@@ -139,7 +171,7 @@ jobs:
           SHOTS: talk-closed-live
         run: node --test talk/talk-closed-live.mjs
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: talk-closed-live
@@ -158,18 +190,18 @@ jobs:
       run:
         working-directory: android
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: "platforms;android-37.0 build-tools;37.0.0"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
       - name: Local properties and a dummy token
         run: |
@@ -196,13 +228,13 @@ jobs:
             bash android/ci/phone-release.sh
           rm -f "$key"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-r1-debug
           path: android/app/build/outputs/apk/r1/debug/app-r1-debug.apk
           retention-days: 7
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-phone-debug
           path: android/app/build/outputs/apk/phone/debug/app-phone-debug.apk
@@ -214,15 +246,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: app-phone-debug
 
       # A local Channel service, as ios.yml starts one, with a throwaway token made for this run.
       # The emulator reaches it at 10.0.2.2, over the debug build's plain ws://.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -273,7 +305,7 @@ jobs:
       # no Channels it asks for some; given one it joins it, talks, and signs out to the pairing
       # screen with a new key. Screenshots in sign-in/.
       - name: The phone app on a Channel
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           BASE: http://127.0.0.1:8787
           EMU_BASE: ws://10.0.2.2:8787
@@ -292,7 +324,7 @@ jobs:
         if: always()
         run: cat service/wrangler-dev.log || true
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: phone-emulator

@@ -15,10 +15,21 @@
 # 1. The app shows its Pairing code; an Admin adds it through the admin API, as ios.yml does,
 #    with two Channels; it joins the first by reference. Screenshots: pairing, READY.
 # 2. A scripted Member's Turn (service/test/tone-talker.mjs, 150 codec 0 Frames) is heard:
-#    the app logs each heard Turn's Frames. Screenshot: LISTENING.
+#    the app logs each heard Turn's Frames. Screenshot: LISTENING. A 56 s Turn shows the
+#    countdown, "Tone · 8 s left" (#693). Screenshot: countdown.
 # 3. The app's own Turn: the debug build's test tone in place of the microphone (`--es mic
 #    tone`; the emulator has none), the talk button held 3 s by touch. The scripted Member
 #    Nana (ios/ci/second-member.mjs) counts its Frames. Screenshot: TALKING.
+#    Then a scripted Member Pop (android/ci/open-member.mjs) says it is open (#654): the app
+#    shows "Pop · OPEN" and "Pop is open". Screenshot: open-member.
+#    The app's PUSH / OPEN switch tapped to OPEN (#656): `open` goes, Nana sees it, the receipt
+#    comes, and the red OPEN band shows. Screenshot: open. A tap shows "Just talk. Hold for 3
+#    seconds to pause" (#728); the talk button held fills (screenshot: open-hold) and at 3 s
+#    pauses: `open` off, PAUSED, "Paused. Hold for 3 seconds to carry on" (screenshot: paused).
+#    Held 3 s again, it carries on. Back to PUSH: `open` off.
+#    The first Channel set to Line up through the admin API (#694): the talk button held during
+#    a scripted Member's Turn waits in the Line, "You're next. Keep holding", IN LINE, and is
+#    granted when the Turn ends. Screenshots: line-up, in-line.
 # 4. With the screen off (#430): the app stays on the Channel through its foreground service,
 #    whose notification names the Channel. A scripted Member's Turn is played: the app's log
 #    counts its Frames, and the player's says it played them. A headset button press talks and
@@ -96,7 +107,7 @@ adb shell pm clear nz.chrisbarlow.popsradio > /dev/null # a new Radio key, never
 adb shell pm grant nz.chrisbarlow.popsradio android.permission.RECORD_AUDIO
 adb shell pm grant nz.chrisbarlow.popsradio android.permission.POST_NOTIFICATIONS
 adb logcat -c
-adb logcat -v tag -s PopsRadio:I PopsChannel:I PopsService:I PopsPlayback:I > "$log" 2>&1 &
+adb logcat -v tag -s PopsRadio:I PopsChannel:I PopsService:I PopsPlayback:I PopsSounds:I > "$log" 2>&1 &
 logcat=$!
 adb shell am start -W -n nz.chrisbarlow.popsradio/.MainActivity --es service "$EMU_BASE" --es mic tone
 seen 30 "Pairing code [2-9A-HJKMNP-TV-Z]{6}$" || fail "no Pairing code"
@@ -130,6 +141,18 @@ shot listening
 wait $talker || true
 seen 10 "Screen: READY$" || fail "no READY after the Turn" || fail "no READY after the Turn"
 
+# The Turn's countdown (#693): from 10 s left of the 60 s limit, LISTENING reads "Tone · 8 s left".
+# A 56 s Turn, so it shows from 50 s in; the app logs each figure. Screenshot: countdown, at 8.
+mark
+tone 56 > "$OUT/tone-talker-countdown.log" 2>&1 &
+talker=$!
+seen 10 "Screen: LISTENING$" || fail "no LISTENING for the countdown"
+seen 55 "Countdown: Tone · 8 s left$" || fail "no countdown on LISTENING"
+shot countdown
+grep -E "Countdown: " "$log"
+wait $talker || true
+seen 10 "Screen: READY$" || fail "no READY after the countdown's Turn"
+
 # 3. The app's own Turn: the talk button held 3 s, found on screen by its words.
 adb shell uiautomator dump /sdcard/ui.xml > /dev/null
 bounds=$(adb shell cat /sdcard/ui.xml | grep -oE 'text="HOLD TO TALK"[^>]*bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]')
@@ -158,6 +181,176 @@ echo "$line" | grep -q "codec 1$" || fail "the app's Turn wasn't codec 1"
 seen 20 "Transcript of [0-9]+'s Turn 0: $NAME: " || fail "no Transcript of the app's Turn"
 sleep 1
 shot transcripts
+
+# 3b. Another Member open (#654, RFC 0012): a scripted Member Pop comes on and says it is open.
+# The app shows "Pop · OPEN" in who's on, READY's "Pop is open" and, for 5 s, "Pop opened the Channel".
+mark
+BASE=$BASE TOKEN=$TOKEN nohup node "$here/android/ci/open-member.mjs" "$CH1" Pop > "$OUT/open-member.log" 2>&1 &
+opener=$!
+seen 15 "Pop is open$" || { kill "$opener" 2>/dev/null || true; cat "$OUT/open-member.log"; fail "the app didn't see Pop open"; }
+sleep 1
+shot open-member
+kill "$opener" 2>/dev/null || true
+wait "$opener" 2>/dev/null || true
+
+# 3c. Going open (#656): the PUSH / OPEN switch by the talk button, tapped to OPEN. The app sends
+# `open`, Nana sees it, the receipt comes back, and the red OPEN band shows with the Channel's
+# name; the talk button reads HOLD 3 S TO PAUSE. The test tone has no voice to detect, so it
+# takes no Turns. A tap shows the hint; a 3 s hold pauses, filling as it goes, and another carries
+# on (#728, RFC 0014). Then PUSH: `open` off, "Channel closed", and HOLD TO TALK again.
+tap_exact() {
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+  b=$(adb shell cat /sdcard/ui.xml | grep -oE "text=\"$1\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | head -1)
+  [ -n "$b" ] || return 1
+  read -r x1 y1 x2 y2 <<< "$(echo "$b" | tr -c '0-9' ' ')"
+  adb shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))
+}
+mark
+nana_mark
+tap_exact OPEN || fail "no OPEN switch on screen"
+seen 5 "Open switch: OPEN$" || fail "the switch didn't go to OPEN"
+seen 5 "→ open true$" || fail "it didn't send open"
+seen 10 "Open: the receipt$" || fail "no receipt for open"
+app_id=$(sed -nE 's/.*"t":"member","id":([0-9]+),"name":"'"$NAME"'","present":true.*/\1/p' "$OUT/nana.log" | tail -1)
+tail -n +"$(( nana_from + 1 ))" "$OUT/nana.log" | grep -E '"t":"open"' | grep -E "\"who\":$app_id[,}]" | grep -q '"on":true' \
+  || fail "Nana didn't see the app open"
+sleep 1
+adb shell uiautomator dump /sdcard/ui.xml
+adb shell cat /sdcard/ui.xml > "$OUT/open-ui.xml"
+grep -qE "text=\"OPEN [^\"]*#$CH1\"" "$OUT/open-ui.xml" || { grep -oE 'text="[^"]*"' "$OUT/open-ui.xml"; fail "no OPEN band naming #$CH1"; }
+grep -qF 'text="HOLD 3 S TO PAUSE"' "$OUT/open-ui.xml" || fail "the talk button doesn't read HOLD 3 S TO PAUSE"
+sleep 1
+shot open
+# The talk button where it is now, under the band.
+b=$(grep -oE 'text="HOLD 3 S TO PAUSE"[^>]*bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' "$OUT/open-ui.xml" | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | head -1)
+read -r x1 y1 x2 y2 <<< "$(echo "$b" | tr -c '0-9' ' ')"
+x=$(( (x1 + x2) / 2 )); y=$(( (y1 + y2) / 2 ))
+# A tap: the hint for 3 s, and nothing sent.
+mark
+nana_mark
+adb shell input tap "$x" "$y"
+seen 5 "Hint: Just talk\. Hold for 3 seconds to pause$" || fail "a tap didn't show the hint"
+# Held: the button fills, with no sound; at 3 s, paused.
+mark
+down=$(date +%s%N)
+adb shell input motionevent DOWN "$x" "$y"
+seen 5 "Talk button down: HOLD 3 S TO PAUSE$" || { adb shell input motionevent UP "$x" "$y"; fail "the hold didn't reach the app"; }
+sleep 1.2
+shot open-hold
+seen 5 "→ open false$" || { adb shell input motionevent UP "$x" "$y"; fail "a 3 s hold didn't pause"; }
+held=$(( ($(date +%s%N) - down) / 1000000 ))
+echo "Paused after holding for about $held ms"
+[ "$held" -ge 2900 ] || { adb shell input motionevent UP "$x" "$y"; fail "it paused before 3 s"; }
+adb shell input motionevent UP "$x" "$y"
+sleep 1
+adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+adb shell cat /sdcard/ui.xml > "$OUT/paused-ui.xml"
+grep -qF 'text="PAUSED"' "$OUT/paused-ui.xml" || fail "no PAUSED band"
+grep -qF 'text="Paused. Hold for 3 seconds to carry on"' "$OUT/paused-ui.xml" || fail "no paused line"
+grep -qF 'text="HOLD 3 S TO CARRY ON"' "$OUT/paused-ui.xml" || fail "the talk button doesn't read HOLD 3 S TO CARRY ON"
+shot paused
+# Held 3 s again: it carries on, through the receipt.
+mark
+adb shell input motionevent DOWN "$x" "$y"
+seen 6 "→ open true$" || { adb shell input motionevent UP "$x" "$y"; fail "a 3 s hold didn't carry on"; }
+adb shell input motionevent UP "$x" "$y"
+seen 10 "Open: the receipt$" || fail "no receipt on carrying on"
+mark
+tap_exact PUSH || fail "no PUSH switch on screen"
+seen 5 "Open switch: PUSH$" || fail "the switch didn't go back to PUSH"
+seen 5 "→ open false$" || fail "it didn't send open off"
+sleep 1
+adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+adb shell cat /sdcard/ui.xml | grep -qF 'text="HOLD TO TALK"' || fail "the talk button isn't HOLD TO TALK again"
+
+# 3d. Waiting in the Line (#694, RFC 0013): #$CH1 set to Line up through the admin API, as an Owner
+# or Admin would in the Portal; the app shows "Taking turns is now Line up". A scripted Member's
+# Turn plays, and the talk button is held: no busy tone but the in-line tick, LISTENING with
+# "You're next", and the button reading IN LINE. Screenshot: in-line. Still held when the Turn
+# ends: your turn from the Line (#727), two chirps, TALKING, and Nana hears the app's Turn.
+mark
+status=$(admin PATCH "/channels/$ref1" '{"turns":"line-up"}')
+[ "$status" = 200 ] || { cat "$OUT/admin.json"; fail "couldn't set #$CH1 to Line up: HTTP $status"; }
+seen 10 "Taking turns is now Line up$" || fail "the app didn't see #$CH1 become Line up"
+sleep 1
+shot line-up
+tone 6 > "$OUT/tone-talker-line.log" 2>&1 &
+talker=$!
+seen 10 "Screen: LISTENING$" || fail "no LISTENING before the Line"
+mark
+nana_mark
+adb shell input motionevent DOWN "$x" "$y"
+seen 5 "Line: You're next$" || { adb shell input motionevent UP "$x" "$y"; fail "not waiting in the Line"; }
+sleep 1
+shot in-line
+adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+adb shell cat /sdcard/ui.xml > "$OUT/in-line-ui.xml"
+grep -qF 'text="IN LINE' "$OUT/in-line-ui.xml" || { adb shell input motionevent UP "$x" "$y"; fail "the talk button doesn't read IN LINE"; }
+seen 15 "Screen: TALKING$" || { adb shell input motionevent UP "$x" "$y"; fail "not granted from the Line"; }
+sleep 2
+adb shell input motionevent UP "$x" "$y"
+wait $talker || true
+tail -n +"$from" "$log" | grep -E "Cue: (IN_LINE|CHIRP|CHIRP_TWICE)$" || true
+tail -n +"$from" "$log" | grep -q "Cue: IN_LINE$" || fail "no in-line tone"
+tail -n +"$from" "$log" | grep -q "Cue: CHIRP_TWICE$" || fail "no two chirps for your turn"
+tail -n +"$from" "$log" | grep -q "Cue: BUSY$" && fail "the busy tone played in the Line"
+line=$(nana_heard_app) || fail "Nana didn't hear the app's Turn from the Line"
+echo "$line"
+
+# 3e. Tap to line up, and your turn in 5 s (#727, RFC 0014). During a scripted Member's Turn, a tap
+# lines up and letting go stays: IN LINE, "Tap to leave", "You're next". Screenshot: in-line-tapped.
+# The Turn ends: two chirps, TALKING, "Your turn: hold to talk" with the seconds. Screenshot:
+# your-turn. A hold within the window talks, and Nana hears it. Then a tap and a second tap leaves
+# the Line, quietly; a tap again, with no press when its turn comes: "Missed your turn" for 5 s.
+# Screenshot: missed-turn.
+mark
+tone 8 > "$OUT/tone-talker-tap.log" 2>&1 &
+talker=$!
+seen 10 "Screen: LISTENING$" || fail "no LISTENING before the tap"
+mark
+nana_mark
+adb shell input tap "$x" "$y"
+seen 5 "Line: You're next$" || fail "a tap didn't line up"
+sleep 1
+tail -n +"$from" "$log" | grep -q "Leaving the Line" && fail "letting go left the Line"
+adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+adb shell cat /sdcard/ui.xml > "$OUT/in-line-tapped-ui.xml"
+grep -qF 'text="IN LINE' "$OUT/in-line-tapped-ui.xml" || fail "let go, the talk button doesn't read IN LINE"
+grep -qF 'Tap to leave' "$OUT/in-line-tapped-ui.xml" || fail "no Tap to leave"
+shot in-line-tapped
+seen 15 "Line: Your turn: hold to talk$" || fail "no your turn"
+shot your-turn
+tail -n +"$from" "$log" | grep -q "Cue: CHIRP_TWICE$" || fail "no two chirps for your turn"
+adb shell input motionevent DOWN "$x" "$y"
+seen 3 "Your turn: talking$" || { adb shell input motionevent UP "$x" "$y"; fail "a press in the window didn't talk"; }
+sleep 2
+adb shell input motionevent UP "$x" "$y"
+wait $talker || true
+line=$(nana_heard_app) || fail "Nana didn't hear the app's Turn from the window"
+echo "$line"
+seen 10 "Screen: READY$" || fail "no READY after the app's Turn"
+
+mark
+tone 8 > "$OUT/tone-talker-missed.log" 2>&1 &
+talker=$!
+seen 10 "Screen: LISTENING$" || fail "no LISTENING before the taps"
+mark
+adb shell input tap "$x" "$y"
+seen 5 "Line: You're next$" || fail "a tap didn't line up"
+adb shell input tap "$x" "$y"
+seen 5 "Leaving the Line$" || fail "a second tap didn't leave the Line"
+mark
+adb shell input tap "$x" "$y"
+seen 5 "Waiting in the Line$" || fail "a third tap didn't line up again"
+seen 15 "Missed our turn from the Line" || fail "no missed turn"
+seen 10 "Screen: READY$" || fail "no READY after the missed turn"
+seen 1 "Line: Missed your turn$" || fail "no Missed your turn"
+shot missed-turn
+tail -n +"$from" "$log" | grep -E "Cue: |Missed|Line: " || true
+wait $talker || true
+status=$(admin PATCH "/channels/$ref1" '{"turns":"break-in"}')
+[ "$status" = 200 ] || { cat "$OUT/admin.json"; fail "couldn't set #$CH1 back to Break in: HTTP $status"; }
+seen 10 "Taking turns is now Break in$" || fail "the app didn't see #$CH1 become Break in"
 
 # 4. The screen off, and the app in the background with it (#430).
 grep -E "Radio service: on" "$log" || fail "no foreground service on the Channel"

@@ -54,11 +54,11 @@ async function accessToken(aud, email, claims = {}) {
   return `${head}.${Buffer.from(sig).toString("base64url")}`;
 }
 
-/** The Portal API as the first Account's Owner. */
+/** The Portal API as the first Account's Owner. Every change says JSON, body or not, as the Portal does. */
 async function portal(path, method = "GET", body) {
   const res = await fetch(`${BASE}/portal/api${path}`, {
     method,
-    headers: { "Cf-Access-Jwt-Assertion": await accessToken(PORTAL_AUD, OWNER), ...(body !== undefined && { "Content-Type": "application/json" }) },
+    headers: { "Cf-Access-Jwt-Assertion": await accessToken(PORTAL_AUD, OWNER), ...(method !== "GET" && { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, body: res.status === 204 ? null : await res.json().catch(() => null) };

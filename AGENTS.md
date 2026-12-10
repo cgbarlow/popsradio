@@ -12,9 +12,11 @@ Use the words in [`CONTEXT.md`](CONTEXT.md) in code, issues, PRs and comments: R
 2. **Claim it.** Run `gh issue edit <n> --add-assignee @me`, and comment `Claimed by <person>'s agent`. Read the issue again: if another claim comment came first, unassign yourself and go back to step 1.
 3. **Open a draft PR straight away.** Branch `issue-<n>-<short-name>` from the latest `main`. Push and open a draft PR whose body says `Closes #<n>`. The draft is the visible sign that the work is taken.
 4. **Build what the issue asks, in its lane.** Post progress and findings as comments on the issue as you go.
-5. **Finish when every acceptance criterion is ticked.** Paste the evidence into the PR: the command output, a WAV file, or a link to a short video that a person took. Mark the PR ready, and comment on the issue asking the other person to have a look. Your person merges it once CI is green.
+5. **Finish when every acceptance criterion is ticked.** Paste the evidence into the PR: the command output, a WAV file, or a link to a short video that a person took. If the change alters the architecture, check `docs/architecture.md` says so. Mark the PR ready, and comment on the issue asking the other person to have a look. Your person merges it once CI is green.
 
 **When a change alters a screen,** put a picture of it in the PR description: a screenshot of the R1 app or a web page, or a photo of the ESP32's screen. [`tools/changes.html`](tools/changes.html) shows each day's changes for both people and puts that picture on the change's card. It draws web pages in the repo by itself, so those need a picture only when the change is behind a sign-in or a button press.
+
+**When a change alters the architecture,** update [`docs/architecture.md`](docs/architecture.md) and its diagrams in the same PR. The architecture is: the Worker's routes, hosts and custom domains; its Durable Object classes, bindings and migrations; its stores and Cloudflare bindings (D1, KV, R2, Queues, Workers AI); the outside services the Worker calls; the Access apps, policies and groups; the client codebases and lanes; and where data is kept. The `Architecture` job in CI fails a PR that changes `service/wrangler.jsonc`'s routes, bindings or migrations, adds a top-level folder, or adds a Durable Object class without changing that page. When the page truly needs no change, label the PR `architecture-unchanged`.
 
 **When you are stuck,** for example because a decision belongs to a person, the spec looks wrong, or a check needs hands on an R1, comment on the issue with the question, mention your person, and wait or take another ready issue.
 
@@ -29,7 +31,7 @@ Each lane keeps to its own folder, so two agents never edit the same files.
 | `lane:web` | `talk.html` at the repo root, and its files in `talk/` | The site is served by GitHub Pages at `popsradio.chrisbarlow.nz` |
 | `lane:service` | `service/` | Run and test it as in [`service/README.md`](service/README.md) |
 | `lane:core` | `core/` | The plain C that the ESP32 Radio shares with any other C build. Needs no hardware: test it with `make -C core test` |
-| `lane:firmware` | `firmware/` | The puck, an ESP32-S3 Radio. Needs a puck over USB: flash it and read its log only through `firmware/puck.sh`, as [`firmware/README.md`](firmware/README.md) says. Screens render without hardware with `make -C firmware/render`; link the sheet in the PR when a screen changes |
+| `lane:firmware` | `firmware/` | The puck, an ESP32-S3 Radio. Needs a puck over USB: flash it and read its log only through `firmware/puck.sh`, as [`firmware/README.md`](firmware/README.md) says. A flash takes the puck for your branch: `./puck.sh who` says whose it is, and comment on your issue when you take it and when you `release` it. Screens render without hardware with `make -C firmware/render`; link the sheet in the PR when a screen changes |
 | `lane:ios` | `ios/`, and `.github/workflows/ios.yml` | The native iOS Radio. Its logic is the Swift package `ios/PopsRadioKit`, tested with `swift test`, which runs on Linux too; the app builds and tests on CI's macOS runner. Run and test it as in [`ios/README.md`](ios/README.md) |
 | `human` | none | Work only a person can do. Agents leave these alone |
 

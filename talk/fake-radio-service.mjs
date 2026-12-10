@@ -95,8 +95,32 @@ export function fakeService({ clock = () => Date.now(), exposeDate = true, limit
       if (closed.has(r.account)) return reply(423, { error: "Account closed" }, { "Retry-After": "60" });
       return reply(200, { radio: r.name, list: r.list });
     }
+    // RFC 0009: the push kinds and VAPID key, a notify token's registration, and a Turn's lookup.
+    if (path === "/radio/push") {
+      if (r?.state !== "paired") return reply(403, { error: "Not paired" });
+      if (!seen(key, p.get("nonce"))) return reply(401, { error: "Replayed" });
+      if (method === "GET") return reply(200, { kinds: push.vapid ? ["webpush"] : [], ...(push.vapid && { vapid: push.vapid }) });
+      const b = JSON.parse(new TextDecoder().decode(body));
+      push.bodies.push({ key, body: b });
+      if (b.kind !== "webpush") return reply(400, { error: "Bad push" });
+      if (b.token === null) {
+        push.tokens.delete(key);
+        return reply(200, { state: "cleared" });
+      }
+      if (!b.refs?.length || b.refs.some((ref) => !r.list.some((c) => c.ref === ref))) return reply(404, { error: "No such Channel" });
+      push.tokens.set(key, b);
+      return reply(200, { state: "registered" });
+    }
+    if (path === "/transcripts" && method === "GET" && p.has("turn")) {
+      if (r?.state !== "paired") return reply(403, { error: "Not paired" });
+      if (!seen(key, p.get("nonce"))) return reply(401, { error: "Replayed" });
+      if (!r.list.some((c) => c.ref === p.get("ref"))) return reply(404, { error: "No such Channel" });
+      return reply(200, { turn: push.turns.get(`${p.get("ref")} ${p.get("turn")}`) ?? null });
+    }
     return reply(404, { error: "no such route" });
   }
+
+  const push = { vapid: null, tokens: new Map(), bodies: [], turns: new Map() };
 
   function signIn(key, r, nonce, b) {
     signInBodies.push(b);
@@ -173,6 +197,11 @@ export function fakeService({ clock = () => Date.now(), exposeDate = true, limit
     busy: (s) => { busyFor = s; },
     lastSignIn: () => signInBodies.at(-1),
     signIns: () => signInBodies.length,
+    /** Web Push (RFC 0009): sendWebPush(vapid) turns it on; turn(ref, id, t) is what a lookup gives; pushToken(pub) what was registered. */
+    sendWebPush: (vapid) => { push.vapid = vapid; },
+    turn: (ref, id, t) => push.turns.set(`${ref} ${id}`, t),
+    pushToken: (pub) => push.tokens.get(pub) ?? null,
+    pushBodies: () => push.bodies,
     /** Put the service's clock `ms` ahead of the Radio's. */
     skew(ms) {
       serviceSkew = ms;

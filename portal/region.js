@@ -16,6 +16,8 @@ export const REGIONS = [
   { value: "sam", text: "South America" },
 ];
 
+import { named } from "../talk/talk-names.js?v=689-turns";
+
 export const isRegion = (r) => REGIONS.some((x) => x.value === r);
 
 /** The region's choices, with `chosen` selected. */
@@ -73,10 +75,12 @@ export function moveChoices(channelRegion, accountRegion) {
 
 /** The words of the move confirm (#415): it goes off the air for a moment, and what it keeps. */
 export function moveWarning(name, from, to) {
-  return withNote(
-    `Move ${name} from ${regionText(from)} to ${regionText(to)}? It goes off the air for a moment: every Radio on it is dropped and joins again at once. It keeps its name, Radios, Transcripts and Private setting.`,
-    to,
-  );
+  // The Channel's name as {name}, for the page to draw in a <bdi> (#559).
+  const note = regionNote(to);
+  return [
+    ...named`Move ${name} from `,
+    `${regionText(from)} to ${regionText(to)}? It goes off the air for a moment: every Radio on it is dropped and joins again at once. It keeps its name, Radios, Transcripts and Private setting.${note ? ` ${note}` : ""}`,
+  ];
 }
 
 /** What changing the region from `from` to `to` does (#344): new Channels only. */

@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import PopsRadioKit
 
-/// The five Radio sounds (#302), checked against core/: its constants, read from core/sounds.h,
+/// The five Radio sounds (#302) and the notice tone (#609), checked against core/: its constants, read from core/sounds.h,
 /// and a few of its samples, as `make -C core wavs` writes them (core/out/*.wav).
 final class RadioSoundTests: XCTestCase {
     /// core/sounds.h's `#define PR_… value` lines, by name.
@@ -37,6 +37,11 @@ final class RadioSoundTests: XCTestCase {
         XCTAssertEqual(c["PR_ROGER_MS"], 80)
         XCTAssertEqual(c["PR_ROGER_TAIL_HZ"], 2000)
         XCTAssertEqual(c["PR_ROGER_TAIL_MS"], 150)
+        XCTAssertEqual(c["PR_NOTICE_HZ_LOW"], 784)
+        XCTAssertEqual(c["PR_NOTICE_HZ_HIGH"], 1047)
+        XCTAssertEqual(c["PR_NOTICE_MS"], 90)
+        XCTAssertEqual(c["PR_NOTICE_GAP_MS"], 40)
+        XCTAssertEqual(c["PR_NOTICE_LEVEL"].map(Float.init), RadioSound.noticeLevel)
     }
 
     /// core/test_sounds.c's lengths.
@@ -46,6 +51,9 @@ final class RadioSoundTests: XCTestCase {
         XCTAssertEqual(RadioSound.busy.samples.count, 12_000)   // 2 x 300 ms + 150 ms
         XCTAssertEqual(RadioSound.noLink.samples.count, 5_120)  // 200 ms + 120 ms
         XCTAssertEqual(RadioSound.roger.samples.count, 3_680)   // 80 ms + 150 ms
+        XCTAssertEqual(RadioSound.notice.samples.count, 3_520)  // 90 ms + 40 ms + 90 ms
+        XCTAssertEqual(RadioSound.inLine.samples.count, 320)    // 20 ms
+        XCTAssertEqual(RadioSound.chirpTwice.samples.count, 3_840) // 60 ms + 120 ms + 60 ms
     }
 
     /// Samples from `make -C core wavs` on Linux (gcc, x86-64), by index. The Swift port does the
@@ -58,6 +66,8 @@ final class RadioSoundTests: XCTestCase {
         .noLink: [(0, 0), (1, 122), (37, 4546), (80, 9830), (321, 9830), (2560, 0), (5039, -9830), (5118, -122), (5119, 0)],
         .roger: [(0, 0), (1, 55), (37, -4490), (321, 4462), (1280, 0), (1300, -177), (1500, 2843), (1840, 1035),
                  (2000, 631), (3000, -304), (3599, -39), (3679, 0)],
+        .notice: [(0, 0), (1, 18), (37, -2097), (80, -2367), (321, -4872), (1439, 0), (1440, 0), (2079, 0),
+                  (2081, 24), (2117, 1080), (2400, -1809), (3000, 4697), (3519, 0)],
     ]
 
     func testAFewSamplesMatchCores() {
@@ -101,6 +111,37 @@ final class RadioSoundTests: XCTestCase {
         for i in 0..<2 { assertPitch(buzz, from: 3200 * i, hz: 200, ms: 120) }
         XCTAssertTrue(buzz[1920..<3200].allSatisfy { $0 == 0 })
         assertPitch(RadioSound.roger.samples, from: 0, hz: 1200, ms: 80)
+        let notice = RadioSound.notice.samples
+        assertPitch(notice, from: 0, hz: 784, ms: 90)
+        XCTAssertTrue(notice[1440..<2080].allSatisfy { $0 == 0 }, "40 ms apart, silent between")
+        assertPitch(notice, from: 2080, hz: 1047, ms: 90)
+        // The Line's (#698): one soft tick, and the chirp twice, 120 ms apart.
+        assertPitch(RadioSound.inLine.samples, from: 0, hz: 1400, ms: 20)
+        let twice = RadioSound.chirpTwice.samples
+        XCTAssertEqual(Array(twice[0..<960]), RadioSound.chirp.samples)
+        XCTAssertTrue(twice[960..<2880].allSatisfy { $0 == 0 }, "120 ms apart, silent between")
+        XCTAssertEqual(Array(twice[2880...]), RadioSound.chirp.samples)
+    }
+
+    /// Soft: a third of the chirp's peak, never the busy tone's loudness.
+    func testTheInLineToneIsSoft() {
+        let loudest = RadioSound.inLine.samples.map { abs(Int($0)) }.max()!
+        XCTAssertLessThanOrEqual(loudest, Int(RadioSound.gain * 32767 * RadioSound.inLineLevel) + 1)
+    }
+
+    /// Soft: at most half the others' peak (core/test_sounds.c, "the notice is soft").
+    func testTheNoticeIsSoft() {
+        let loudest = RadioSound.notice.samples.map { abs(Int($0)) }.max()!
+        XCTAssertLessThanOrEqual(loudest, Int(RadioSound.gain * 32767 * RadioSound.noticeLevel) + 1)
+    }
+
+    /// docs/client-behaviour.md, "Notes": another Member's Note plays the notice tone only when
+    /// READY; while hearing a Turn, talking or waiting for `granted`, it only shows.
+    func testTheNoticePlaysOnlyWhenReady() {
+        XCTAssertTrue(RadioSound.noticePlays(in: .ready))
+        for state: RadioState in [.connecting, .asking, .talking, .listening(talker: "Nana"), .wait, .notConnected, .closed] {
+            XCTAssertFalse(RadioSound.noticePlays(in: state), "\(state)")
+        }
     }
 
     func testTheSameEveryTime() {
@@ -114,7 +155,8 @@ final class RadioSoundTests: XCTestCase {
     }
 
     func testTheLogNames() {
-        XCTAssertEqual(RadioSound.allCases.map(\.name), ["chirp", "kerchunk", "busy", "no-link", "roger"])
+        XCTAssertEqual(RadioSound.allCases.map(\.name), ["chirp", "kerchunk", "busy", "no-link", "roger", "notice",
+                                                         "in-line", "chirp-twice"])
     }
 
     // MARK: when each plays (docs/client-behaviour.md, "States and sounds")
@@ -123,6 +165,9 @@ final class RadioSoundTests: XCTestCase {
         XCTAssertEqual(RadioSound.forFloor(.chirp, underPushToTalk: false), .chirp)
         XCTAssertEqual(RadioSound.forFloor(.busy, underPushToTalk: false), .busy)
         XCTAssertEqual(RadioSound.forFloor(.noLink, underPushToTalk: false), .noLink)
+        XCTAssertEqual(RadioSound.forFloor(.inLineTone, underPushToTalk: false), .inLine)
+        XCTAssertEqual(RadioSound.forFloor(.chirpTwice, underPushToTalk: false), .chirpTwice)
+        XCTAssertNil(RadioSound.forFloor(.missedTurn, underPushToTalk: false), "Missed your turn makes no sound")
         // The roger beep waits for the heard Turn to play out: Playback plays it, not the Floor.
         XCTAssertNil(RadioSound.forFloor(.roger, underPushToTalk: false))
         for other: Floor.Actions in [.sendFloor, .startCapture, .stopCapture, .flushPreRoll, .discardPreRoll, .sendEnd] {

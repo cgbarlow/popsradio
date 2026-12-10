@@ -5,7 +5,7 @@
 //
 //   PATCH  /radios/<ref>                         {"name"} renames it; {"channels"} sets its Channels
 //   DELETE /radios/<ref>                         removes it (#206), and now closes it on every Channel
-//   GET    /channels/<ref>/members               the Radios with the Channel, and `on` if on it now
+//   GET    /channels/<ref>/members               the Radios with the Channel, `on` if on it now, `open` if open (#650)
 //   PUT    /channels/<ref>/members/<radio ref>   adds the Radio to the Channel
 //   DELETE /channels/<ref>/members/<radio ref>   takes the Radio off it
 import { test, afterEach } from "node:test";
@@ -116,12 +116,51 @@ test("a Channel's Members: the Radios with it, by name, and which are on it now"
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, {
     list: [
-      { ref: s.radio.ref, name: "Kitchen R1", model: "R1", person: null, on: false },
-      { ref: s.puck.ref, name: "Puck", model: "R1", person: null, on: true },
+      { ref: s.radio.ref, name: "Kitchen R1", model: "R1", person: null, on: false, open: false, last: null },
+      { ref: s.puck.ref, name: "Puck", model: "R1", person: null, on: true, open: false, last: null },
     ],
   });
   assert.deepEqual((await s.portal(`/channels/${s.shed.ref}/members`)).body, { list: [] });
   assert.equal((await s.portal(`/channels/${"d".repeat(32)}/members`)).status, 404);
+});
+
+test("a Channel's Members carry `last`: when each last took a Turn or sent a Note there (#636)", async () => {
+  const s = await setUp();
+  const onHall = await s.join(s.hall, s.puck);
+  const hall = s.w.object("hall");
+  await hall.talk(onHall, 3);
+  const spoke = Date.now();
+  const r = await s.portal(`/channels/${s.hall.ref}/members`);
+  const last = Object.fromEntries(r.body.list.map((m) => [m.name, m.last]));
+  assert.equal(last["Kitchen R1"], null, "never used");
+  assert.ok(Math.abs(last.Puck - spoke) < 1000, `Puck's last is its Turn's end: ${last.Puck}`);
+  // The Kitchen's own Turn on another Channel is not this one's.
+  await s.w.object("kitchen").talk(await s.join(s.kitchen), 4);
+  assert.equal((await s.portal(`/channels/${s.hall.ref}/members`)).body.list.find((m) => m.name === "Kitchen R1").last, null);
+});
+
+test("a Channel's Members carry `open`: true only while the Radio is open on it now, by its own `open` (#650)", async () => {
+  const s = await setUp();
+  const hall = s.w.object("hall");
+  const puck = await s.join(s.hall, s.puck);
+  await s.join(s.hall); // the Kitchen R1, on but never open
+  const open = async () => Object.fromEntries((await s.portal(`/channels/${s.hall.ref}/members`)).body.list.map((m) => [m.name, m.open]));
+  assert.deepEqual(await open(), { "Kitchen R1": false, Puck: false });
+  await hall.ch.webSocketMessage(puck, '{"t":"open","on":true}');
+  assert.deepEqual(await open(), { "Kitchen R1": false, Puck: true });
+  // Closed by its own `open` on:false.
+  await hall.ch.webSocketMessage(puck, '{"t":"open","on":false}');
+  assert.deepEqual(await open(), { "Kitchen R1": false, Puck: false });
+  // Open again, then it leaves: its connection takes the open state with it.
+  await hall.ch.webSocketMessage(puck, '{"t":"open","on":true}');
+  assert.equal((await open()).Puck, true);
+  await hall.ch.webSocketClose(puck, 1000, "bye");
+  const after = (await s.portal(`/channels/${s.hall.ref}/members`)).body.list.find((m) => m.name === "Puck");
+  assert.deepEqual([after.on, after.open], [false, false]);
+  // Open on another Channel is not open on this one.
+  const kitchenR1 = await s.join(s.kitchen);
+  await s.w.object("kitchen").ch.webSocketMessage(kitchenR1, '{"t":"open","on":true}');
+  assert.equal((await open())["Kitchen R1"], false);
 });
 
 test("from the Channel's side: adding a Radio puts the Channel on its list; taking it off removes it; each tells it once, one entry each", async () => {

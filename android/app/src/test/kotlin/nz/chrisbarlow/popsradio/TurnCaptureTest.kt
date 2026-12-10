@@ -103,7 +103,7 @@ class TurnCaptureTest {
             override fun discard() = capture.discard()
         }
         val turn = TurnSender(source, object : TurnSender.Out {
-            override fun floor() {}
+            override fun floor(line: Boolean) {}
             override fun end() {}
             override fun frame(bytes: ByteArray, pcm: ByteArray) { wire += FrameHeader.read(bytes)!! }
         }).apply { you = 2 }

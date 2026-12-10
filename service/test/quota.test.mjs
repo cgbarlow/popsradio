@@ -32,9 +32,15 @@ async function quotaWorld() {
   await w.make("shed", B);
   await w.seat("ada@example.com", FIRST, "admin");
   await w.seat("pat@example.com", FIRST, "none");
-  /** A Turn of `seconds` from Member `who` on the Channel `channel`, as the test token. */
-  const say = (seconds, channel = "kitchen", who = 1) =>
-    w.call(`/transcribe?channel=${channel}&who=${who}&spurt=1`, { method: "POST", rawBody: wav(seconds), headers: AUDIO, token: TOKEN });
+  /** A Turn of `seconds` from Member `who` on the Channel `channel`, as the test token: taken on the Channel if `who` is on it, then sent. */
+  let spurts = 0;
+  const say = async (seconds, channel = "kitchen", who = 1) => {
+    const spurt = ++spurts;
+    const c = w.object(channel);
+    const talker = c?.sockets.find((s) => s.readyState === 1 && s.attachment?.id === who);
+    if (talker) await c.talk(talker, spurt);
+    return w.call(`/transcribe?channel=${channel}&who=${who}&spurt=${spurt}`, { method: "POST", rawBody: wav(seconds), headers: AUDIO, token: TOKEN });
+  };
   /** A Steward sets Account `account`'s quota. */
   const setQuota = (account, minutes, as = STEWARD) => w.call(`/portal/api/beta/accounts/${encodeURIComponent(account)}/quota`, { method: "PUT", as, body: { minutes } });
   /** Today's use, as `as` sees it in the Portal. */
@@ -55,6 +61,8 @@ async function quotaWorld() {
 }
 
 const pausedMessages = (socket) => socket.sent.filter((m) => m.t === "paused");
+/** What `socket` was told besides the Floor of its own Turns, which say() takes. */
+const toldBesidesTurns = (socket) => socket.sent.filter((m) => !["granted", "talking", "end"].includes(m.t)).length;
 
 test("under the quota a Turn is transcribed, and its seconds count towards today's use", async () => {
   const { w, say, use, join } = await quotaWorld();
@@ -87,17 +95,18 @@ test("the Turn that crosses the line is transcribed in full; then every Channel 
   assert.deepEqual(pausedMessages(gran), [told], "every Channel of the Account");
   assert.deepEqual(pausedMessages(bea), [], "and none of another Account's");
 
-  const sent = pop.sent.length;
+  const sent = toldBesidesTurns(pop);
   const refused = await say(5);
   assert.equal(refused.status, 429);
   assert.deepEqual(await refused.json(), { error: "Transcripts paused", resumes: MIDNIGHT });
   assert.equal(refused.headers.get("Retry-After"), String((MIDNIGHT - EVENING) / 1000));
-  assert.equal(pop.sent.length, sent, "nothing is sent for the refused Turn");
+  assert.equal(toldBesidesTurns(pop), sent, "nothing is sent for the refused Turn");
   assert.equal((await w.object("kitchen").ch.transcripts()).length, 2, "nor kept");
   assert.deepEqual(await (await use()).json(), { minutes: 1, usedSeconds: 80, paused: true, resumes: MIDNIGHT }, "nor counted");
 
   // Reading kept Transcripts isn't limited, and another Account is still transcribed.
   assert.equal((await w.call(`/transcripts?channel=kitchen&before=${MAX}`, { token: TOKEN })).status, 200);
+  await w.object("shed", B).talk(bea, 1);
   const theirs = await bea.radio.call(`/transcribe?ref=${bea.ref}&who=1&spurt=1`, { method: "POST", rawBody: wav(5), headers: AUDIO });
   assert.equal(theirs.status, 200);
   assert.equal(bea.sent.at(-1).t, "transcript");
@@ -138,11 +147,11 @@ test("at 00:00 UTC transcription resumes, with no message: today's use starts ag
   const pop = await join("kitchen");
   await say(61);
   assert.equal((await say(1)).status, 429);
-  const heard = pop.sent.length;
+  const heard = toldBesidesTurns(pop);
   w.clock.at = MIDNIGHT - 1;
   assert.equal((await say(1)).status, 429, "still the 5th, UTC");
   w.clock.at = MIDNIGHT;
-  assert.equal(pop.sent.length, heard, "no message at midnight");
+  assert.equal(toldBesidesTurns(pop), heard, "no message at midnight");
   assert.equal((await say(1)).status, 200);
   assert.deepEqual(await (await use()).json(), { minutes: 1, usedSeconds: 1, paused: false, resumes: MIDNIGHT + 86_400_000 });
 });

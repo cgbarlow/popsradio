@@ -7,10 +7,11 @@
 // Channel is Private, no Turn is sent (protocol, "Private").
 //
 // The service keeps every Transcript. A Radio coming on the Channel gets the last 20
-// in `transcripts`, and the page asks /transcripts for older ones, 20 at a time.
+// in `transcripts`, and the page asks /transcripts for older ones, 20 at a time. Notes
+// (RFC 0011) come in the same lists, among the Transcripts by `at`.
 
-import { PCM_BYTES, SAMPLE_RATE } from "./talk-wire.js";
-import { AccountIsClosed } from "./talk-closed.js";
+import { PCM_BYTES, SAMPLE_RATE } from "./talk-wire.js?v=743";
+import { AccountIsClosed } from "./talk-closed.js?v=743";
 
 /** 62 s of 20 ms Frames: the most /transcribe takes (a 60 s Turn, plus Pre-roll). */
 export const MAX_TURN_FRAMES = 3100;
@@ -94,12 +95,17 @@ export async function postTurn(url, wav, fetchImpl = globalThis.fetch) {
 /**
  * The entries of a `transcripts` message or a /transcripts answer, oldest first as sent:
  * { who, spurt, name, text, at }. `name` is the Talker's name at the time, which is not
- * who holds that sender id now. An entry without words or a time is left out.
+ * who holds that sender id now. An entry without words or a time is left out. A Note
+ * (RFC 0011) is { who, name, text, at, note: true }: no spurt, and `at` is when the service
+ * got it, among the Transcripts' times.
  */
 export function keptList(list) {
   return (Array.isArray(list) ? list : [])
     .filter((e) => typeof e?.text === "string" && Number.isFinite(e.at))
-    .map(({ who, spurt, name, text, at }) => ({ who, spurt, name: name || "Someone", text: text.trim(), at }));
+    .map(({ who, spurt, name, text, at, note }) =>
+      note === true
+        ? { who, name: name || "Someone", text: text.trim(), at, note: true }
+        : { who, spurt, name: name || "Someone", text: text.trim(), at });
 }
 
 /** /transcripts on the service: the Channel's 20 Transcripts before the time `before`. */

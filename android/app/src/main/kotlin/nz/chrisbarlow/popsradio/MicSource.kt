@@ -39,7 +39,9 @@ class MicSource(
     /**
      * A test aid (#55): each kept Frame is a 440 Hz tone in place of what the microphone
      * heard, so a Turn can be sent from the laptop (`tools/r1/hold-talk.sh`) without
-     * recording the room. `--es mic tone`; `--es mic voice` puts the microphone back.
+     * recording the room. On the R1, `adb shell am broadcast -n nz.chrisbarlow.popsradio/.AdbSettingsReceiver
+     * --es mic tone`, and `--es mic voice` puts the microphone back (#557); the phone flavour
+     * still takes `--es mic tone` on its launch intent, as a debug build's TestExtras.
      */
     private val testTone: Boolean = false,
 ) : FrameSource {
@@ -49,14 +51,33 @@ class MicSource(
     private val reader = AtomicReference<Reader?>(null)
     private var openedForPress = false
 
-    /** A button press being kept: when it went down, and what's been captured so far. */
-    private class Press(val downAt: Long) {
+    /**
+     * A button press being kept: when it went down, and what's been captured so far. An open
+     * Turn's press (#658) began with the [ear]'s ring, up to Frame [from]: the capture thread
+     * keeps only Frames from there on, so none goes in twice.
+     */
+    private class Press(val downAt: Long, val from: Long = 0) {
         var frames = 0
         var sumSquares = 0.0
         var peak = 0
     }
 
     @Volatile private var press: Press? = null
+
+    /**
+     * An open Radio's ear (RFC 0012, #658): while set, it hears every Frame the microphone reads,
+     * pressed or not, and keeps the last few in its ring for an open Turn's Pre-roll.
+     */
+    @Volatile var ear: OpenEar? = null
+
+    /** The ring index the next [start] begins from, once: an open Turn's first Pre-roll Frame. Main thread. */
+    private var startFrom: Long? = null
+
+    /**
+     * The next [start] (the client's `talkDown()` for an open Turn) begins with the [ear]'s Frames
+     * from [index] on, the 300 ms before the speech was heard, rather than from now.
+     */
+    fun startFrom(index: Long) { startFrom = index }
 
     override fun open() {
         val r = Reader()
@@ -81,7 +102,16 @@ class MicSource(
             prepareEncoder() // for the press after this one
         }
         if (reader.get() == null) { open(); openedForPress = true }
-        press = Press(t0)
+        val from = startFrom.also { startFrom = null }
+        val e = ear
+        if (from == null || e == null) { press = Press(t0); return }
+        // Under the ring's lock, so no Frame read meanwhile is missed or kept twice.
+        synchronized(e) {
+            val pre = e.since(from)
+            for (f in pre) capture.add(f)
+            press = Press(t0, e.count).also { it.frames = pre.size }
+        }
+        Log.i(TAG, "Open Turn: ${press?.frames} Frames of Pre-roll from before the speech")
     }
 
     override fun drain(): List<SourceFrame> = capture.drain()
@@ -147,7 +177,9 @@ class MicSource(
                     }
                     if (got < SAMPLES) break // closing mid-Frame: drop the part
                     if (first) { first = false; Log.i(TAG, "Microphone open ($sourceName): first 20 ms read ${SystemClock.elapsedRealtime() - openedAt} ms after opening") }
+                    val index = ear?.hear(samples) // open (#658): the ring, and the voice detection while hearing
                     val p = press ?: continue // the button is up: throw it away
+                    if (index != null && index < p.from) continue // already kept from the ring
                     if (testTone) toneInto(samples, p.frames) // `--es mic tone`: the room is never kept
                     mute.apply(samples, SystemClock.elapsedRealtime()) // the chirp plays: send silence
                     if (p.frames == 0) Log.i(TAG, "First kept Frame ${SystemClock.elapsedRealtime() - p.downAt} ms after button down")
