@@ -238,7 +238,7 @@
       <div class="mode open">
         <div class="big">OPEN</div>
         <h3>Hands-free, taking turns</h3>
-        <p>Slide the switch and just talk. It sends when you speak and goes quiet when you stop. When Chris talks back, you hear them. The red light stays on the whole time, so you know it can hear you, and every other radio on the channel shows that it's open.</p>
+        <p>Slide the switch and just talk. It sends when you speak and goes quiet when you stop. When Chris talks back, you hear them. The red light stays on the whole time, so you know it can hear you, and every other radio on the channel shows that it's open. Each turn lasts up to 30 seconds, and if someone presses their button, your turn gives way to them.</p>
       </div>
     </div>
     <div class="scroll">
@@ -246,7 +246,8 @@
       <thead><tr><th></th><th>PUSH</th><th>OPEN</th></tr></thead>
       <tbody>
         <tr><td>Microphone on</td><td>Only while the button is held</td><td>Whenever the switch is on OPEN, unless it's paused. Red light on, and the other radios show it.</td></tr>
-        <tr><td>Who can talk</td><td>One at a time</td><td>One at a time, swapping by itself</td></tr>
+        <tr><td>Who can talk</td><td>One at a time</td><td>One at a time, swapping by itself. A pressed button comes first.</td></tr>
+        <tr><td>Longest turn</td><td>60 seconds</td><td>30 seconds</td></tr>
         <tr><td>Who hears</td><td>Whoever the knob is on</td><td>Whoever the knob is on, groups included. The knobs are locked while it's open.</td></tr>
         <tr><td>Off the stand</td><td>About 3 days</td><td>Less. Not measured yet</td></tr>
         <tr><td>Data</td><td>Only when someone talks</td><td>Only when someone talks. Silence sends nothing.</td></tr>
@@ -260,6 +261,7 @@
       <div class="notes">
         <div><h4>A switch, not a setting</h4><p>You can see and feel which way it's set, even in the dark. Nothing can switch it on from anywhere else. That's the main reason for a physical switch.</p></div>
         <div><h4>Taking turns, not a phone call</h4><p>While Chris is talking, Pop's microphone is muted so the speaker doesn't echo back down the line. A true two-way call needs more than this chip can do. That can come later.</p></div>
+        <div><h4>A pressed button comes first</h4><p>If Pop's radio is sending hands-free, perhaps because the television is on, anyone who presses their button cuts in, and his turn gives way. A hands-free turn lasts 30 seconds at most, and then it leaves a short gap for someone else, so an open microphone can't hog the channel. In the Portal, the family can set a channel to take turns in a line instead, where a press waits its turn.</p></div>
         <div><h4>The red light rule</h4><p>If the red light is on, the microphone can hear. In OPEN it stays on, the screen says OPEN, and Chris's radio shows that Pop's channel is open.</p></div>
         <div><h4>It says what it's doing</h4><p>Slide to OPEN and it says who can hear, such as "Channel open to family. Everyone on this channel can hear you". Slide back and it says "Channel closed".</p></div>
         <div><h4>Groups too, with care</h4><p>OPEN works on a group channel, so the whole family can chat hands-free. Everyone on that channel hears what the microphone picks up, so the radio names the channel out loud first, and every other radio on it shows that Pop's is open. The knobs lock while it's open, so an open microphone can't be turned onto another channel by accident.</p></div>
@@ -268,7 +270,7 @@
         <div><h4>Pop decides</h4><p>It's his radio and his switch. We explain it, ask him, and ask again later. The printed card says what the red light means.</p></div>
       </div>
       <div class="proposal">
-        <b>Still to work out.</b> Whether ten minutes is the right pause. Whether voice-activated sending clips the first word (the radio records from the moment it hears sound, which should help). Which switch feels best under an older thumb. OPEN already works on the test radios, the phone apps and the browser, switched on from their screens rather than a real switch, but Pop hasn't tried it yet.
+        <b>Still to work out, with Pop.</b> OPEN works now on the test radios, the phone apps and the browser, switched on from their screens. The radio's real switch comes later. Pop hasn't tried it yet, so these are still open: whether he wants it, whether the first word gets clipped (it keeps the last third of a second, which should help), whether a television in the room sets it off, whether ten minutes is the right pause, whether 30 seconds and giving way to a press feel right, how much battery and data it uses, and which switch suits an older thumb.
       </div>
     </details>
   </div>
@@ -649,7 +651,7 @@ const LOOK = {
   open:    ["OPEN", "#ff3b2a"],
   paused:  ["PAUSED", "#ffb21a"]
 };
-let pressed = false, tapT = 0;
+let pressed = false, tapT = 0, holdT = 0;
 
 const who = () => LISTS[0][S.sel[0]];
 const cap = t => t.charAt(0) + t.slice(1).toLowerCase();
@@ -740,7 +742,7 @@ function render() {
   $("needle").style.left = ((S.view + 0.5) / MODES.length * 100) + "%";
   $("toggle").setAttribute("aria-checked", String(S.sw === "open"));
   $("swText").textContent = S.sw === "open" ? "OPEN: talk hands-free, red light on" : "PUSH: hold the button to talk";
-  $("ptt").textContent = S.sw === "open" ? (S.paused ? "Press to carry on" : "Press to pause") : S.game === "clock" ? "Tap to end your turn · hold to talk" : "Hold to talk";
+  $("ptt").textContent = S.sw === "open" ? (S.paused ? "Hold 3 s to carry on" : "Hold 3 s to pause") : S.game === "clock" ? "Tap to end your turn · hold to talk" : "Hold to talk";
   $("evQuiet").disabled = S.sw !== "open" || S.paused;
 }
 
@@ -759,11 +761,16 @@ function down() {
   pressed = true; $("ptt").classList.add("down");
   if (!S.online) { S.state = "offline"; snd.buzz(); hint("No connection, so it buzzes twice and nothing is sent. Family would get an alert."); render(); return; }
   if (S.incoming) { S.state = "wait"; snd.busy(); hint("Chris is talking. Busy tone, and nothing is sent until they've finished."); render(); return; }
+  /* In OPEN, a 3 s hold pauses or carries on. A shorter press only shows a hint. */
   if (S.sw === "open") {
-    S.paused = !S.paused; snd.thunk();
-    speak(S.paused ? "Paused." : "Carrying on.");
-    hint(S.paused ? "Paused. The microphone is off until you press again." : "Open again. Red light on, talk any time.");
-    S.state = idle(); render(); return;
+    hint(S.paused ? "Keep holding for 3 seconds to carry on." : "Keep holding for 3 seconds to pause.");
+    holdT = setTimeout(() => {
+      holdT = 0; S.paused = !S.paused; snd.thunk();
+      speak(S.paused ? "Paused. Hold for 3 seconds to carry on." : "Carrying on.");
+      hint(S.paused ? "Paused. The red light is off, and the microphone can't hear until you hold the button again." : "Open again. Red light on, talk any time.");
+      S.state = idle(); render();
+    }, 3000);
+    render(); return;
   }
   /* On the chess clock a quick tap ends a turn. Nothing is sent until the button has been held past the chirp. */
   if (S.game === "clock" && C.turn !== -2) { tapT = setTimeout(() => { tapT = 0; talk(); }, 400); render(); return; }
@@ -773,6 +780,7 @@ function up() {
   if (!pressed) return;
   pressed = false; $("ptt").classList.remove("down");
   clearInterval(S.timer);
+  if (holdT) { clearTimeout(holdT); holdT = 0; hint(S.paused ? "Paused. Hold for 3 seconds to carry on." : "Just talk. Hold for 3 seconds to pause."); }
   if (tapT) { clearTimeout(tapT); tapT = 0; clockTap(); }
   else if (S.state === "talk") { snd.roger(); hint("Roger beep. Sent to " + cap(who()) + "."); }
   S.state = idle(); render();
@@ -856,8 +864,8 @@ function flip() {
   if (S.sw === "push") {
     stopGame(); S.view = 0; S.sw = "open"; S.paused = false; track("sim_switch", { position: "OPEN" });
     const group = S.sel[0] === 1;
-    speak(group ? "Channel open to family. Everyone on this channel can hear you." : "Channel open to " + who().toLowerCase() + ". The red light means I can hear you.");
-    hint((group ? "This is a group channel, so everyone on it can hear. " : "") + "Hands-free now: it sends when you speak, and goes quiet when you stop. The knobs are locked until you slide back.");
+    speak("Channel open to " + (group ? "family" : who().toLowerCase()) + ". Everyone on this channel can hear you.");
+    hint((group ? "This is a group channel, so everyone on it can hear. " : "") + "Hands-free now: it sends when you speak, for up to 30 seconds a turn, and goes quiet when you stop. The knobs are locked until you slide back.");
   } else {
     S.sw = "push"; S.paused = false; track("sim_switch", { position: "PUSH" });
     speak("Channel closed.");
@@ -875,7 +883,7 @@ $("evCall").addEventListener("click", () => {
   if (!S.online) { hint("No Wi-Fi. The service keeps the message and plays it when the radio is back."); return; }
   if (pressed) up();
   S.incoming = true; S.state = "listen"; snd.kerchunk(); render();
-  hint(S.sw === "open" ? "Chris is talking, so Pop's microphone mutes itself to stop any echo."
+  hint(S.sw === "open" ? "Chris is talking, so Pop's microphone mutes itself to stop any echo. Had Pop been talking hands-free, Chris's press would have cut in."
     : S.game ? "A message from the family comes first, so the game waits."
     : S.view ? "A message from the family comes first, so the station fades."
     : "A short click, then Chris's voice. Try pressing the button during the message.");
@@ -890,8 +898,8 @@ $("evQuiet").addEventListener("click", () => {
   if (S.sw !== "open") return;
   track("sim_happening", { what: "Ten quiet minutes" });
   S.paused = true; S.state = idle(); render();
-  speak("Nobody's said anything for a while, so I've paused. Press the button to carry on.");
-  hint("After ten quiet minutes it pauses itself. One press brings it back.");
+  speak("Paused. Hold for 3 seconds to carry on.");
+  hint("After ten quiet minutes it pauses itself. Hold the button for 3 seconds to bring it back.");
 });
 $("evNet").addEventListener("click", e => {
   S.online = !S.online;
