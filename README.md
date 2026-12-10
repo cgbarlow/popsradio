@@ -57,7 +57,7 @@ What happened when is in the [changelog](CHANGELOG.md). Each day's changes, with
 | --- | --- | --- |
 | 1 | Prove it on stand-ins: two Rabbit R1s, a browser, an ESP32 puck and the phone apps, all on our own Channel service. Then a week with Pop | Nearly done. The R1s were ready on 28 November, the service on 29 November, real audio on the 4 December hack day, Accounts and the phone apps on 5 and 6 December, and OPEN and taking turns on 8 and 9 December. Still to do: the week with Pop, and measuring the delay |
 | 2 | Build the radio from modules: three knobs, a 2.4 inch screen, FM and the mesh radio, about NZ$61 in parts | Started. The firmware builds for it and draws its screen. The modules are still to buy and wire ([#453](https://github.com/cgbarlow/popsradio/issues/453)) |
-| 3 | A beta: more families try it, on the phone apps and the browser first, and tell us what to fix. We're also looking at crowdfunding to help pay for the first boards | Planned |
+| 3 | A beta: first, its own web address, and the phone apps on the App Store and Google Play (we haven't joined Apple's or Google's developer programmes yet). Then more families try it, on the phone apps and the browser first, and tell us what to fix. We're also looking at crowdfunding to help pay for the first boards | Planned |
 | 4 | Put it on one custom board that opens up for plug-in cards: 10 boards, then 100 base kits at about NZ$44 each to make | After 2 |
 | 5 | Certify it, then built radios and a batch of 1,000 base kits at about NZ$33 each to make | After the first 100 |
 | If needed | A direct path between homes, only if the trials show it's needed | If needed |
