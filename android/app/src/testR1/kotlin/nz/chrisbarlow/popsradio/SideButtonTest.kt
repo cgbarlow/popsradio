@@ -59,7 +59,7 @@ class SideButtonTest {
     }
 
     @Test fun onlyAPressThatFindsTheScreenAsleepIsOurs() {
-        // Awake, the app gets F9 as a key, or another app (Zello) has it.
+        // Awake, the app gets F9 as a key, or another app has it.
         val b = SideButton.Gate()
         assertEquals(null, b.on(down = true, asleep = false))
         assertEquals(null, b.on(down = false, asleep = false))

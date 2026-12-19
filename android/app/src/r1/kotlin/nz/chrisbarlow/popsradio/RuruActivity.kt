@@ -1,0 +1,234 @@
+package nz.chrisbarlow.popsradio
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.graphics.Color
+import android.media.MediaRecorder
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+
+/**
+ * Ruru's web chat on the R1 (#754): the page, and a line above it that says what the side button
+ * is doing. Talking is push to talk from the side button (F9) only: hold it, speak, let go, and
+ * the words go to Ruru as a chat message.
+ *
+ * The words come from the Channel service's `/transcribe` with no Channel, which only answers with
+ * them and sends nothing to any Member (docs/protocol.md "Transcripts"), signed with the Radio key.
+ * They count towards the Account's daily transcribed minutes. The radio is off the Channel
+ * while this screen is in front, so the side button does one thing at a time.
+ *
+ * A press that finds the screen asleep only wakes it: hold again to talk.
+ */
+class RuruActivity : Activity() {
+    private lateinit var web: WebView
+    private lateinit var line: TextView
+    private lateinit var keys: RadioKeys
+    private lateinit var link: RadioLink
+    private val main = Handler(Looper.getMainLooper())
+    private val net = Executors.newSingleThreadExecutor() // one at a time, so messages go in the order spoken
+
+    private var mic: MicSource? = null
+    /** The press being recorded, or null while the button is up. */
+    private var pcm: ByteArrayOutputStream? = null
+    /** Presses whose words haven't come back yet. */
+    private var waiting = 0
+
+    @SuppressLint("SetJavaScriptEnabled") // the chat page is ours, and nothing else opens in here
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        keys = RadioKeys(this)
+        val service = AdbSettings.service(BuildConfig.DEBUG, getSharedPreferences("radio", MODE_PRIVATE).getString(AdbSettings.SERVICE, null), BuildConfig.SERVICE_URL)
+        link = RadioLink(service, keys, OkHttpLink())
+        line = TextView(this).apply {
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(16, 12, 16, 12)
+        }
+        web = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    if (!request.isForMainFrame || RuruChat.staysInside(request.url.toString())) return false
+                    if (request.url.scheme == "https" || request.url.scheme == "http") {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                        } catch (_: ActivityNotFoundException) {
+                            say("No browser to open that link")
+                        }
+                    }
+                    return true
+                }
+
+                override fun onPageFinished(view: WebView, url: String) = ready()
+            }
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(line, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(web, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        })
+        say("Opening Ruru…")
+        web.loadUrl(RuruChat.URL)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Open before the press, as on the radio screen: opening takes about 200 ms on the R1.
+        mic = MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION", { FrameHeader.CODEC_PCM }).also { it.open() }
+    }
+
+    override fun onStop() {
+        // Left, or the screen went off, mid-press: what was said is dropped, never sent half finished.
+        if (pcm != null) { main.removeCallbacks(collect); pcm = null; mic?.discard(); ready() }
+        mic?.close()
+        mic = null
+        keepOn()
+        CookieManager.getInstance().flush() // stay signed in across restarts
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        net.shutdown()
+        web.destroy()
+        super.onDestroy()
+    }
+
+    @Deprecated("Activity.onBackPressed is fine on a plain Activity")
+    override fun onBackPressed() {
+        if (web.canGoBack()) web.goBack() else finish()
+    }
+
+    // Caught here, before the page sees it. F9 is the side button, and only F9 (tools/r1/magisk-module-ptt).
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_F9) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) pressed()
+        if (event.action == KeyEvent.ACTION_UP) released()
+        return true
+    }
+
+    private fun pressed() {
+        if (pcm != null) return
+        val m = mic ?: return
+        if (!RuruChat.isChat(web.url)) { say("Sign in first, then hold the side button"); return }
+        pcm = ByteArrayOutputStream()
+        m.start()
+        main.postDelayed(collect, COLLECT_MS)
+        say("Listening…", RadioState.TALKING.colour)
+        keepOn()
+    }
+
+    /** Takes the Frames so far: [MicSource] keeps only the last second. Stops by itself at [MAX_BYTES]. */
+    private val collect = object : Runnable {
+        override fun run() {
+            take()
+            if ((pcm?.size() ?: return) >= MAX_BYTES) released() else main.postDelayed(this, COLLECT_MS)
+        }
+    }
+
+    private fun take() { mic?.drain()?.forEach { pcm?.write(it.pcm) } }
+
+    private fun released() {
+        if (pcm == null) return
+        main.removeCallbacks(collect)
+        mic?.stop()
+        take()
+        val audio = pcm!!.toByteArray()
+        pcm = null
+        if (audio.size < MIN_BYTES) { say("Hold the side button while you talk"); keepOn(); return }
+        say("Getting the words…")
+        waiting++
+        keepOn()
+        net.execute {
+            val (words, problem) = words(OwnTurnCollector.wav(audio))
+            main.post {
+                waiting--
+                if (isDestroyed) return@post
+                keepOn()
+                when {
+                    problem != null -> say(problem)
+                    words.isNullOrEmpty() -> say("Didn't catch that. Try again")
+                    else -> send(words)
+                }
+            }
+        }
+    }
+
+    /** The words in [wav], or what went wrong. Blocks, so on [net]. */
+    private fun words(wav: ByteArray): Pair<String?, String?> {
+        // TEMPORARY(hack day): the shared test token, inside the signed query.
+        val post = { Transcriber.post(link.wordsUrl(BuildConfig.TEST_TOKEN, wav), wav) }
+        return try {
+            val words = try {
+                post()
+            } catch (e: Transcriber.Refused) {
+                if (!e.clock) throw e
+                link.learnDate(e.date) // RFC 0003 "Clocks": the service's time, and once more
+                post()
+            }
+            words to null
+        } catch (e: Transcriber.Refused) {
+            Log.w(TAG, "The words were refused: ${e.message}")
+            null to RuruChat.refused(e.status)
+        } catch (e: Exception) {
+            Log.w(TAG, "Couldn't get the words: ${e.message}")
+            null to "Can't reach the service. Try again"
+        }
+    }
+
+    private fun send(words: String) {
+        // Asked again: the page may have gone to its sign-in since the press.
+        if (!RuruChat.isChat(web.url)) { say("Not sent: sign in first"); return }
+        web.evaluateJavascript(RuruChat.script(words)) { answer ->
+            when (RuruChat.sent(answer)) {
+                RuruChat.Sent.SENT -> ready()
+                RuruChat.Sent.BUSY -> say("Ruru is still answering. Your words are in the box")
+                RuruChat.Sent.NO_PAGE -> say("Not sent: the chat page isn't ready")
+            }
+        }
+    }
+
+    private fun ready() {
+        if (pcm != null || waiting > 0) return // a press says its own
+        say(if (RuruChat.isChat(web.url)) "Hold the side button to talk" else "Sign in to Ruru")
+    }
+
+    private fun say(words: String, colour: Int = Color.rgb(0x1C, 0x1C, 0x1C)) {
+        // Another press is being recorded: an earlier one's news mustn't cover "Listening".
+        if (pcm != null && colour != RadioState.TALKING.colour) return
+        line.text = words
+        line.setBackgroundColor(colour)
+    }
+
+    /** The screen stays on from the press until its words are back. */
+    private fun keepOn() {
+        if (pcm != null || waiting > 0) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    companion object {
+        const val TAG = "PopsRuru"
+        private const val COLLECT_MS = 200L
+        private const val BYTES_PER_SECOND = MicSource.RATE * 2
+        private const val MAX_BYTES = 60 * BYTES_PER_SECOND // /transcribe takes at most 62 s
+        private const val MIN_BYTES = BYTES_PER_SECOND / 4 // a knock of the button, not speech
+    }
+}

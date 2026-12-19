@@ -108,7 +108,7 @@ It is not an emergency alarm. In an emergency, call 111.
 | [`images/`](images) | The pictures and drawings |
 | [`models/`](models) | 3D models of the radio: the Blender file and an STL export |
 | [`service/`](service) | The Channel service: a Cloudflare Worker with one Durable Object per Channel, live at `pops-api.chrisbarlow.nz`. It implements Overline and makes the Transcripts |
-| [`android/`](android) | The R1 app: the radio screen (state word, side button and on-screen talk button, Transcripts and the Private chip) and a two-button home screen. Kotlin, no Android Studio needed |
+| [`android/`](android) | The R1 app: the radio screen (state word, side button and on-screen talk button, Transcripts and the Private chip) and a home screen with Pop's Radio, Ruru and Claude. Kotlin, no Android Studio needed |
 | [`core/`](core) | The plain C that an ESP32 Radio shares with any other C build: Frames, turn-taking, the playout buffer and the Radio sounds. It needs no hardware to test |
 | [`firmware/`](firmware) | The ESP32 puck: a Radio on a Waveshare ESP32-S3 board with a round touch screen |
 | [`tools/`](tools) | Scripts for the build. `tools/r1/` backs up, unlocks, reflashes and roots the R1s, remaps the side button, installs our app, and shows progress live |

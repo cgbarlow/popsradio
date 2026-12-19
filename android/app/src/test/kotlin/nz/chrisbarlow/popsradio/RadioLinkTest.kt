@@ -188,6 +188,12 @@ class RadioLinkTest {
         assertTrue(url, url.startsWith("https://h/transcribe?token=t&ref=aaa&who=3&spurt=12&key="))
     }
 
+    @Test fun wordsAloneAreAskedForWithNoChannel() {
+        val url = link(Service()).wordsUrl("t", byteArrayOf(1, 2, 3))
+        assertTrue(url, url.startsWith("https://h/transcribe?token=t&key="))
+        assertTrue(url.contains("&sig="))
+    }
+
     @Test fun aDateFromAnyAnswerSetsTheClock() {
         val l = link(Service())
         l.learnDate("Thu, 01 Jan 1970 00:10:00 GMT")

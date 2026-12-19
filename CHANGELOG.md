@@ -6,6 +6,10 @@ This is the short version. Every pull request, with pictures, is in the [changes
 
 **Keeping it:** when a pull request changes what a Radio, the service or the site can do, or finishes a stage, add a line under today's date in the same pull request. Say what someone can now do, not what the code does. Fixes, refactors and review changes don't go here.
 
+## 20 December 2026
+
+- **Ruru and Claude on the R1's home screen,** in place of Zello. Hold the side button on the Ruru screen to talk to Ruru, and Claude opens the Claude app.
+
 ## 10 December 2026
 
 - **The stages are reworked** on the site and in the README. Stage 1 now covers every stand-in Radio, the phone apps are part of it rather than "later", and a beta, with crowdfunding being looked at, is a stage of its own.

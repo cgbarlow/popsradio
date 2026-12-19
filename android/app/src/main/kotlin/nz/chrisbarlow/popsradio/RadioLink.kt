@@ -246,6 +246,11 @@ class RadioLink(
         // TEMPORARY(hack day): the shared test token, as on the join.
         sign("POST", "$https/transcribe?token=${enc(token)}&ref=${enc(ref)}&who=$who&spurt=$spurt", wav)
 
+    /** `POST /transcribe` with no Channel, signed over the WAV: it only answers with the words, and sends them to no one (#754). */
+    fun wordsUrl(token: String, wav: ByteArray): String =
+        // TEMPORARY(hack day): the shared test token, as on the join.
+        sign("POST", "$https/transcribe?token=${enc(token)}", wav)
+
     /** [url] signed with the Radio key, by the service's clock as far as we know it. */
     fun sign(method: String, url: String, body: ByteArray?): String =
         SignedUrl.sign(keys.key(), method, url, body, now() + offset)
