@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the Pop's Radio app on a flashed R1, make its home
-# screen (Pop's Radio, Ruru, Claude) the R1's home app, grant it root (for the side button),
+# screen (Pop's Radio, Claude, Ruru, Mac mini) the R1's home app, grant it root (for the side button),
 # and turn off the lock screen and LineageOS's "Discover Trust" hint, and stop it waking itself after screen-off.
 # It also sets the display and text size to small, and turns on adb over Wi-Fi (port 5555).
 # Restart the R1 afterwards to clear any Trust alert already showing.

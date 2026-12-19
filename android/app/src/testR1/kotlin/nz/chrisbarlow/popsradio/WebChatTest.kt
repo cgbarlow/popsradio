@@ -55,4 +55,14 @@ class WebChatTest {
         val script = WebChat.Claude.script("\"); alert(1)")
         assertTrue(script, script.endsWith("""("\"); alert(1)")"""))
     }
+
+    @Test fun theMacMiniAndItsServicesStayInside() {
+        for (u in listOf("http://macmini.local/", "http://macmini.local:8090/", "https://gantry.chrisbarlow.nz/x")) {
+            assertTrue(u, WebChat.MacMini.staysInside(u)); assertTrue(u, WebChat.MacMini.isChat(u))
+        }
+        assertTrue(WebChat.MacMini.staysInside("https://cgbarlow.cloudflareaccess.com/cdn-cgi/access/login/x"))
+        assertFalse(WebChat.MacMini.isChat("https://cgbarlow.cloudflareaccess.com/cdn-cgi/access/login/x"))
+        for (u in listOf(null, "http://macmini.local.evil.example/", "http://macmini.local@evil.example/", "http://gantry.chrisbarlow.nz/", "https://evilchrisbarlow.nz/"))
+            assertFalse("$u", WebChat.MacMini.staysInside(u))
+    }
 }

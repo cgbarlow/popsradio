@@ -4,7 +4,7 @@ import org.json.JSONObject
 import java.net.URI
 
 /**
- * A web chat page the R1 talks to ([WebChatActivity], #754): where it is, which pages stay in the
+ * A web page the R1 talks to ([WebChatActivity], #754), mostly a chat: where it is, which pages stay in the
  * screen, and how spoken words are sent in it. Plain Kotlin, for the JVM tests.
  */
 sealed class WebChat(val name: String, val url: String) {
@@ -20,8 +20,13 @@ sealed class WebChat(val name: String, val url: String) {
     /** After [Sent.TYPED]: JavaScript that presses the page's send button, answering SENT, or TYPED if it can't be pressed yet. */
     open val press: String = "\"NO_PAGE\""
 
+    /** What to say when the page has nowhere to put the words. */
+    open val nowhere: String = "Not sent: the chat page isn't ready"
+
     enum class Sent {
         SENT,
+        /** In a text box that isn't a chat's, for the person to send. */
+        FILLED,
         /** In the box, with the page's send button still to press. */
         TYPED,
         /** In the box: the chat is still answering, so it takes no message yet. */
@@ -88,6 +93,60 @@ sealed class WebChat(val name: String, val url: String) {
               if (document.activeElement) document.activeElement.blur();
               return "SENT";
             })()
+        """.trimIndent()
+    }
+
+    /**
+     * The Mac mini's start page, on the home network, and the services it links to. It isn't a chat:
+     * the words go into the page's text box, and a search box searches. On a page with no text box,
+     * such as the start page, saying a link's name opens it. Nothing else is ever submitted, and
+     * passwords and sign-in codes are never filled in.
+     */
+    object MacMini : WebChat("Mac mini", "http://macmini.local/") {
+        private const val HOST = "macmini.local"
+        private const val SIGN_IN_HOST = "cgbarlow.cloudflareaccess.com"
+
+        override fun isChat(url: String?) = staysInside(url) && page(url)?.first != SIGN_IN_HOST
+
+        /** Its services on the Mac mini are plain http on their own ports; the public ones are on chrisbarlow.nz. */
+        override fun staysInside(url: String?): Boolean {
+            val u = url?.let { runCatching { URI(it) }.getOrNull() }
+            if (u != null && u.scheme.equals("http", ignoreCase = true) && u.host.equals(HOST, ignoreCase = true) && u.userInfo == null) return true
+            val host = page(url)?.first ?: return false
+            return host == SIGN_IN_HOST || host.endsWith(".chrisbarlow.nz")
+        }
+
+        override val nowhere = "Say a link's name, or tap a text box first"
+
+        override fun script(words: String) = """
+            (function (words) {
+              var kinds = 'input[type="search"], input[type="text"], input:not([type]), textarea, [contenteditable="true"]';
+              var takes = function (e) {
+                return e && e.matches(kinds) && !e.disabled && !e.readOnly && e.offsetParent !== null &&
+                  !/one-time-code|password|username/.test(e.autocomplete || "") && e.inputMode !== "numeric";
+              };
+              var boxes = Array.from(document.querySelectorAll(kinds)).filter(takes);
+              var box = takes(document.activeElement) ? document.activeElement : boxes.length === 1 ? boxes[0] : null;
+              if (!box) {
+                var plain = function (s) { return " " + s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() + " "; };
+                var said = plain(words);
+                var link = boxes.length ? null : Array.from(document.querySelectorAll('a[href^="http"]')).find(function (a) {
+                  var name = plain((a.querySelector("h1, h2, h3, h4, .name, .title") || a).textContent);
+                  return name.trim() && said.includes(name);
+                });
+                if (!link) return "NO_PAGE";
+                location.assign(link.href);
+                return "SENT";
+              }
+              box.focus();
+              if (box.type === "search") box.select();
+              if (box.type === "search") words = words.replace(/[.!?]+${"$"}/, "");
+              if (!document.execCommand("insertText", false, words)) return "NO_PAGE";
+              if (box.type !== "search" || !box.form) return "FILLED";
+              box.form.requestSubmit();
+              box.blur();
+              return "SENT";
+            })(${JSONObject.quote(words)})
         """.trimIndent()
     }
 

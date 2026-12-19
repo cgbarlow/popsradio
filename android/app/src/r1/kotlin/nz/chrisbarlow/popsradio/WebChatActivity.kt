@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.MediaRecorder
 import android.os.Build
@@ -17,6 +18,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -48,6 +50,8 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
     private var mic: MicSource? = null
     /** The press being recorded, or null while the button is up. */
     private var pcm: ByteArrayOutputStream? = null
+    /** The page didn't open, such as the Mac mini's away from home: opening the screen again tries again. */
+    private var failed = false
     /** Presses whose words haven't come back yet. */
     private var waiting = 0
 
@@ -81,6 +85,12 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
                     return true
                 }
 
+                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { failed = false }
+
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                    if (request.isForMainFrame) { failed = true; Log.w(TAG, "${chat.name} didn't open: ${error.description}") }
+                }
+
                 override fun onPageFinished(view: WebView, url: String) = ready()
 
                 // claude.ai moves from its sign-in to the chat without loading a page.
@@ -98,6 +108,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
 
     override fun onStart() {
         super.onStart()
+        if (failed) web.loadUrl(chat.url)
         // Open before the press, as on the radio screen: opening takes about 200 ms on the R1.
         fullScreen()
         mic = MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION", { FrameHeader.CODEC_PCM }).also { it.open() }
@@ -232,14 +243,19 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
                     if (isDestroyed || !chat.isChat(web.url)) return@postDelayed
                     web.evaluateJavascript(chat.press) { answer(it, presses - 1) }
                 }, PRESS_MS)
+            WebChat.Sent.FILLED -> say("Your words are in the box")
             WebChat.Sent.BUSY -> say(WAITING)
-            WebChat.Sent.NO_PAGE -> say("Not sent: the chat page isn't ready")
+            WebChat.Sent.NO_PAGE -> say(chat.nowhere)
         }
     }
 
     private fun ready() {
         if (pcm != null || waiting > 0) return // a press says its own
-        say(if (chat.isChat(web.url)) "Hold the side button to talk" else "Sign in to ${chat.name}")
+        say(when {
+            failed -> "Can't reach ${chat.name}"
+            chat.isChat(web.url) -> "Hold the side button to talk"
+            else -> "Sign in to ${chat.name}"
+        })
     }
 
     private fun say(words: String, colour: Int = Color.rgb(0x1C, 0x1C, 0x1C)) {
@@ -272,3 +288,6 @@ class RuruActivity : WebChatActivity(WebChat.Ruru)
 
 /** Claude on the web. */
 class ClaudeActivity : WebChatActivity(WebChat.Claude)
+
+/** The Mac mini's start page, and the services it links to. */
+class MacMiniActivity : WebChatActivity(WebChat.MacMini)
