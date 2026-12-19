@@ -3,6 +3,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application>
+        <!-- Android's WebView crashes the whole app without this when a page asks for the barcode
+             detector, as claude.ai can (#754). The R1 has no Play Services: with this, the page is
+             only told there's no detector. The number is the one Google's libraries check for. -->
+        <meta-data android:name="com.google.android.gms.version" android:value="12451000" />
         <!-- Upright: it's a radio face, not a phone app. -->
         <activity
             android:name=".MainActivity"
