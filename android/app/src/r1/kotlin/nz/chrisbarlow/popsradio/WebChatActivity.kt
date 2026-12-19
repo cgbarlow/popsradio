@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
@@ -16,12 +17,11 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
@@ -72,6 +72,8 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             setPadding(16, 12, 16, 12)
+            isFocusableInTouchMode = true // holds the focus while the page mustn't: see [Page]
+            defaultFocusHighlightEnabled = false
         }
         web = Page(this).apply {
             settings.javaScriptEnabled = true
@@ -167,7 +169,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
         if (pcm != null) return
         val m = mic ?: return
         if (!chat.isChat(web.url)) { say("Sign in first, then hold the side button"); return }
-        web.keyboardAway()
+        web.keyboardAway(line)
         pcm = ByteArrayOutputStream()
         m.start()
         main.postDelayed(collect, COLLECT_MS)
@@ -281,17 +283,16 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
 
     /**
      * The page, with the keyboard only when a finger taps a text box. The pages keep their box
-     * focused, and put the spoken words in it, and Android would show the keyboard for either.
+     * focused, and put the spoken words in it, and can ask for the keyboard themselves. Android
+     * shows it only for the view with its focus, so the page gets that focus only from such a tap.
      */
     private class Page(context: Context) : WebView(context) {
         private var typing = false
         private val ime = context.getSystemService(InputMethodManager::class.java)
 
-        /** No connection, no keyboard: Android shows it only for a view that takes typing. */
-        override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
-            if (typing) super.onCreateInputConnection(outAttrs) else null
-
-        override fun onCheckIsTextEditor() = typing && super.onCheckIsTextEditor()
+        /** Any touch, and the page itself, asks for this. */
+        override fun requestFocus(direction: Int, previouslyFocusedRect: Rect?): Boolean =
+            typing && super.requestFocus(direction, previouslyFocusedRect)
 
         @SuppressLint("ClickableViewAccessibility") // only watches: the page still handles the tap
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -299,16 +300,17 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
             if (event.actionMasked == MotionEvent.ACTION_UP && !typing && hitTestResult.type == HitTestResult.EDIT_TEXT_TYPE &&
                 event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout()) {
                 typing = true
-                ime.restartInput(this)
+                requestFocus()
                 postDelayed({ if (typing) ime.showSoftInput(this, 0) }, SHOW_MS) // a box already focused doesn't ask again
             }
             return super.onTouchEvent(event)
         }
 
-        fun keyboardAway() {
+        /** Until the next tap on a text box. [rest] takes the focus. */
+        fun keyboardAway(rest: View) {
             typing = false
             ime.hideSoftInputFromWindow(windowToken, 0)
-            ime.restartInput(this)
+            rest.requestFocus()
         }
 
         private companion object { const val SHOW_MS = 150L }
