@@ -1,0 +1,113 @@
+package nz.chrisbarlow.popsradio
+
+import org.json.JSONObject
+import java.net.URI
+
+/**
+ * A web chat page the R1 talks to ([WebChatActivity], #754): where it is, which pages stay in the
+ * screen, and how spoken words are sent in it. Plain Kotlin, for the JVM tests.
+ */
+sealed class WebChat(val name: String, val url: String) {
+    /** Whether [url] is the chat page itself: the only page words are ever put into. Its sign-in isn't. */
+    abstract fun isChat(url: String?): Boolean
+
+    /** Whether [url] opens in the screen: the chat and its sign-in. Any other link goes to the browser. */
+    abstract fun staysInside(url: String?): Boolean
+
+    /** JavaScript that puts [words] in the page's message box, after any already there, and answers one of [Sent]'s names. */
+    abstract fun script(words: String): String
+
+    /** After [Sent.TYPED]: JavaScript that presses the page's send button, answering SENT, or TYPED if it can't be pressed yet. */
+    open val press: String = "\"NO_PAGE\""
+
+    enum class Sent {
+        SENT,
+        /** In the box, with the page's send button still to press. */
+        TYPED,
+        /** In the box: the chat is still answering, so it takes no message yet. */
+        BUSY,
+        NO_PAGE,
+    }
+
+    /** Ruru, Chris's chief-of-staff agent (cgbarlow/ruru). */
+    object Ruru : WebChat("Ruru", "https://ruru-chat.chrisbarlow.nz/") {
+        private const val HOST = "ruru-chat.chrisbarlow.nz"
+        /** Cloudflare Access, which signs Chris in (an emailed code) before the chat page shows. */
+        private const val SIGN_IN_HOST = "cgbarlow.cloudflareaccess.com"
+
+        override fun isChat(url: String?) = page(url)?.let { it.first == HOST && !it.second.startsWith("/cdn-cgi/") } == true
+
+        override fun staysInside(url: String?) = page(url)?.first.let { it == HOST || it == SIGN_IN_HOST }
+
+        /** The ids are ruru/webchat/static/index.html's, in cgbarlow/ruru. */
+        override fun script(words: String) = """
+            (function (words) {
+              var box = document.getElementById("input"), form = document.getElementById("composer"), send = document.getElementById("send");
+              if (!box || !form || !send) return "NO_PAGE";
+              var before = box.value.trim();
+              box.value = before ? before + " " + words : words;
+              box.dispatchEvent(new Event("input"));
+              if (send.disabled) return "BUSY";
+              form.requestSubmit();
+              return "SENT";
+            })(${JSONObject.quote(words)})
+        """.trimIndent()
+    }
+
+    /**
+     * Claude on the web: the Claude app won't sign in on an R1, which has no Google Play Store.
+     * The page is Anthropic's, so a change to it can stop [script] or [press] finding their way.
+     */
+    object Claude : WebChat("Claude", "https://claude.ai/new") {
+        private const val HOST = "claude.ai"
+        private val CHAT = Regex("/(new|(chat|project)/[^/]+)?/?")
+
+        override fun isChat(url: String?) = page(url)?.let { it.first == HOST && CHAT.matches(it.second) } == true
+
+        override fun staysInside(url: String?) = page(url)?.first == HOST
+
+        /** Typed as a person would, since the box is a rich text editor that keeps its own copy of what's in it. */
+        override fun script(words: String) = """
+            (function (words) {
+              var box = document.querySelector('[data-testid="chat-input"][contenteditable="true"], div.ProseMirror[contenteditable="true"]');
+              if (!box) return "NO_PAGE";
+              var before = box.textContent.trim();
+              box.focus();
+              var end = document.createRange(), at = getSelection();
+              end.selectNodeContents(box); end.collapse(false);
+              at.removeAllRanges(); at.addRange(end);
+              return document.execCommand("insertText", false, before ? " " + words : words) ? "TYPED" : "NO_PAGE";
+            })(${JSONObject.quote(words)})
+        """.trimIndent()
+
+        override val press = """
+            (function () {
+              var send = document.querySelector('button[aria-label="Send message"], button[aria-label="Send Message"]');
+              if (!send || send.disabled) return "TYPED";
+              send.click();
+              if (document.activeElement) document.activeElement.blur();
+              return "SENT";
+            })()
+        """.trimIndent()
+    }
+
+    companion object {
+        /** An https [url]'s host and path, on the usual port, or null. */
+        private fun page(url: String?): Pair<String, String>? {
+            val u = url?.let { runCatching { URI(it) }.getOrNull() } ?: return null
+            val host = u.host?.lowercase() ?: return null
+            if (!u.scheme.equals("https", ignoreCase = true) || u.port !in setOf(-1, 443) || u.userInfo != null) return null
+            return host to u.path.orEmpty().ifEmpty { "/" }
+        }
+
+        /** A script's answer as evaluateJavascript hands it over: a JSON string, or "null" if it threw. */
+        fun sent(answer: String?): Sent = Sent.entries.find { "\"${it.name}\"" == answer } ?: Sent.NO_PAGE
+
+        /** What to say when `/transcribe` answers [status] instead of words. */
+        fun refused(status: Int): String = when (status) {
+            403, 410 -> "This R1 isn't paired. Open Pop's Radio first"
+            429 -> "No transcribing left for today"
+            else -> "Couldn't get the words ($status). Try again"
+        }
+    }
+}

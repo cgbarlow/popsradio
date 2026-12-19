@@ -8,7 +8,7 @@ This is the short version. Every pull request, with pictures, is in the [changes
 
 ## 20 December 2026
 
-- **Ruru and Claude on the R1's home screen,** in place of Zello. Hold the side button on the Ruru screen to talk to Ruru, and Claude opens the Claude app.
+- **Ruru and Claude on the R1's home screen,** in place of Zello. Each opens its web chat full screen: hold the side button to talk to it.
 
 ## 10 December 2026
 

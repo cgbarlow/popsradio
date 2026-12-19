@@ -6,12 +6,15 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
@@ -23,9 +26,9 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
 /**
- * Ruru's web chat on the R1 (#754): the page, and a line above it that says what the side button
- * is doing. Talking is push to talk from the side button (F9) only: hold it, speak, let go, and
- * the words go to Ruru as a chat message.
+ * A web chat on the R1 (#754), full screen: the page, and a line above it that says what the side
+ * button is doing. Talking is push to talk from the side button (F9) only: hold it, speak, let go,
+ * and the words go to [chat] as a message.
  *
  * The words come from the Channel service's `/transcribe` with no Channel, which only answers with
  * them and sends nothing to any Member (docs/protocol.md "Transcripts"), signed with the Radio key.
@@ -34,7 +37,7 @@ import java.util.concurrent.Executors
  *
  * A press that finds the screen asleep only wakes it: hold again to talk.
  */
-class RuruActivity : Activity() {
+abstract class WebChatActivity(private val chat: WebChat) : Activity() {
     private lateinit var web: WebView
     private lateinit var line: TextView
     private lateinit var keys: RadioKeys
@@ -48,7 +51,7 @@ class RuruActivity : Activity() {
     /** Presses whose words haven't come back yet. */
     private var waiting = 0
 
-    @SuppressLint("SetJavaScriptEnabled") // the chat page is ours, and nothing else opens in here
+    @SuppressLint("SetJavaScriptEnabled") // the chat page needs it, and only it and its sign-in open in here
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         keys = RadioKeys(this)
@@ -67,7 +70,7 @@ class RuruActivity : Activity() {
             settings.allowContentAccess = false
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    if (!request.isForMainFrame || RuruChat.staysInside(request.url.toString())) return false
+                    if (!request.isForMainFrame || chat.staysInside(request.url.toString())) return false
                     if (request.url.scheme == "https" || request.url.scheme == "http") {
                         try {
                             startActivity(Intent(Intent.ACTION_VIEW, request.url))
@@ -86,14 +89,29 @@ class RuruActivity : Activity() {
             addView(line, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             addView(web, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         })
-        say("Opening Ruru…")
-        web.loadUrl(RuruChat.URL)
+        say("Opening ${chat.name}…")
+        web.loadUrl(chat.url)
     }
 
     override fun onStart() {
         super.onStart()
         // Open before the press, as on the radio screen: opening takes about 200 ms on the R1.
+        fullScreen()
         mic = MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION", { FrameHeader.CODEC_PCM }).also { it.open() }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) fullScreen()
+    }
+
+    /** No status or navigation bar, as on the radio screen (#111): a swipe from the edge shows them for a moment. */
+    private fun fullScreen() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        window.insetsController?.apply {
+            hide(WindowInsets.Type.systemBars())
+            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
     }
 
     override fun onStop() {
@@ -128,7 +146,7 @@ class RuruActivity : Activity() {
     private fun pressed() {
         if (pcm != null) return
         val m = mic ?: return
-        if (!RuruChat.isChat(web.url)) { say("Sign in first, then hold the side button"); return }
+        if (!chat.isChat(web.url)) { say("Sign in first, then hold the side button"); return }
         pcm = ByteArrayOutputStream()
         m.start()
         main.postDelayed(collect, COLLECT_MS)
@@ -187,7 +205,7 @@ class RuruActivity : Activity() {
             words to null
         } catch (e: Transcriber.Refused) {
             Log.w(TAG, "The words were refused: ${e.message}")
-            null to RuruChat.refused(e.status)
+            null to WebChat.refused(e.status)
         } catch (e: Exception) {
             Log.w(TAG, "Couldn't get the words: ${e.message}")
             null to "Can't reach the service. Try again"
@@ -196,19 +214,29 @@ class RuruActivity : Activity() {
 
     private fun send(words: String) {
         // Asked again: the page may have gone to its sign-in since the press.
-        if (!RuruChat.isChat(web.url)) { say("Not sent: sign in first"); return }
-        web.evaluateJavascript(RuruChat.script(words)) { answer ->
-            when (RuruChat.sent(answer)) {
-                RuruChat.Sent.SENT -> ready()
-                RuruChat.Sent.BUSY -> say("Ruru is still answering. Your words are in the box")
-                RuruChat.Sent.NO_PAGE -> say("Not sent: the chat page isn't ready")
-            }
+        if (!chat.isChat(web.url)) { say("Not sent: sign in first"); return }
+        web.evaluateJavascript(chat.script(words)) { answer(it, PRESSES) }
+    }
+
+    /** What the page said. Typed but not sent: the page's send button may need a moment, so try it [presses] more times. */
+    private fun answer(answer: String?, presses: Int) {
+        if (isDestroyed) return
+        when (WebChat.sent(answer)) {
+            WebChat.Sent.SENT -> ready()
+            WebChat.Sent.TYPED ->
+                if (presses == 0) say(WAITING)
+                else main.postDelayed({
+                    if (isDestroyed || !chat.isChat(web.url)) return@postDelayed
+                    web.evaluateJavascript(chat.press) { answer(it, presses - 1) }
+                }, PRESS_MS)
+            WebChat.Sent.BUSY -> say(WAITING)
+            WebChat.Sent.NO_PAGE -> say("Not sent: the chat page isn't ready")
         }
     }
 
     private fun ready() {
         if (pcm != null || waiting > 0) return // a press says its own
-        say(if (RuruChat.isChat(web.url)) "Hold the side button to talk" else "Sign in to Ruru")
+        say(if (chat.isChat(web.url)) "Hold the side button to talk" else "Sign in to ${chat.name}")
     }
 
     private fun say(words: String, colour: Int = Color.rgb(0x1C, 0x1C, 0x1C)) {
@@ -225,10 +253,19 @@ class RuruActivity : Activity() {
     }
 
     companion object {
-        const val TAG = "PopsRuru"
+        const val TAG = "PopsWebChat"
+        private const val WAITING = "Not sent yet. Your words are in the box"
+        private const val PRESSES = 10
+        private const val PRESS_MS = 250L
         private const val COLLECT_MS = 200L
         private const val BYTES_PER_SECOND = MicSource.RATE * 2
         private const val MAX_BYTES = 60 * BYTES_PER_SECOND // /transcribe takes at most 62 s
         private const val MIN_BYTES = BYTES_PER_SECOND / 4 // a knock of the button, not speech
     }
 }
+
+/** Ruru's web chat. */
+class RuruActivity : WebChatActivity(WebChat.Ruru)
+
+/** Claude on the web. */
+class ClaudeActivity : WebChatActivity(WebChat.Claude)

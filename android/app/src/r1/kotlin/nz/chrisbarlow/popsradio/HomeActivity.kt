@@ -10,11 +10,10 @@ import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.Toast
 
 /**
- * The R1's home screen: three big buttons, our radio, Ruru's web chat ([RuruActivity])
- * and the Claude app (#754). It replaces Olauncher.
+ * The R1's home screen: three big buttons, our radio, and the Ruru and
+ * Claude web chats ([WebChatActivity], #754). It replaces Olauncher.
  *
  * Make it the home app:  adb shell cmd role add-role-holder android.app.role.HOME nz.chrisbarlow.popsradio 0
  * Settings and the power menu stay in Quick Settings (swipe down twice).
@@ -36,9 +35,7 @@ class HomeActivity : Activity() {
             startActivity(Intent(this, RuruActivity::class.java))
         }, weighted(2f).apply { topMargin = 24 })
         root.addView(bigButton("Claude", Color.rgb(0x44, 0x44, 0x44)) {
-            val claude = packageManager.getLaunchIntentForPackage(CLAUDE)
-            if (claude != null) startActivity(claude)
-            else Toast.makeText(this, "Claude isn't installed", Toast.LENGTH_SHORT).show()
+            startActivity(Intent(this, ClaudeActivity::class.java))
         }, weighted(2f).apply { topMargin = 24 })
         setContentView(root)
     }
@@ -78,9 +75,6 @@ class HomeActivity : Activity() {
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, weight)
 
     companion object {
-        /** The Claude app for Android. */
-        const val CLAUDE = "com.anthropic.claude"
-
         /** Stream to level. Media 19 of 25 was tested as clear and loud enough on the hack day. */
         val VOLUMES = listOf(
             AudioManager.STREAM_MUSIC to 19,        // of 25: our app
