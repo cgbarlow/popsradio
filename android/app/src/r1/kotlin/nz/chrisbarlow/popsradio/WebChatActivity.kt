@@ -82,6 +82,9 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
                 }
 
                 override fun onPageFinished(view: WebView, url: String) = ready()
+
+                // claude.ai moves from its sign-in to the chat without loading a page.
+                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = ready()
             }
         }
         setContentView(LinearLayout(this).apply {
