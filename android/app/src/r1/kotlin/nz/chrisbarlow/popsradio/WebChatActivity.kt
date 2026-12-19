@@ -32,6 +32,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
+import kotlin.math.hypot
 
 /**
  * A web chat on the R1 (#754), full screen: the page, and a line above it that says what the side
@@ -288,6 +289,10 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
      */
     private class Page(context: Context) : WebView(context) {
         private var typing = false
+        private var downX = 0f
+        private var downY = 0f
+        private var looks = 0
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
         private val ime = context.getSystemService(InputMethodManager::class.java)
 
         /** Any touch, and the page itself, asks for this. */
@@ -296,24 +301,44 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
 
         @SuppressLint("ClickableViewAccessibility") // only watches: the page still handles the tap
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            // By the time the finger lifts, the page has said what is under it.
-            if (event.actionMasked == MotionEvent.ACTION_UP && !typing && hitTestResult.type == HitTestResult.EDIT_TEXT_TYPE &&
-                event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout()) {
-                typing = true
-                requestFocus()
-                postDelayed({ if (typing) ime.showSoftInput(this, 0) }, SHOW_MS) // a box already focused doesn't ask again
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { removeCallbacks(look); downX = event.x; downY = event.y }
+                MotionEvent.ACTION_UP ->
+                    if (!typing && event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout() &&
+                        hypot(event.x - downX, event.y - downY) < slop) {
+                        looks = LOOKS
+                        postDelayed(look, LOOK_MS)
+                    }
             }
             return super.onTouchEvent(event)
+        }
+
+        /** After a tap: was it on a text box? The page takes a moment to say, longest for its first touch. */
+        private val look = object : Runnable {
+            override fun run() {
+                if (hitTestResult.type == HitTestResult.EDIT_TEXT_TYPE) {
+                    typing = true
+                    requestFocus()
+                    postDelayed({ if (typing) ime.showSoftInput(this@Page, 0) }, SHOW_MS) // a box already focused doesn't ask again
+                } else if (--looks > 0) {
+                    postDelayed(this, LOOK_MS)
+                }
+            }
         }
 
         /** Until the next tap on a text box. [rest] takes the focus. */
         fun keyboardAway(rest: View) {
             typing = false
+            removeCallbacks(look)
             ime.hideSoftInputFromWindow(windowToken, 0)
             rest.requestFocus()
         }
 
-        private companion object { const val SHOW_MS = 150L }
+        private companion object {
+            const val SHOW_MS = 150L
+            const val LOOK_MS = 100L
+            const val LOOKS = 5
+        }
     }
 
     companion object {
