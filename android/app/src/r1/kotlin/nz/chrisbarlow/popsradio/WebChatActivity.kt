@@ -3,6 +3,7 @@ package nz.chrisbarlow.popsradio
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -14,9 +15,14 @@ import android.os.Looper
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -40,7 +46,7 @@ import java.util.concurrent.Executors
  * A press that finds the screen asleep only wakes it: hold again to talk.
  */
 abstract class WebChatActivity(private val chat: WebChat) : Activity() {
-    private lateinit var web: WebView
+    private lateinit var web: Page
     private lateinit var line: TextView
     private lateinit var keys: RadioKeys
     private lateinit var link: RadioLink
@@ -67,7 +73,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
             setTextColor(Color.WHITE)
             setPadding(16, 12, 16, 12)
         }
-        web = WebView(this).apply {
+        web = Page(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
@@ -161,6 +167,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
         if (pcm != null) return
         val m = mic ?: return
         if (!chat.isChat(web.url)) { say("Sign in first, then hold the side button"); return }
+        web.keyboardAway()
         pcm = ByteArrayOutputStream()
         m.start()
         main.postDelayed(collect, COLLECT_MS)
@@ -270,6 +277,41 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
     private fun keepOn() {
         if (pcm != null || waiting > 0) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /**
+     * The page, with the keyboard only when a finger taps a text box. The pages keep their box
+     * focused, and put the spoken words in it, and Android would show the keyboard for either.
+     */
+    private class Page(context: Context) : WebView(context) {
+        private var typing = false
+        private val ime = context.getSystemService(InputMethodManager::class.java)
+
+        /** No connection, no keyboard: Android shows it only for a view that takes typing. */
+        override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
+            if (typing) super.onCreateInputConnection(outAttrs) else null
+
+        override fun onCheckIsTextEditor() = typing && super.onCheckIsTextEditor()
+
+        @SuppressLint("ClickableViewAccessibility") // only watches: the page still handles the tap
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            // By the time the finger lifts, the page has said what is under it.
+            if (event.actionMasked == MotionEvent.ACTION_UP && !typing && hitTestResult.type == HitTestResult.EDIT_TEXT_TYPE &&
+                event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout()) {
+                typing = true
+                ime.restartInput(this)
+                postDelayed({ if (typing) ime.showSoftInput(this, 0) }, SHOW_MS) // a box already focused doesn't ask again
+            }
+            return super.onTouchEvent(event)
+        }
+
+        fun keyboardAway() {
+            typing = false
+            ime.hideSoftInputFromWindow(windowToken, 0)
+            ime.restartInput(this)
+        }
+
+        private companion object { const val SHOW_MS = 150L }
     }
 
     companion object {
