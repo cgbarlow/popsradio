@@ -235,6 +235,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
     /** What the page said. Typed but not sent: the page's send button may need a moment, so try it [presses] more times. */
     private fun answer(answer: String?, presses: Int) {
         if (isDestroyed) return
+        WebChat.opens(answer)?.let { if (chat.staysInside(it)) web.loadUrl(it) else say(chat.nowhere); return }
         when (WebChat.sent(answer)) {
             WebChat.Sent.SENT -> ready()
             WebChat.Sent.TYPED ->

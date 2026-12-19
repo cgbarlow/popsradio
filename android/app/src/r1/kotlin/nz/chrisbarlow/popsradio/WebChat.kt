@@ -1,5 +1,6 @@
 package nz.chrisbarlow.popsradio
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 
@@ -135,8 +136,7 @@ sealed class WebChat(val name: String, val url: String) {
                   return name.trim() && said.includes(name);
                 });
                 if (!link) return "NO_PAGE";
-                location.assign(link.href);
-                return "SENT";
+                return "OPEN " + link.href;
               }
               box.focus();
               if (box.type === "search") box.select();
@@ -161,6 +161,13 @@ sealed class WebChat(val name: String, val url: String) {
 
         /** A script's answer as evaluateJavascript hands it over: a JSON string, or "null" if it threw. */
         fun sent(answer: String?): Sent = Sent.entries.find { "\"${it.name}\"" == answer } ?: Sent.NO_PAGE
+
+        /**
+         * The link a script's answer asks for ("OPEN <url>"), or null. The app opens it, not the
+         * script: the page would leave itself out of the way Back, having had no touch.
+         */
+        fun opens(answer: String?): String? =
+            runCatching { JSONArray("[$answer]").getString(0) }.getOrNull()?.takeIf { it.startsWith("OPEN ") }?.removePrefix("OPEN ")
 
         /** What to say when `/transcribe` answers [status] instead of words. */
         fun refused(status: Int): String = when (status) {
