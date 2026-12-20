@@ -71,28 +71,42 @@ sealed class WebChat(val name: String, val url: String) {
      */
     object Claude : WebChat("Claude", "https://claude.ai/new") {
         private const val HOST = "claude.ai"
-        private val CHAT = Regex("/(new|(chat|project)/[^/]+|code(/[^/]+)?)?/?") // /code is Claude Code
+        /** Everything else on claude.ai needs a sign-in, and may have a message box: chats, Claude Code, Claude Duet. */
+        private val SIGN_IN = Regex("/(log-?in|log-?out|sign-?in|sign-?up|magic-link|sso|oauth|auth|verify|onboarding)([-_/].*)?", RegexOption.IGNORE_CASE)
 
-        override fun isChat(url: String?) = page(url)?.let { it.first == HOST && CHAT.matches(it.second) } == true
+        /**
+         * Finds the message box: the one that shows, since a page can keep another's, hidden. Other
+         * text boxes, such as a setting's, aren't named for a message or prompt.
+         */
+        private const val BOX = """
+              var shows = function (e) { return e.offsetParent !== null; };
+              var boxes = Array.from(document.querySelectorAll('[contenteditable="true"], textarea')).filter(shows);
+              var box = boxes.find(function (e) { return /^(code-prompt|chat)-input$/.test(e.getAttribute("data-testid") || ""); }) ||
+                boxes.find(function (e) { return /\b(message|prompt|reply)\b/i.test((e.getAttribute("aria-label") || "") + " " + (e.placeholder || "")); });
+              if (!box) return "NO_PAGE";"""
+
+        override fun isChat(url: String?) = page(url)?.let { it.first == HOST && !SIGN_IN.matches(it.second) } == true
 
         override fun staysInside(url: String?) = page(url)?.first == HOST
+
+        override val nowhere = "Not sent: no message box here"
 
         /**
          * Typed as a person would, since the box is a rich text editor that keeps its own copy of what's in it.
          * Claude Code has its own box, and the chat's stays on its page, hidden: only a box that shows will do.
          */
         override fun script(words: String) = """
-            (function (words) {
-              var shows = function (e) { return e.offsetParent !== null; };
-              var all = function (s) { return Array.from(document.querySelectorAll(s)).filter(shows); };
-              var box = all('[data-testid="code-prompt-input"][contenteditable="true"], [data-testid="chat-input"][contenteditable="true"]')[0] ||
-                all('div.ProseMirror[contenteditable="true"]')[0];
-              if (!box) return "NO_PAGE";
-              var before = box.textContent.trim();
+            (function (words) {$BOX
+              var plain = box.tagName === "TEXTAREA";
+              var before = (plain ? box.value : box.textContent).trim();
               box.focus();
-              var end = document.createRange(), at = getSelection();
-              end.selectNodeContents(box); end.collapse(false);
-              at.removeAllRanges(); at.addRange(end);
+              if (plain) {
+                box.setSelectionRange(box.value.length, box.value.length);
+              } else {
+                var end = document.createRange(), at = getSelection();
+                end.selectNodeContents(box); end.collapse(false);
+                at.removeAllRanges(); at.addRange(end);
+              }
               return document.execCommand("insertText", false, before ? " " + words : words) ? "TYPED" : "NO_PAGE";
             })(${JSONObject.quote(words)})
         """.trimIndent()
@@ -106,10 +120,12 @@ sealed class WebChat(val name: String, val url: String) {
         """.trimIndent()
 
         override val press = """
-            (function () {
-              var send = Array.from(document.querySelectorAll('button[data-testid="code-prompt-send"], ' +
-                '[data-testid="code-prompt-trailing-controls"] button[aria-label="Send"], ' +
-                'button[aria-label="Send message"], button[aria-label="Send Message"]')).find(function (e) { return e.offsetParent !== null; });
+            (function () {$BOX
+              var sends = function (e) {
+                return shows(e) && (/^send( message)?$/i.test(e.getAttribute("aria-label") || "") || e.getAttribute("data-testid") === "code-prompt-send");
+              };
+              var send = null;
+              for (var near = box.parentElement; near && !send; near = near.parentElement) send = Array.from(near.querySelectorAll("button")).find(sends);
               if (!send || send.disabled || send.getAttribute("aria-disabled") === "true") return "TYPED";
               send.click();
               if (document.activeElement) document.activeElement.blur();
