@@ -310,7 +310,7 @@ class MainActivity : Activity(), ChannelClient.Events {
      * Sticky immersive (#111): no status or navigation bar on the radio screen, which gives the
      * state word, the Transcript and the talk button the whole display, and takes away the Back
      * and Home buttons Pop could hit by mistake. A swipe from the edge shows them for a moment,
-     * so Zello and settings can still be reached. The home screen keeps its bars.
+     * so settings can still be reached. The home screen keeps its bars.
      */
     private fun fullScreen() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return // the R1 runs Android 13
@@ -326,7 +326,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (open.atOpen) { Log.i(TAG, "Open: closing, the radio screen stopped"); open.close(SystemClock.elapsedRealtime()) }
         ticker.removeCallbacks(openTick)
         // The screen went to sleep: stay on the Channel (#97). Pop left the radio for the
-        // home screen or Zello: get off it, so two radios never talk at once.
+        // home screen: get off it, so the side button does one thing at a time (Ruru has it too, #754).
         if (getSystemService(PowerManager::class.java).isInteractive) offChannel()
         // The pairing screen stops asking while the screen is off or Pop has left it (RFC 0003), and asks once on the way back.
         else if (client?.live != true) gen++
