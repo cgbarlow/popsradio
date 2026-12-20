@@ -21,6 +21,9 @@ sealed class WebChat(val name: String, val url: String) {
     /** After [Sent.TYPED]: JavaScript that presses the page's send button, answering SENT, or TYPED if it can't be pressed yet. */
     open val press: String = "\"NO_PAGE\""
 
+    /** JavaScript that answers with the name of the open chat, session or page, for the status line. */
+    open val title: String = "document.title"
+
     /** What to say when the page has nowhere to put the words. */
     open val nowhere: String = "Not sent: the chat page isn't ready"
 
@@ -44,6 +47,8 @@ sealed class WebChat(val name: String, val url: String) {
         override fun isChat(url: String?) = page(url)?.let { it.first == HOST && !it.second.startsWith("/cdn-cgi/") } == true
 
         override fun staysInside(url: String?) = page(url)?.first.let { it == HOST || it == SIGN_IN_HOST }
+
+        override val title = "(document.getElementById(\"title\") || {}).textContent"
 
         /** The ids are ruru/webchat/static/index.html's, in cgbarlow/ruru. */
         override fun script(words: String) = """
@@ -90,6 +95,14 @@ sealed class WebChat(val name: String, val url: String) {
               at.removeAllRanges(); at.addRange(end);
               return document.execCommand("insertText", false, before ? " " + words : words) ? "TYPED" : "NO_PAGE";
             })(${JSONObject.quote(words)})
+        """.trimIndent()
+
+        /** A Claude Code session's name is only in its header: its page is always titled "Claude Code". */
+        override val title = """
+            (function () {
+              var session = Array.from(document.querySelectorAll("[data-title-menu-trigger]")).find(function (e) { return e.offsetParent !== null; });
+              return (session && session.textContent.trim()) || document.title.replace(/ [-–|] Claude${"$"}/, "");
+            })()
         """.trimIndent()
 
         override val press = """
@@ -176,6 +189,10 @@ sealed class WebChat(val name: String, val url: String) {
          */
         fun opens(answer: String?): String? =
             runCatching { JSONArray("[$answer]").getString(0) }.getOrNull()?.takeIf { it.startsWith("OPEN ") }?.removePrefix("OPEN ")
+
+        /** The name in a [title] script's answer, on one line, or null if the page hasn't one yet. */
+        fun titled(answer: String?): String? =
+            runCatching { JSONArray("[$answer]").get(0) as? String }.getOrNull()?.replace(Regex("\\s+"), " ")?.trim()?.take(80)?.ifEmpty { null }
 
         /** What to say when `/transcribe` answers [status] instead of words. */
         fun refused(status: Int): String = when (status) {

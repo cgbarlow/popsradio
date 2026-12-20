@@ -66,6 +66,11 @@ class WebChatTest {
             assertFalse("$u", WebChat.MacMini.staysInside(u))
     }
 
+    @Test fun theNameIsReadFromThePagesAnswer() {
+        assertEquals("Pop's radio home", WebChat.titled("\" Pop's\\n radio  home \""))
+        for (a in listOf(null, "null", "\"\"", "\"  \"", "7", "{")) assertEquals(a, null, WebChat.titled(a))
+    }
+
     @Test fun aLinkToOpenIsReadFromThePagesAnswer() {
         assertEquals("http://macmini.local:8090/", WebChat.opens("\"OPEN http:\\/\\/macmini.local:8090/\""))
         for (a in listOf(null, "null", "\"SENT\"", "\"NO_PAGE\"", "7")) assertEquals(null, WebChat.opens(a))

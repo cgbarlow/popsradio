@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -59,6 +60,11 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
     private var pcm: ByteArrayOutputStream? = null
     /** The page didn't open, such as the Mac mini's away from home: opening the screen again tries again. */
     private var failed = false
+    /** The open chat's or session's name, and the page it was read from. */
+    private var shown: String? = null
+    private var titled: String? = null
+    /** The line is showing the name, not news about a press. */
+    private var idle = false
     /** Presses whose words haven't come back yet. */
     private var waiting = 0
 
@@ -71,6 +77,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
         line = TextView(this).apply {
             textSize = 16f
             gravity = Gravity.CENTER
+            ellipsize = TextUtils.TruncateAt.END
             setTextColor(Color.WHITE)
             setPadding(16, 12, 16, 12)
             isFocusableInTouchMode = true // holds the focus while the page mustn't: see [Page]
@@ -120,6 +127,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
         if (failed) web.loadUrl(chat.url)
         // Open before the press, as on the radio screen: opening takes about 200 ms on the R1.
         fullScreen()
+        main.post(name)
         mic = MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION", { FrameHeader.CODEC_PCM }).also { it.open() }
     }
 
@@ -138,6 +146,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
     }
 
     override fun onStop() {
+        main.removeCallbacks(name)
         // Left, or the screen went off, mid-press: what was said is dropped, never sent half finished.
         if (pcm != null) { main.removeCallbacks(collect); pcm = null; mic?.discard(); ready() }
         mic?.close()
@@ -195,7 +204,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
         take()
         val audio = pcm!!.toByteArray()
         pcm = null
-        if (audio.size < MIN_BYTES) { say("Hold the side button while you talk"); keepOn(); return }
+        if (audio.size < MIN_BYTES) { ready(); keepOn(); return }
         say("Getting the words…")
         waiting++
         keepOn()
@@ -264,14 +273,32 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
         if (pcm != null || waiting > 0) return // a press says its own
         say(when {
             failed -> "Can't reach ${chat.name}"
-            chat.isChat(web.url) -> "Hold the side button to talk"
+            chat.isChat(web.url) -> shown?.takeIf { titled == web.url } ?: chat.name
             else -> "Sign in to ${chat.name}"
         })
+        idle = true
+        line.maxLines = 1
+    }
+
+    /** Keeps the name on the line right: the page has it late, and changes it without saying so. */
+    private val name = object : Runnable {
+        override fun run() {
+            val url = web.url
+            if (chat.isChat(url)) web.evaluateJavascript(chat.title) {
+                if (isDestroyed || url != web.url) return@evaluateJavascript
+                shown = WebChat.titled(it)
+                titled = url
+                if (idle) ready()
+            }
+            main.postDelayed(this, NAME_MS)
+        }
     }
 
     private fun say(words: String, colour: Int = Color.rgb(0x1C, 0x1C, 0x1C)) {
         // Another press is being recorded: an earlier one's news mustn't cover "Listening".
         if (pcm != null && colour != RadioState.TALKING.colour) return
+        idle = false
+        line.maxLines = 3
         line.text = words
         line.setBackgroundColor(colour)
     }
@@ -347,6 +374,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
         private const val PRESSES = 10
         private const val PRESS_MS = 250L
         private const val COLLECT_MS = 200L
+        private const val NAME_MS = 1500L
         private const val BYTES_PER_SECOND = MicSource.RATE * 2
         private const val MAX_BYTES = 60 * BYTES_PER_SECOND // /transcribe takes at most 62 s
         private const val MIN_BYTES = BYTES_PER_SECOND / 4 // a knock of the button, not speech
