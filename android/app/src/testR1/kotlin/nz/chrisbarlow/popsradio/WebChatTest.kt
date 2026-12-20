@@ -51,6 +51,12 @@ class WebChatTest {
         assertFalse(WebChat.Claude.staysInside("https://accounts.google.com/"))
     }
 
+    @Test fun onlyClaudeDuetsOwnChannelGoesUnnamed() {
+        for (u in listOf("https://claude.ai/duet", "https://claude.ai/duet/", "https://claude.ai/duet?x=1")) assertTrue(u, WebChat.Claude.needsNoName(u))
+        for (u in listOf(null, "https://claude.ai/duet/chan_01", "https://claude.ai/new", "https://evil.example/duet")) assertFalse("$u", WebChat.Claude.needsNoName(u))
+        assertFalse(WebChat.Ruru.needsNoName("https://ruru-chat.chrisbarlow.nz/"))
+    }
+
     @Test fun claudesWordsAreQuotedToo() {
         val script = WebChat.Claude.script("\"); alert(1)")
         assertTrue(script, script.endsWith("""("\"); alert(1)")"""))

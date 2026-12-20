@@ -50,6 +50,8 @@ import kotlin.math.hypot
 abstract class WebChatActivity(private val chat: WebChat) : Activity() {
     private lateinit var web: Page
     private lateinit var line: TextView
+    /** Holds the focus while the page mustn't: see [Page]. */
+    private lateinit var rest: View
     private lateinit var keys: RadioKeys
     private lateinit var link: RadioLink
     private val main = Handler(Looper.getMainLooper())
@@ -80,8 +82,6 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(Color.WHITE)
             setPadding(16, 12, 16, 12)
-            isFocusableInTouchMode = true // holds the focus while the page mustn't: see [Page]
-            defaultFocusHighlightEnabled = false
         }
         web = Page(this).apply {
             settings.javaScriptEnabled = true
@@ -107,17 +107,20 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
                     if (request.isForMainFrame) { failed = true; Log.w(TAG, "${chat.name} didn't open: ${error.description}") }
                 }
 
-                override fun onPageFinished(view: WebView, url: String) = ready()
+                override fun onPageFinished(view: WebView, url: String) = arrived()
 
                 // claude.ai moves from its sign-in to the chat without loading a page.
-                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = ready()
+                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = arrived()
             }
         }
-        setContentView(LinearLayout(this).apply {
+        rest = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            isFocusableInTouchMode = true
+            defaultFocusHighlightEnabled = false
             addView(line, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             addView(web, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        })
+        }
+        setContentView(rest)
         say("Opening ${chat.name}…")
         web.loadUrl(chat.url)
     }
@@ -179,7 +182,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
         if (pcm != null) return
         val m = mic ?: return
         if (!chat.isChat(web.url)) { say("Sign in first, then hold the side button"); return }
-        web.keyboardAway(line)
+        web.keyboardAway(rest)
         pcm = ByteArrayOutputStream()
         m.start()
         main.postDelayed(collect, COLLECT_MS)
@@ -269,6 +272,14 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
         }
     }
 
+    /** On another page: its name and its fit now, not at the next look. */
+    private fun arrived() {
+        ready()
+        if (mic == null) return // stopped: onStart looks
+        main.removeCallbacks(name)
+        main.post(name)
+    }
+
     private fun ready() {
         if (pcm != null || waiting > 0) return // a press says its own
         say(when {
@@ -278,12 +289,14 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
         })
         idle = true
         line.maxLines = 1
+        if (!failed && chat.needsNoName(web.url)) line.visibility = View.GONE
     }
 
-    /** Keeps the name on the line right: the page has it late, and changes it without saying so. */
+    /** Keeps the name on the line right, and the page fitted: the page has it late, and changes it without saying so. */
     private val name = object : Runnable {
         override fun run() {
             val url = web.url
+            chat.fit?.let { web.evaluateJavascript(it, null) }
             if (chat.isChat(url)) web.evaluateJavascript(chat.title) {
                 if (isDestroyed || url != web.url) return@evaluateJavascript
                 shown = WebChat.titled(it)
@@ -299,6 +312,7 @@ abstract class WebChatActivity(private val chat: WebChat) : Activity() {
         if (pcm != null && colour != RadioState.TALKING.colour) return
         idle = false
         line.maxLines = 3
+        line.visibility = View.VISIBLE
         line.text = words
         line.setBackgroundColor(colour)
     }

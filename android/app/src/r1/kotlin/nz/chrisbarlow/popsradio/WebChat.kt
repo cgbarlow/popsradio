@@ -24,6 +24,12 @@ sealed class WebChat(val name: String, val url: String) {
     /** JavaScript that answers with the name of the open chat, session or page, for the status line. */
     open val title: String = "document.title"
 
+    /** JavaScript that makes room on the page for the R1's small screen, run again and again, or null. */
+    open val fit: String? = null
+
+    /** The page says what it is by itself, so the line at the top shows only news about a press. */
+    open fun needsNoName(url: String?) = false
+
     /** What to say when the page has nowhere to put the words. */
     open val nowhere: String = "Not sent: the chat page isn't ready"
 
@@ -90,6 +96,27 @@ sealed class WebChat(val name: String, val url: String) {
         override fun staysInside(url: String?) = page(url)?.first == HOST
 
         override val nowhere = "Not sent: no message box here"
+
+        /** Claude Duet's own channel. Its other channels, /duet/..., keep their names. */
+        override fun needsNoName(url: String?) = page(url)?.let { it.first == HOST && it.second.trimEnd('/') == "/duet" } == true
+
+        /**
+         * Claude Duet keeps about a quarter of the R1's screen for one row of buttons: makes them
+         * smaller and moves the messages up. Only there, as claude.ai changes page without loading
+         * one. An adopted sheet, since the page may refuse a new style element.
+         */
+        override val fit = """
+            (function () {
+              var sheet = window.popsFit;
+              if (!sheet) {
+                sheet = window.popsFit = new CSSStyleSheet();
+                sheet.replaceSync("[data-title-row][data-messages-phone-layout] { padding-top: 44px !important }" +
+                  "[data-messages-phone-layout] > [data-owns-header-title-row] { zoom: 0.62 }");
+              }
+              sheet.disabled = !/^\/duet(\/|${"$"})/.test(location.pathname);
+              if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = document.adoptedStyleSheets.concat(sheet);
+            })()
+        """.trimIndent()
 
         /**
          * Typed as a person would, since the box is a rich text editor that keeps its own copy of what's in it.
