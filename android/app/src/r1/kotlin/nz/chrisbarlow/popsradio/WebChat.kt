@@ -66,16 +66,22 @@ sealed class WebChat(val name: String, val url: String) {
      */
     object Claude : WebChat("Claude", "https://claude.ai/new") {
         private const val HOST = "claude.ai"
-        private val CHAT = Regex("/(new|(chat|project)/[^/]+)?/?")
+        private val CHAT = Regex("/(new|(chat|project)/[^/]+|code(/[^/]+)?)?/?") // /code is Claude Code
 
         override fun isChat(url: String?) = page(url)?.let { it.first == HOST && CHAT.matches(it.second) } == true
 
         override fun staysInside(url: String?) = page(url)?.first == HOST
 
-        /** Typed as a person would, since the box is a rich text editor that keeps its own copy of what's in it. */
+        /**
+         * Typed as a person would, since the box is a rich text editor that keeps its own copy of what's in it.
+         * Claude Code has its own box, and the chat's stays on its page, hidden: only a box that shows will do.
+         */
         override fun script(words: String) = """
             (function (words) {
-              var box = document.querySelector('[data-testid="chat-input"][contenteditable="true"], div.ProseMirror[contenteditable="true"]');
+              var shows = function (e) { return e.offsetParent !== null; };
+              var all = function (s) { return Array.from(document.querySelectorAll(s)).filter(shows); };
+              var box = all('[data-testid="code-prompt-input"][contenteditable="true"], [data-testid="chat-input"][contenteditable="true"]')[0] ||
+                all('div.ProseMirror[contenteditable="true"]')[0];
               if (!box) return "NO_PAGE";
               var before = box.textContent.trim();
               box.focus();
@@ -88,8 +94,10 @@ sealed class WebChat(val name: String, val url: String) {
 
         override val press = """
             (function () {
-              var send = document.querySelector('button[aria-label="Send message"], button[aria-label="Send Message"]');
-              if (!send || send.disabled) return "TYPED";
+              var send = Array.from(document.querySelectorAll('button[data-testid="code-prompt-send"], ' +
+                '[data-testid="code-prompt-trailing-controls"] button[aria-label="Send"], ' +
+                'button[aria-label="Send message"], button[aria-label="Send Message"]')).find(function (e) { return e.offsetParent !== null; });
+              if (!send || send.disabled || send.getAttribute("aria-disabled") === "true") return "TYPED";
               send.click();
               if (document.activeElement) document.activeElement.blur();
               return "SENT";

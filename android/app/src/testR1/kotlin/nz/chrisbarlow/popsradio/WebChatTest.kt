@@ -41,10 +41,10 @@ class WebChatTest {
     }
 
     @Test fun claudesWordsGoOnlyIntoAChat() {
-        for (p in listOf("", "/", "/new", "/chat/0b1c-22", "/project/77aa", "/new?q=1"))
+        for (p in listOf("", "/", "/new", "/chat/0b1c-22", "/project/77aa", "/new?q=1", "/code", "/code/session_01Ab", "/code/session_01Ab?x=1"))
             assertTrue(p, WebChat.Claude.isChat("https://claude.ai$p"))
         for (u in listOf(
-            "https://claude.ai/login", "https://claude.ai/magic-link#x", "https://claude.ai/settings/billing", "https://claude.ai/recents",
+            "https://claude.ai/login", "https://claude.ai/magic-link#x", "https://claude.ai/settings/billing", "https://claude.ai/recents", "https://claude.ai/codes", "https://claude.ai/code/a/b",
             "http://claude.ai/new", "https://claude.ai.evil.example/new", "https://evil.example/new",
         )) assertFalse(u, WebChat.Claude.isChat(u))
         assertTrue(WebChat.Claude.staysInside("https://claude.ai/login"))
