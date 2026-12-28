@@ -104,7 +104,7 @@ dependencies {
     // Android 14's own providers have none, so Bouncy Castle's lightweight API signs.
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     // The pairing screen's QR code (#208).
-    implementation("com.google.zxing:core:3.5.4")
+    implementation("com.google.zxing:core:3.6.0")
     testImplementation("junit:junit:4.13.2")
     // The real org.json, so control messages can be read in the JVM tests (Android's is a stub there).
     testImplementation("org.json:json:20260814")
